@@ -121,14 +121,23 @@ test('save sends one set-ui transaction and fixed revision, then waits for mirro
   h.dispose();
 });
 
-test('local and server revision conflicts retain draft without retries', async () => {
-  const h = host(); seed(h.editor); const draft = JSON.stringify(h.editor.getSnapshot().draft);
+test('local and server revision conflicts adopt host settings without resubmitting edits', async () => {
+  const h = host(); h.editor.edit(draft => { draft.candidates[0].name = 'Local edit'; });
   h.change({ revision: 3 }); assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0);
-  assert.equal(h.editor.getSnapshot().conflicted, true); assert.equal(JSON.stringify(h.editor.getSnapshot().draft), draft);
-  await h.editor.reload(); seed(h.editor);
-  h.ctx.remote.settings.mutate = async () => ({ ok: false, error: { code: 'settings/conflict', message: 'expected revision 3, found 4' } });
-  assert.equal(await h.editor.save(), false); assert.equal(h.editor.getSnapshot().error, 'expected revision 3, found 4'); assert.equal(h.editor.getSnapshot().dirty, true);
-  assert.equal(h.editor.getSnapshot().conflicted, true); h.dispose();
+  let state = h.editor.getSnapshot();
+  assert.equal(state.error, t('conflict')); assert.equal(state.conflicted, false); assert.equal(state.dirty, false);
+  assert.equal(state.draft.candidates[0].name, 'Fast');
+  h.editor.edit(draft => { draft.candidates[0].name = 'Second local edit'; });
+  let attempts = 0;
+  h.ctx.remote.settings.mutate = async () => {
+    attempts++;
+    const latest = stored({ candidates: [{ ...fixedCandidates()[0], name: 'Other page' }, fixedCandidates()[1]] });
+    h.queue({ revision: 4, status: 'ready', writable: true, value: { ui: latest }, user: { ui: wire(latest) } });
+    return { ok: false, error: { code: 'settings/conflict', message: 'expected revision 3, found 4' } };
+  };
+  assert.equal(await h.editor.save(), false); state = h.editor.getSnapshot();
+  assert.equal(state.error, t('conflict')); assert.equal(state.dirty, false); assert.equal(state.conflicted, false);
+  assert.equal(state.draft.candidates[0].name, 'Other page'); assert.equal(attempts, 1); h.dispose();
 });
 
 test('host schema and busy refusal original messages survive with all edits intact', async () => {
@@ -139,6 +148,18 @@ test('host schema and busy refusal original messages survive with all edits inta
     assert.equal(h.editor.getSnapshot().error, message); assert.equal(JSON.stringify(h.editor.getSnapshot().draft), before);
     assert.equal(h.editor.getSnapshot().dirty, true); h.dispose();
   }
+});
+
+test('after a refused edit, restoring the effective value clears pending work without a write', async () => {
+  const h = host(); let attempts = 0;
+  h.ctx.remote.settings.mutate = async () => { attempts++; return { ok: false, error: { code: 'settings/rejected', message: 'Busy' } }; };
+  h.editor.edit(next => { next.candidates[0].name = 'Not saved'; });
+  assert.equal(await h.editor.save(), false); assert.equal(attempts, 1);
+  assert.equal(h.editor.getSnapshot().dirty, true);
+  h.editor.edit(next => { next.candidates[0].name = 'Fast'; });
+  assert.equal(h.editor.getSnapshot().dirty, false);
+  assert.equal(h.editor.getSnapshot().error, ''); assert.equal(h.editor.getSnapshot().canManageConfigs, true);
+  assert.equal(await h.editor.save(), false); assert.equal(attempts, 1); h.dispose();
 });
 
 test('unavailable/loading/read-only states cannot edit or save', async () => {
@@ -184,7 +205,7 @@ test('accepted but unverified save blocks repeat mutation and preserves draft', 
   const h = host(); seed(h.editor);
   h.ctx.remote.settings.mutate = async () => { h.mutations.push({}); return { ok: true, value: { revision: 3 } }; };
   assert.equal(await h.editor.save(), false); assert.equal(h.editor.getSnapshot().receiptUnverified, true);
-  assert.equal(h.editor.getSnapshot().dirty, true); assert.match(h.editor.getSnapshot().error, /刷新/);
+  assert.equal(h.editor.getSnapshot().dirty, true); assert.equal(h.editor.getSnapshot().error, t('verifyFailed'));
   assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 1); h.dispose();
 });
 
@@ -228,7 +249,8 @@ test('higher-layer effective overrides are saved but not live', async () => {
     };
     assert.equal(await h.editor.save(), false); const state = h.editor.getSnapshot();
     assert.equal(state.saved, false); assert.equal(state.savedButNotLive, true); assert.equal(state.receiptUnverified, false);
-    assert.deepEqual(copy(state.draft), desired); assert.equal(state.dirty, false);
+    assert.deepEqual(copy(state.draft), copy(plugin.projectConfigSet(plugin.configSetFrom(h.current().value, t('initialConfig')))));
+    assert.equal(state.dirty, false);
     assert.ok(settings(h).includes(t('savedButNotLive')));
     h.dispose();
   }
@@ -316,32 +338,41 @@ test('host refusal diagnostic survives a subsequent refresh failure', async () =
   assert.equal(h.editor.getSnapshot().dirty, true); h.dispose();
 });
 
-test('connection reset fences late save acknowledgments despite a colliding profile revision', async () => {
-  const h = host(); plugin.apply(h.ctx);
-  const page = h.registrations[0].component({ view: 'page' }); const editor = page.props.editor;
-  seed(editor); const draft = copy(editor.getSnapshot().draft); let release;
-  h.ctx.remote.settings.mutate = async () => await new Promise(resolve => { release = resolve; });
-  const pending = editor.save(); h.events.get('connection/reset')();
+test('connection reset fences late acknowledgments even when the new host revision collides', async () => {
+  const h = host(), editor = h.editor;
+  editor.edit(next => { next.candidates[0].name = 'Old connection'; });
+  const draft = copy(editor.getSnapshot().draft); let releaseWrite, releaseRead;
+  const held = { status: 'ready', view: {} }; let mirror = held;
+  editor.mirror.getSnapshot = () => mirror;
+  editor.mirror.load = () => new Promise(resolve => { releaseRead = resolve; });
+  h.ctx.remote.settings.mutate = () => new Promise(resolve => { releaseWrite = resolve; });
+  const pending = editor.save(); const reset = editor.resetConnection();
+  assert.equal(typeof releaseRead, 'function', 'reset reads automatically');
+  releaseWrite({ ok: true, value: { revision: 3 } });
+  assert.equal(await pending, false);
+  mirror = { ...held, error: 'still disconnected' }; releaseRead(); await reset;
+  const stale = editor.getSnapshot();
+  assert.equal(stale.saved, false); assert.equal(stale.connectionReset, true); assert.equal(stale.receiptUnverified, true);
+  assert.deepEqual(copy(stale.draft), draft); assert.equal(await editor.save(), false);
+  mirror = { status: 'ready', view: {} };
   h.change({ revision: 2, user: {}, value: { ui: stored() } });
-  release({ ok: true, value: { revision: 3 } });
-  assert.equal(await pending, false); assert.equal(h.loads(), 0);
-  const state = editor.getSnapshot(); assert.equal(state.saved, false); assert.equal(state.conflicted, true); assert.equal(state.connectionReset, true);
-  assert.deepEqual(copy(state.draft), draft); assert.equal(await editor.save(), false);
-  const load = editor.mirror.load; editor.mirror.load = async () => { throw Error('still disconnected'); };
-  await editor.reload(); assert.equal(editor.getSnapshot().receiptUnverified, true); assert.equal(editor.getSnapshot().connectionReset, true);
-  editor.mirror.load = load; await editor.reload();
-  assert.equal(editor.getSnapshot().conflicted, false); assert.equal(editor.getSnapshot().connectionReset, false); assert.equal(editor.getSnapshot().dirty, false);
+  const ready = editor.getSnapshot();
+  assert.equal(ready.connectionReset, false); assert.equal(ready.dirty, false); assert.equal(ready.saved, false);
+  assert.equal(ready.error, t('connectionChangesNotConfirmed')); assert.equal(ready.draft.candidates[0].name, 'Fast');
   h.dispose();
 });
 
-test('connection reset during refresh fences the old continuation and preserves the draft', async () => {
-  const h = host(); seed(h.editor); let release, reached;
-  const refreshing = new Promise(resolve => { reached = resolve; });
-  h.editor.mirror.load = async () => await new Promise(resolve => { release = resolve; reached(); });
+test('a background read from before a connection reset cannot verify the new editor', async () => {
+  const h = host(); seed(h.editor); let reached;
+  const releases = [], refreshing = new Promise(resolve => { reached = resolve; });
+  h.editor.mirror.load = () => new Promise(resolve => { releases.push(resolve); reached(); });
   const pending = h.editor.save(); await refreshing;
-  h.editor.resetConnection(); release();
-  assert.equal(await pending, false); assert.equal(h.editor.getSnapshot().saved, false);
-  assert.equal(h.editor.getSnapshot().conflicted, true); assert.equal(h.editor.getSnapshot().receiptUnverified, true); h.dispose();
+  const reset = h.editor.resetConnection(); assert.equal(releases.length, 2);
+  releases[0](); assert.equal(await pending, false);
+  assert.equal(h.editor.getSnapshot().saved, false); assert.equal(h.editor.getSnapshot().connectionReset, true);
+  assert.equal(h.editor.getSnapshot().receiptUnverified, true);
+  releases[1](); await reset;
+  assert.equal(h.editor.getSnapshot().saved, false); assert.equal(h.editor.getSnapshot().connectionReset, false); h.dispose();
 });
 
 test('adding one candidate creates a blank unfinished card that blocks autosave and never picks a default', () => {

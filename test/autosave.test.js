@@ -47,6 +47,10 @@ function harness(t, options = {}) {
   const notify = () => { for (const fn of listeners) fn(); };
   const form = { getSnapshot: () => snapshot, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
   const h = { clock, mutations, current: () => snapshot, loads: 0,
+    // The native mirror keeps the view it currently holds. A read only proves a newer
+    // document when that view object really changes, so stale-ready mirrors are modelled.
+    mirror: { status: 'ready', view: 'view-0' },
+    frozen: false,
     change(patch, emit = true) { snapshot = { ...snapshot, ...patch }; if (emit) notify(); },
     ack(row, effective) {
       const user = { ...copy(snapshot.user), ui: copy(row.ops[0].value) };
@@ -56,7 +60,9 @@ function harness(t, options = {}) {
     load: async () => {},
     dispose() { h.editor.dispose(); }
   };
-  h.ctx = { configForms: { get: () => form, describe: () => ({ async load() { h.loads++; await h.load(); } }) },
+  h.ctx = { configForms: { get: () => form, describe: () => ({
+      async load() { h.loads++; await h.load(); if (!h.frozen) h.mirror = { status: 'ready', view: 'view-' + h.loads }; },
+      getSnapshot: () => h.mirror }) },
     remote: { settings: { async mutate(ns, ops, revision) { const row = { ns, ops: copy(ops), revision }; mutations.push(row); return await h.mutate(row); } } } };
   h.editor = new plugin.RouterEditor(h.ctx, translate, clock);
   t.after(() => h.dispose());
@@ -160,50 +166,93 @@ test('native IME handlers cancel pending saves until composition end plus 600ms'
   assert.equal(h.mutations[0].ops[0].value.configs[0].candidates[0].name, '中文输入中');
 });
 
-test('explicit refusal pauses autosave across edits and notifications; explicit retry alone resumes', async t => {
+test('explicit refusal keeps the dirty draft in the same generation and only the next real edit requeues', async t => {
   const h = harness(t); h.mutate = async () => ({ ok: false, error: { code: 'settings/rejected', message: 'original refusal' } });
+  const generation = h.editor.generation;
   rename(h, 'refused'); await h.clock.tick(600);
-  assert.equal(h.editor.getSnapshot().autosavePaused, true); assert.equal(h.editor.getSnapshot().receiptUnverified, false);
-  assert.equal(button(h, 'retry').props.disabled, false);
-  rename(h, 'retained latest'); h.change({}); await h.clock.tick(6000);
-  assert.equal(h.mutations.length, 1); assert.equal(h.editor.getSnapshot().error, 'original refusal');
+  let state = h.editor.getSnapshot();
+  assert.equal(state.receiptUnverified, false); assert.equal(state.dirty, true); assert.equal(state.autosavePaused, true);
+  assert.equal(state.conflicted, false); assert.equal(state.error, 'original refusal');
+  assert.equal(state.draft.candidates[0].name, 'refused');
+  assert.equal(h.editor.generation, generation); // an explicit refusal never starts a new generation
+  assert.equal(h.mutations.length, 1);
+  // No button, notification or timer may resend the refused write.
+  assert.equal(button(h, 'retry'), undefined); assert.equal(button(h, 'refresh'), undefined); assert.equal(button(h, 'cancel'), undefined);
+  h.change({}); await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
+  assert.equal(h.editor.getSnapshot().draft.candidates[0].name, 'refused');
+  // A no-op edit is not an edit: it must not requeue anything.
+  assert.equal(rename(h, 'refused'), false); await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
   h.mutate = async row => { h.ack(row); return { ok: true }; };
-  button(h, 'retry').props.onClick(); await flush();
+  rename(h, 'retained latest'); await h.clock.tick(600);
   assert.equal(h.mutations.length, 2); assert.equal(h.mutations[1].ops[0].value.configs[0].candidates[0].name, 'retained latest');
-  assert.equal(h.editor.getSnapshot().saved, true);
-  rename(h, 'new edit'); await h.clock.tick(600); assert.equal(h.mutations.length, 3);
+  assert.equal(h.editor.getSnapshot().saved, true); assert.equal(h.editor.getSnapshot().error, '');
 });
 
-test('transport exceptions retain an unknown-write fence and never expose retry', async t => {
+test('transport exceptions keep an unknown-write fence, read once in the background and never resend', async t => {
   const h = harness(t); h.mutate = async () => { throw Error('lost acknowledgment'); };
   rename(h, 'uncertain'); await h.clock.tick(600);
-  assert.equal(h.editor.getSnapshot().receiptUnverified, true); assert.equal(button(h, 'retry'), undefined);
+  const state = h.editor.getSnapshot();
+  assert.equal(state.receiptUnverified, true); assert.equal(state.error, 'lost acknowledgment');
+  assert.equal(h.loads, 1); // exactly one background read when the save completes
+  assert.equal(button(h, 'retry'), undefined); assert.equal(button(h, 'refresh'), undefined); assert.equal(button(h, 'cancel'), undefined);
   assert.equal(rename(h, 'must not edit'), false); assert.equal(await h.editor.save(), false);
   h.change({}); await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
-  h.load = async () => { throw Error('refresh unavailable'); }; await h.editor.reload();
-  assert.equal(h.editor.getSnapshot().receiptUnverified, true); assert.equal(h.mutations.length, 1);
+  // A later host notification carrying the written document verifies the receipt without a new write.
+  h.ack(h.mutations[0]); await flush();
+  assert.equal(h.editor.getSnapshot().receiptUnverified, false); assert.equal(h.editor.getSnapshot().saved, true);
+  assert.equal(h.mutations.length, 1); assert.equal(h.loads, 1);
 });
 
-test('accepted but unverified writes permit refresh verification, never repeat mutations', async t => {
+test('accepted but unverified writes block repeat mutations until a later host notification verifies them', async t => {
   const h = harness(t); h.mutate = async () => ({ ok: true }); rename(h, 'pending verification');
-  await h.clock.tick(600); assert.equal(h.editor.getSnapshot().receiptUnverified, true);
-  assert.equal(button(h, 'retry'), undefined); assert.equal(await h.editor.save(), false);
-  await h.editor.reload(); await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
-  h.ack(h.mutations[0]); await h.editor.reload();
+  await h.clock.tick(600);
+  const state = h.editor.getSnapshot();
+  assert.equal(state.receiptUnverified, true); assert.equal(state.error, translate('verifyFailed'));
+  assert.equal(h.loads, 1);
+  assert.equal(button(h, 'refresh'), undefined); assert.equal(button(h, 'retry'), undefined); assert.equal(button(h, 'cancel'), undefined);
+  assert.equal(await h.editor.save(), false); await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
+  h.ack(h.mutations[0]); await flush();
   assert.equal(h.editor.getSnapshot().saved, true); assert.equal(h.editor.getSnapshot().receiptUnverified, false);
-  assert.equal(h.mutations.length, 1);
+  assert.equal(h.mutations.length, 1); assert.equal(h.loads, 1);
 });
 
-test('local and server CAS conflicts stop edits and retries without losing draft', async t => {
+test('CAS conflicts adopt the latest host document, discard the input and never resend', async t => {
   for (const server of [false, true]) {
     const h = harness(t); rename(h, 'conflicting draft');
     if (server) h.mutate = async () => ({ ok: false, error: { code: 'settings/conflict', message: 'revision changed' } });
     else h.change({ revision: 8 });
-    await h.clock.tick(600); assert.equal(h.editor.getSnapshot().conflicted, true);
-    assert.equal(rename(h, 'forbidden'), false); assert.equal(button(h, 'retry'), undefined);
-    assert.equal(h.editor.getSnapshot().draft.candidates[0].name, 'conflicting draft');
-    await h.clock.tick(6000); assert.equal(h.mutations.length, server ? 1 : 0);
+    await h.clock.tick(600);
+    const state = h.editor.getSnapshot();
+    assert.equal(state.error, translate('conflict'));
+    assert.equal(state.dirty, false); assert.equal(state.conflicted, false); assert.equal(state.autosavePaused, false);
+    assert.equal(state.draft.candidates[0].name, 'Fast'); // the host document, not the discarded input
+    assert.equal(h.mutations.length, server ? 1 : 0);
+    await h.clock.tick(6000); assert.equal(h.mutations.length, server ? 1 : 0); // never resent
+    assert.equal(button(h, 'cancel'), undefined); assert.equal(button(h, 'retry'), undefined);
+    // The page is usable again: a later edit saves normally.
+    h.mutate = async row => { h.ack(row); return { ok: true }; };
+    rename(h, 'after conflict'); await h.clock.tick(600);
+    assert.equal(h.mutations.length, server ? 2 : 1);
+    assert.equal(h.mutations.at(-1).ops[0].value.configs[0].candidates[0].name, 'after conflict');
+    assert.equal(h.editor.getSnapshot().saved, true); assert.equal(h.editor.getSnapshot().error, '');
   }
+});
+
+test('a conflict without a newer host document keeps the fence until one arrives', async t => {
+  const h = harness(t); h.frozen = true; // every read returns the same stale ready view
+  h.mutate = async () => ({ ok: false, error: { code: 'settings/conflict', message: 'revision changed' } });
+  rename(h, 'blocked'); await h.clock.tick(600);
+  const state = h.editor.getSnapshot();
+  assert.equal(state.conflicted, true); assert.equal(state.dirty, true); assert.equal(state.receiptUnverified, false);
+  assert.equal(state.draft.candidates[0].name, 'blocked');
+  assert.equal(h.loads, 1);
+  assert.equal(rename(h, 'still blocked'), false); await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
+  // The host finally publishes a newer revision: the fence opens and the host document wins.
+  h.change({ revision: 8 }); await flush();
+  const latest = h.editor.getSnapshot();
+  assert.equal(latest.conflicted, false); assert.equal(latest.dirty, false);
+  assert.equal(latest.error, translate('conflict')); assert.equal(latest.draft.candidates[0].name, 'Fast');
+  assert.equal(h.mutations.length, 1);
 });
 
 test('host restrictions arriving during debounce cancel writes, including silent read-only changes', async t => {
@@ -258,14 +307,29 @@ test('editing remains blocked throughout mutation and mirror verification', asyn
   assert.equal(h.editor.getSnapshot().saved, true); assert.equal(h.editor.editable(), true);
 });
 
-test('late mutation after profile reset cannot acknowledge a colliding revision or requeue work', async t => {
-  const h = harness(t), gate = deferred(); h.mutate = () => gate.promise; rename(h, 'old profile');
-  await h.clock.tick(600); h.editor.resetConnection();
-  h.change({ revision: 7, value: { ui: storedUI() }, user: {} });
-  gate.resolve({ ok: true }); await flush(); await h.clock.tick(6000);
-  assert.equal(h.mutations.length, 1); assert.equal(h.loads, 0);
-  assert.equal(h.editor.getSnapshot().saved, false); assert.equal(h.editor.getSnapshot().connectionReset, true);
-  assert.equal(h.editor.getSnapshot().draft.candidates[0].name, 'old profile');
+test('a connection reset reloads by itself and a late write of the old connection can never land', async t => {
+  for (const stale of [false, true]) {
+    const h = harness(t), gate = deferred(); h.mutate = () => gate.promise; h.frozen = stale;
+    rename(h, 'old profile'); await h.clock.tick(600);
+    assert.equal(h.editor.getSnapshot().saving, true);
+    h.editor.resetConnection(); await flush();
+    assert.equal(h.loads, 1, 'reset reads once by itself');
+    const state = h.editor.getSnapshot();
+    if (stale) {
+      // A native mirror that still holds the old ready view must not unlock anything.
+      assert.equal(state.connectionReset, true); assert.equal(state.receiptUnverified, true);
+      assert.equal(state.error, translate('connectionReset'));
+      assert.equal(state.draft.candidates[0].name, 'old profile');
+    } else {
+      assert.equal(state.connectionReset, false); assert.equal(state.dirty, false); assert.equal(state.receiptUnverified, false);
+      assert.equal(state.error, translate('connectionChangesNotConfirmed'));
+      assert.equal(state.draft.candidates[0].name, 'Fast'); // the host document wins
+    }
+    h.change({ revision: 7, value: { ui: storedUI() }, user: {} });
+    gate.resolve({ ok: true }); await flush(); await h.clock.tick(6000);
+    assert.equal(h.mutations.length, 1); assert.equal(h.loads, 1);
+    assert.equal(h.editor.getSnapshot().saved, false); assert.equal(h.clock.pending.size, 0);
+  }
 });
 
 test('beforeunload warns only for unfinished work and unregisters on plugin cleanup', async t => {
@@ -301,7 +365,7 @@ test('beforeunload warns only for unfinished work and unregisters on plugin clea
   cleanup(); assert.equal(handlers.size, 0); assert.equal(removed, 1); assert.equal(clock.pending.size, 0);
 });
 
-test('saved-but-overridden stays paused and status UI has no normal save or unsafe retry', async t => {
+test('saved-but-overridden stays paused and no page offers a manual save, retry, refresh or discard button', async t => {
   const h = harness(t);
   const status = page(h).find(node => node?.props?.['data-autosave']);
   // Styling moved from inline style objects to the .dr-* sheet rendered with the page.
@@ -310,15 +374,24 @@ test('saved-but-overridden stays paused and status UI has no normal save or unsa
   assert.equal(status.props.style, undefined); // no inline overlay styling
   assert.equal(status.props.className, 'dr-status is-quiet');
   assert.ok(statusRules.length > 0 && statusRules.every(line => !/position\s*:/.test(line))); // status must not cover inputs on small screens
-  assert.equal(button(h, 'save'), undefined); assert.equal(button(h, 'retry'), undefined);
-  // The row editor keeps its own commit button; the status block itself must never offer a manual save or retry.
-  const statusButtons = flatten(status).filter(node => node?.type === 'button');
-  assert.equal(statusButtons.find(node => node.props.children.includes(translate('save'))), undefined);
-  assert.equal(statusButtons.find(node => node.props.children.includes(translate('retry'))), undefined);
   assert.ok(flatten(status).some(node => node?.props?.role === 'status' && node.props['aria-live'] === 'polite'));
+  // Pure autosave: nothing on any page may commit, retry, refresh or discard by hand.
+  const views = [() => h.ui.go('main'), () => h.ui.go('presets'), () => h.ui.go('advanced'),
+    () => h.ui.open({ id: 'fast', original: copy(h.editor.getSnapshot().draft.candidates[0]) })];
+  for (const open of views) {
+    open();
+    for (const key of ['save', 'add', 'retry', 'refresh', 'cancel']) {
+      assert.equal(button(h, key), undefined, key + ' must not be offered');
+    }
+  }
+  h.ui.go('main');
+  const statusButtons = flatten(page(h).find(node => node?.props?.['data-autosave'])).filter(node => node?.type === 'button');
+  assert.deepEqual(statusButtons, []);
   h.mutate = async row => { const ui = copy(row.ops[0].value); ui.configs[0].candidates[0].effort = 'higher-layer'; h.ack(row, { ui }); return { ok: true }; };
   rename(h, 'overridden'); await h.clock.tick(600);
   assert.equal(h.editor.getSnapshot().savedButNotLive, true); assert.equal(h.editor.getSnapshot().autosavePaused, true);
   assert.ok(page(h).includes(translate('savedButNotLive'))); assert.equal(button(h, 'retry'), undefined);
-  rename(h, 'further draft'); h.change({}); await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
+  h.change({}); await h.clock.tick(6000); assert.equal(h.mutations.length, 1); // nothing requeues by itself
+  rename(h, 'further draft'); await h.clock.tick(600);
+  assert.equal(h.mutations.length, 2); // only a real edit queues the next attempt
 });

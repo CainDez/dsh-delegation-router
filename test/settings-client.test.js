@@ -111,7 +111,11 @@ test('settings navigation shows only preset details by default and does not writ
   for (const view of ['presets', 'advanced', 'main']) {
     nodes = viewOf(h, view);
     assert.deepEqual(views(nodes), [view]);
-    assert.equal(nodes.some(row => row?.props?.['data-autosave']), view === 'main', view);
+    // Every page carries the one autosave status and no manual commit, retry, refresh or discard control.
+    assert.equal(nodes.filter(row => row?.props?.['data-autosave']).length, 1, view);
+    for (const key of ['save', 'add', 'retry', 'refresh', 'cancel']) {
+      assert.equal(nodes.some(row => row?.type === 'button' && row.props.children.includes(t(key))), false, view + ' ' + key);
+    }
     if (view === 'main') continue;
     backButton(nodes).props.onClick();
     assert.deepEqual(views(settings(h)), ['main']);
@@ -162,6 +166,7 @@ test('only recognized explicit rejection RemoteResult codes release the no-write
     assert.equal(await h.editor.save(), false); assert.equal(h.editor.getSnapshot().receiptUnverified, false);
     assert.equal(h.editor.pendingDesired, undefined); assert.equal(h.editor.getSnapshot().dirty, true);
     assert.equal(h.editor.getSnapshot().conflicted, code === 'settings/conflict');
-    assert.equal(h.editor.getSnapshot().error, 'host explicitly refused');
+    // A CAS conflict adopts the conflict notice; other explicit refusals keep the host message.
+    assert.equal(h.editor.getSnapshot().error, code === 'settings/conflict' ? t('conflict') : 'host explicitly refused');
   }
 });

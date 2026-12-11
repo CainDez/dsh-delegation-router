@@ -17,9 +17,14 @@ function harness(context, ui = collection()) {
   let snapshot = { status: 'ready', writable: true, revision: 1, user: { ui: copy(ui), auditFile: 'D:/keep.jsonl' }, value: { ui: copy(ui), auditFile: 'D:/keep.jsonl' } };
   const listeners = new Set(), timers = new Map(); let tick = 0;
   const h = { mutations: [], timers, snapshot: () => snapshot, change: (patch, notify = true) => { snapshot = { ...snapshot, ...patch }; if (notify) for (const fn of listeners) fn(); } };
+  // The native mirror keeps the view it currently holds; a read only proves a newer
+  // document when that view object really changes, so stale-ready mirrors are modelled.
+  h.loads = 0; h.mirror = { status: 'ready', view: 'view-0' }; h.frozen = false;
   h.mutate = async (_ns, ops, revision) => { const user = { ...snapshot.user, ui: copy(ops[0].value) }; h.change({ revision: revision + 1, value: copy(user), user }); return { ok: true }; };
   const form = { getSnapshot: () => snapshot, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); } };
-  h.ctx = { configForms: { get: () => form, describe: () => ({ async load() {} }) }, remote: { settings: { async mutate(ns, ops, revision) { h.mutations.push(copy({ ns, ops, revision })); return h.mutate(ns, ops, revision); } } } };
+  h.ctx = { configForms: { get: () => form, describe: () => ({
+      async load() { h.loads++; if (!h.frozen) h.mirror = { status: 'ready', view: 'view-' + h.loads }; },
+      getSnapshot: () => h.mirror }) }, remote: { settings: { async mutate(ns, ops, revision) { h.mutations.push(copy({ ns, ops, revision })); return h.mutate(ns, ops, revision); } } } };
   h.editor = new plugin.RouterEditor(h.ctx, t, { setTimeout(fn) { timers.set(++tick, fn); return tick; }, clearTimeout(id) { timers.delete(id); } });
   context.after(() => h.editor.dispose());
   return h;
@@ -135,8 +140,10 @@ test('name validation, case-insensitive duplicates and 32 configuration cap matc
 });
 
 test('dirty, composing, readonly and reset fence every management action', async context => {
-  for (const block of [h => h.editor.edit(next => { next.candidates[0].name = ''; }), h => h.editor.setComposing(true), h => h.change({ writable: false }), h => h.editor.resetConnection()]) {
-    const h = harness(context); block(h); const before = copy(h.editor.getSnapshot().draft);
+  for (const block of [h => h.editor.edit(next => { next.candidates[0].name = ''; }), h => h.editor.setComposing(true), h => h.change({ writable: false }),
+    // A native mirror that still holds the old ready view must not unlock a reset.
+    async h => { h.frozen = true; await h.editor.resetConnection(); }]) {
+    const h = harness(context); await block(h); const before = copy(h.editor.getSnapshot().draft);
     assert.equal(await h.editor.switchConfig('b'), false);
     assert.equal(await h.editor.createConfig('New'), false);
     assert.equal(await h.editor.renameConfig('Rename'), false);
@@ -146,15 +153,38 @@ test('dirty, composing, readonly and reset fence every management action', async
   }
 });
 
-test('switch refusal preserves desired selection without retries; reload restores effective selection', async context => {
+test('a connection reset ends by itself once a fresh mirror arrives, and management resumes', async context => {
+  const h = harness(context);
+  h.editor.edit(next => { next.candidates[0].name = 'Unsaved before reset'; });
+  await h.editor.resetConnection();
+  const state = h.editor.getSnapshot();
+  assert.equal(h.loads, 1); assert.equal(state.connectionReset, false); assert.equal(state.dirty, false);
+  assert.equal(state.error, t('connectionChangesNotConfirmed'));
+  assert.equal(state.draft.candidates[0].name, 'one'); // the host document wins
+  assert.equal(state.canManageConfigs, true);
+  assert.equal(await h.editor.switchConfig('b'), true);
+  assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'b');
+  assert.equal(h.mutations.length, 1);
+});
+
+test('an explicit switch refusal keeps the current preset, leaves no dirty draft and never retries', async context => {
   const h = harness(context);
   h.mutate = async () => ({ ok: false, error: { code: 'settings/rejected', message: 'CONFIG_BUSY' } });
   assert.equal(await h.editor.switchConfig('b'), false);
-  assert.equal(h.editor.getSnapshot().dirty, true); assert.equal(h.editor.getSnapshot().error, 'CONFIG_BUSY');
-  assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'b');
+  const state = h.editor.getSnapshot();
+  assert.equal(state.dirty, false); assert.equal(state.receiptUnverified, false); assert.equal(state.conflicted, false);
+  assert.equal(state.error, t('switchBusy'));
+  assert.equal(state.configSet.activeConfigId, 'a'); // never optimistically moved
   assert.equal(h.snapshot().value.ui.activeConfigId, 'a');
-  assert.equal(await h.editor.switchConfig('a'), false); assert.equal(h.mutations.length, 1); assert.equal(h.timers.size, 0);
-  await h.editor.reload(); assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'a');
+  assert.equal(state.canManageConfigs, true); // an explicit refusal leaves no fence behind
+  assert.equal(h.mutations.length, 1); assert.equal(h.timers.size, 0);
+  // Nothing resends the refused write; a later explicit action still works.
+  h.change({}); await settle(h.editor);
+  assert.equal(h.mutations.length, 1);
+  h.mutate = async (_ns, ops, revision) => { const user = { ...h.snapshot().user, ui: copy(ops[0].value) }; h.change({ revision: revision + 1, value: copy(user), user }); return { ok: true }; };
+  assert.equal(await h.editor.switchConfig('b'), true);
+  assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'b');
+  assert.equal(h.mutations.length, 2);
 });
 
 test('unknown write and effective override retain full-collection acknowledgement fences', async context => {
@@ -226,17 +256,22 @@ test('receipt comparison distinguishes inherited preset descriptions from explic
   assert.equal(h.editor.getSnapshot().canManageConfigs, false);
 });
 
-test('switch save holds the fence throughout mutation and blocks duplicate actions', async context => {
+test('switch save holds the fence throughout mutation, never moves the selection optimistically and blocks duplicate actions', async context => {
   const h = harness(context); let resolve;
   h.mutate = () => new Promise(done => { resolve = done; });
   const save = h.editor.switchConfig('b');
-  assert.equal(h.editor.getSnapshot().saving, true);
+  const pending = h.editor.getSnapshot();
+  assert.equal(pending.saving, true);
+  assert.equal(pending.configSet.activeConfigId, 'a'); // only the confirmed collection counts
+  assert.equal(pending.dirty, false); assert.equal(h.snapshot().value.ui.activeConfigId, 'a');
   assert.equal(await h.editor.createConfig('No duplicate'), false);
   assert.equal(await h.editor.switchConfig('a'), false);
   assert.equal(await h.editor.deleteConfig('a', true), false);
+  assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'a');
   const raw = copy(h.mutations[0].ops[0].value);
   h.change({ revision: 2, user: { ui: raw }, value: { ui: raw } }); resolve({ ok: true });
   assert.equal(await save, true); assert.equal(h.mutations.length, 1);
+  assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'b');
 });
 
 test('old rendered manual fields, IME, catalog, delete and add callbacks cannot cross sets or ABA', async context => {
@@ -281,36 +316,82 @@ test('old rendered management actions cannot rename, copy, delete or switch a ne
   view.update({ newName: 'New custom name', renameId: 'a', renameName: 'New custom name', deleteId: 'c' });
   const armed = mount(h, view);
   for (const key of ['newConfig', 'copyConfig']) assert.equal(findButton(armed, key).props.disabled, false);
-  assert.equal(findButton(presetRow(armed, 'a'), 'save').props.disabled, false);
+  // Renaming is debounced input, never a commit button.
+  assert.equal(findButton(presetRow(armed, 'a'), 'save'), undefined);
+  const renameInput = presetRow(armed, 'a').find(node => node?.type === 'input');
+  assert.equal(renameInput.props.disabled, false);
   assert.equal(findButton(presetRow(armed, 'c'), 'confirmDeleteConfig').props.disabled, false);
   assert.equal(findButton(presetRow(plain, 'c'), 'switchConfig').props.disabled, false);
   await h.editor.switchConfig('b');
   for (const key of ['newConfig', 'copyConfig']) await findButton(armed, key).props.onClick();
-  await findButton(presetRow(armed, 'a'), 'save').props.onClick();
+  renameInput.props.onChange({ target: { value: 'Late rename' } });
   await findButton(presetRow(armed, 'c'), 'confirmDeleteConfig').props.onClick();
   await findButton(presetRow(plain, 'c'), 'switchConfig').props.onClick();
   assert.equal(h.mutations.length, 1); assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'b');
+  assert.equal(h.timers.size, 0); // a stale rename input never queues a write
 });
 
-test('rendered recovery and retry remain available after busy switch refusal and CAS conflicts', async context => {
+test('leaving an unfinished new candidate discards only that row and never writes', async context => {
+  const h = harness(context);
+  const view = new plugin.RouterView();
+  const main = mount(h, view);
+  findButton(main, 'addCandidate').props.onClick();
+  const added = h.editor.getSnapshot().draft.candidates[1];
+  assert.equal(view.getSnapshot().editing.id, added.id);
+  const editing = mount(h, view);
+  assert.equal(h.editor.getSnapshot().dirty, true);
+  assert.equal(h.mutations.length, 0); assert.equal(h.timers.size, 0); // an unfinished row is never eligible to save
+  assert.equal(findButton(editing, 'save'), undefined); assert.equal(findButton(editing, 'add'), undefined);
+  findButton(editing, 'backToModelList').props.onClick();
+  const state = h.editor.getSnapshot();
+  assert.equal(state.draft.candidates.length, 1); assert.equal(state.draft.candidates[0].id, 'same-id');
+  assert.equal(state.dirty, false); assert.equal(h.mutations.length, 0); assert.equal(h.timers.size, 0);
+  assert.equal(view.getSnapshot().editing, undefined);
+});
+
+test('preset rename is debounced input: only the latest name persists, and only for the active preset', async context => {
+  const h = harness(context);
+  assert.equal(h.editor.getSnapshot().canManageConfigs, true);
+  h.editor.scheduleRename('First name', 'a');
+  assert.equal(h.editor.getSnapshot().renamePending, true);
+  assert.equal(h.timers.size, 1); assert.equal(h.mutations.length, 0);
+  // Editing is fenced while a rename is pending.
+  assert.equal(h.editor.edit(next => { next.candidates[0].name = 'Blocked'; }), false);
+  h.editor.scheduleRename('Second name', 'a'); // supersedes the first debounce
+  assert.equal(h.timers.size, 1);
+  for (const fn of [...h.timers.values()]) fn();
+  h.timers.clear(); // the fired debounce is spent; the editor no longer holds its id
+  await settle(h.editor);
+  assert.equal(h.mutations.length, 1);
+  assert.equal(h.snapshot().user.ui.configs[0].name, 'Second name');
+  assert.equal(h.editor.getSnapshot().renamePending, false);
+  // Inactive presets, duplicates and blank names never queue a write.
+  h.editor.scheduleRename('Other preset', 'b');
+  h.editor.scheduleRename('另一套任意名称', 'a');
+  h.editor.scheduleRename('   ', 'a');
+  assert.equal(h.timers.size, 0); assert.equal(h.mutations.length, 1);
+});
+
+test('busy switch refusal and CAS conflicts show notices and offer no manual recovery button', async context => {
   const h = harness(context); const realMutate = h.mutate;
   h.mutate = async () => ({ ok: false, error: { code: 'settings/rejected', message: 'CONFIG_BUSY' } });
-  await h.editor.switchConfig('b');
+  assert.equal(await h.editor.switchConfig('b'), false);
   const view = new plugin.RouterView();
   let nodes = mount(h, view);
-  assert.ok(nodes.includes(t('configNotConfirmed')));
+  assert.ok(nodes.includes(t('switchBusy')));
+  for (const key of ['retry', 'refresh', 'cancel', 'save', 'add']) assert.equal(findButton(nodes, key), undefined, key);
+  assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'a'); assert.equal(h.editor.getSnapshot().dirty, false);
+  // An explicit refusal leaves no fence behind: the next explicit switch still works.
   h.mutate = realMutate;
-  findButton(nodes, 'retry').props.onClick(); await settle(h.editor);
-  assert.equal(h.editor.getSnapshot().saved, true); assert.equal(h.snapshot().value.ui.activeConfigId, 'b');
-  h.mutate = async () => ({ ok: false, error: { code: 'settings/rejected', message: 'CONFIG_BUSY' } });
-  await h.editor.switchConfig('a');
-  nodes = mount(h, view);
-  findButton(nodes, 'cancel').props.onClick(); await settle(h.editor);
-  assert.equal(h.editor.getSnapshot().dirty, false); assert.equal(h.editor.getSnapshot().configSet.activeConfigId, 'b');
+  assert.equal(await h.editor.switchConfig('b'), true);
+  assert.equal(h.snapshot().value.ui.activeConfigId, 'b');
+  // A CAS conflict discards the input, shows the notice and still offers no manual recovery.
   h.editor.edit(next => { next.candidates[0].name = 'Pending'; }); h.change({ revision: 5 });
   nodes = mount(h, view);
-  findButton(nodes, 'cancel').props.onClick(); await settle(h.editor);
+  assert.ok(nodes.includes(t('conflict')));
   assert.equal(h.editor.getSnapshot().conflicted, false); assert.equal(h.editor.getSnapshot().dirty, false);
+  assert.equal(h.mutations.length, 2);
+  for (const key of ['retry', 'refresh', 'cancel', 'save', 'add']) assert.equal(findButton(nodes, key), undefined, key);
 });
 
 test('fresh host restrictions fence same-revision rendered callbacks without blocking recovery', context => {

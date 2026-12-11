@@ -26,25 +26,26 @@ window.__ModuleLoader__.load({
   "incompleteCandidate": "有委派模型还没填完（模型、思考档位或名称）。",
   "incompleteDefault": "启用创建路由时必须指定默认委派模型（点星标）。",
   "incompleteLimits": "配额必须是范围内的整数。",
-  "autosaveFailed": "自动保存未完成，更改已保留。",
-  "retry": "重试自动保存",
+  "autosaveFailed": "未能自动保存，更改尚未生效。",
+  "operationFailed": "操作未保存。",
   "saving": "正在保存…",
   "saved": "已保存；下一次创建使用新配置。",
   "savedButNotLive": "已保存到当前 Profile，但有效配置被更高层覆盖；本次设置未生效。",
-  "saveFailed": "保存未被宿主接受，草稿已保留。",
-  "verifyFailed": "宿主已接受写入，但刷新尚未确认；请刷新核对，勿重复保存。",
-  "writeUncertain": "保存结果未知，可能已经写入。请刷新核对；在确认前禁止再次保存。",
-  "connectionReset": "连接已重置，草稿已保留；请明确刷新或取消草稿后再编辑。",
-  "conflict": "配置已被其他页面修改。草稿已保留，请取消草稿并重新读取后再编辑；不会自动重试。",
-  "cancel": "取消草稿并重新读取",
-  "refresh": "刷新",
+  "saveFailed": "宿主未接受此次保存。",
+  "verifyFailed": "暂未确认保存结果。确认前不会再次写入。",
+  "writeUncertain": "未收到保存结果。",
+  "connectionReset": "连接已重置，正在等待宿主配置。",
+  "connectionChangesNotConfirmed": "连接已恢复，之前的修改未获确认；当前显示宿主配置。",
+  "conflict": "配置已在其他页面更新，本次修改未保存。",
+  "switchBusy": "未能切换预设：仍有委派尚未结清。当前预设不变。",
+  "closeRename": "关闭重命名",
   "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。",
   "invalidSourceTitle": "无效配置",
   "invalidSource": "配置结构无效（支持 v3、v4 和 v5）。为避免覆盖原始配置，请在原生设置中核对修复。",
   "originalConfiguration": "原始配置（只读）",
   "activeConfig": "预设",
   "managePresetOps": "管理预设",
-  "configSetProtected": "请先保存或放弃当前修改，并处理保存异常后再管理或切换预设。",
+  "configSetProtected": "当前修改尚未确认，暂时不能管理或切换预设。",
   "presetModels": "当前预设的委派模型",
   "presetModelsHelp": "按名称和分工说明选择；未指定时用带星标的默认项。",
   "addCandidate": "添加模型",
@@ -73,10 +74,7 @@ window.__ModuleLoader__.load({
   "nameInvalid": "名称不能有首尾空格或控制符，最多 120 个字符。",
   "descriptionInvalid": "分工说明不能有首尾空格或控制符，最多 1000 个字符。",
   "remove": "移除",
-  "cancelEdit": "取消",
   "backToModelList": "返回模型列表",
-  "save": "保存",
-  "add": "添加",
   "catalogReady": "模型已更新",
   "catalogTimeout": "读取超过 20 秒，请重试；现有配置未改变。",
   "providers": "个 Provider",
@@ -140,25 +138,26 @@ window.__ModuleLoader__.load({
   "incompleteCandidate": "A delegation model is unfinished (model, reasoning effort or name).",
   "incompleteDefault": "Creation routing needs a default delegation model (use the star).",
   "incompleteLimits": "Quotas must be whole numbers within range.",
-  "autosaveFailed": "Automatic save did not finish. Your changes were retained.",
-  "retry": "Retry automatic save",
+  "autosaveFailed": "Could not save automatically. Your changes are not active.",
+  "operationFailed": "The operation was not saved.",
   "saving": "Saving…",
   "saved": "Saved; new creations use the updated configuration.",
   "savedButNotLive": "Saved to this profile, but a higher-priority configuration overrides it. These settings are not effective.",
-  "saveFailed": "The host did not accept the save. Your draft was retained.",
-  "verifyFailed": "The host accepted the write, but refresh has not verified it. Refresh to verify; do not save again.",
-  "writeUncertain": "The save outcome is unknown and may already be committed. Refresh to verify; saving again is blocked until verified.",
-  "connectionReset": "The connection was reset. Your draft was retained. Explicitly refresh or discard the draft before editing.",
-  "conflict": "Another page changed this configuration. Your draft was retained. Discard and reload before editing; no automatic retry will occur.",
-  "cancel": "Discard draft and reload",
-  "refresh": "Refresh",
+  "saveFailed": "The host did not accept this save.",
+  "verifyFailed": "Save not yet confirmed. No further writes will be sent until it can be verified.",
+  "writeUncertain": "No save result was received.",
+  "connectionReset": "Connection reset. Waiting for host settings.",
+  "connectionChangesNotConfirmed": "Reconnected. Previous changes were not confirmed; showing the host settings.",
+  "conflict": "Settings changed in another page. Your changes were not saved.",
+  "switchBusy": "Could not switch presets: previous delegations have not settled. The current preset did not change.",
+  "closeRename": "Close rename",
   "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration.",
   "invalidSourceTitle": "Invalid configuration",
   "invalidSource": "Invalid configuration structure (supported: v3, v4 and v5). Review and repair it in native settings; this form will not overwrite the original.",
   "originalConfiguration": "Original configuration (read-only)",
   "activeConfig": "Presets",
   "managePresetOps": "Manage presets",
-  "configSetProtected": "Save or discard pending edits and resolve save issues before managing or switching presets.",
+  "configSetProtected": "Current changes are not confirmed; presets cannot be managed or switched yet.",
   "presetModels": "Delegation models of the current preset",
   "presetModelsHelp": "Picked by name and role notes; the starred default applies when none is specified.",
   "addCandidate": "Add model",
@@ -187,10 +186,7 @@ window.__ModuleLoader__.load({
   "descriptionInvalid": "The role description cannot have leading or trailing spaces or control characters, and is limited to 1000 characters.",
   "nameInvalid": "Names cannot have leading or trailing spaces or control characters; 120 characters at most.",
   "remove": "Remove",
-  "cancelEdit": "Cancel",
   "backToModelList": "Back to model list",
-  "save": "Save",
-  "add": "Add",
   "catalogReady": "Models updated",
   "catalogTimeout": "Loading exceeded 20 seconds. Retry; existing settings are unchanged.",
   "providers": "providers",
@@ -510,28 +506,56 @@ window.__ModuleLoader__.load({
 
     class RouterEditor {
       constructor(ctx, t, timers = globalThis) {
-        this.timers = timers; this.autosaveTimer = undefined; this.autosaveEpoch = 0; this.autosavePaused = false; this.composing = false;
+        this.timers = timers; this.autosaveTimer = undefined; this.autosaveEpoch = 0; this.autosavePaused = false; this.composing = false; this.renamePending = false;
         this.ctx = ctx; this.t = t; this.form = ctx.configForms.get(ENTRY); this.mirror = ctx.configForms.describe();
         this.listeners = new Set(); this.disposed = false; this.generation = 0; this.editRevision = 0; this.connectionReset = false;
         this.saving = false; this.reloading = false; this.dirty = false; this.conflicted = false;
         this.error = ''; this.saved = false; this.savedButNotLive = false; this.receiptUnverified = false;
-        this.read(); this.off = this.form.subscribe(() => this.read());
+        this.read(); this.off = this.form.subscribe(() => this.read(true));
       }
-      read() {
+      adopt(current) {
+        this.configSet = configSetFrom(current.value, this.t('initialConfig'));
+        this.draft = projectConfigSet(this.configSet);
+        this.baseRevision = current.revision;
+      }
+      acceptLatest(current) {
+        this.cancelAutosave();
+        this.dirty = false; this.conflicted = false; this.autosavePaused = false; this.composing = false;
+        this.saved = false; this.savedButNotLive = false;
+        this.adopt(current);
+      }
+      read(notified = false) {
+        const previous = this.host;
         this.host = this.form.getSnapshot();
-        if (!this.dirty && !this.saving && !this.reloading && !this.savedButNotLive && !this.connectionReset) {
-          this.configSet = configSetFrom(this.host.value, this.t('initialConfig'));
-          this.draft = projectConfigSet(this.configSet);
-          this.baseRevision = this.host.revision;
+        const current = this.host;
+        if (!this.configSet) this.adopt(current);
+        if (notified && current.status === 'ready' && previous !== current && this.connectionReset && !this.reloading) {
+          // A fresh host notification may arrive after the first reconnect read failed.
+          this.finishReset(current);
         }
-        else if (!this.saving && this.host.revision !== this.baseRevision) this.conflicted = true;
-        if (!this.editable() || this.conflicted) this.cancelAutosave();
+        if (!this.saving && !this.reloading && !this.connectionReset && current.status === 'ready') {
+          if (this.renamePending && current.revision !== this.baseRevision) {
+            this.cancelAutosave();
+            this.error = this.t('conflict');
+          }
+          if (this.receiptUnverified && notified) this.confirmReceipt(current);
+          if (!this.receiptUnverified && this.dirty && current.revision !== this.baseRevision) {
+            this.acceptLatest(current);
+            this.error = this.t('conflict');
+          } else if (!this.receiptUnverified && !this.dirty && (!this.conflicted || current.revision !== this.baseRevision)) {
+            if (current.revision !== this.baseRevision) {
+              this.saved = false; this.savedButNotLive = false; this.autosavePaused = false; this.conflicted = false;
+            }
+            this.adopt(current);
+          }
+        }
+        if (!this.editable()) this.cancelAutosave();
         this.publish();
       }
       cancelAutosave() {
         this.autosaveEpoch++;
         if (this.autosaveTimer !== undefined) this.timers.clearTimeout(this.autosaveTimer);
-        this.autosaveTimer = undefined;
+        this.autosaveTimer = undefined; this.renamePending = false;
       }
       scheduleAutosave() {
         // Queue only from user edits; host notifications must never retry a failed write.
@@ -548,11 +572,28 @@ window.__ModuleLoader__.load({
         this.composing = value;
         if (value) this.cancelAutosave(); else this.scheduleAutosave();
       }
+      scheduleRename(name, targetId) {
+        this.cancelAutosave();
+        const target = this.configSet.configs.find(row => row.id === targetId);
+        if (this.canRenameConfig() && targetId === this.configSet.activeConfigId && target?.name !== configName(name) && this.availableConfigName(name, targetId)) {
+          const token = this.viewToken(), epoch = this.autosaveEpoch;
+          this.renamePending = true; this.error = '';
+          this.autosaveTimer = this.timers.setTimeout(() => {
+            if (this.disposed || epoch !== this.autosaveEpoch) return;
+            this.read();
+            if (epoch !== this.autosaveEpoch) return;
+            this.autosaveTimer = undefined; this.renamePending = false;
+            if (this.matchesView(token)) void this.renameConfig(name);
+            else this.publish();
+          }, 600);
+        }
+        this.publish();
+      }
       publish() {
         const badDoc = invalidSource(this.host?.user) ? this.host.user : invalidSource(this.host?.value) ? this.host.value : undefined;
         const invalidOriginal = badDoc ? clone(Object.keys(badDoc).some(key => key !== 'policy' && !PLUGIN_KEYS.includes(key)) ||
           badDoc.auditFile !== undefined && typeof badDoc.auditFile !== 'string' ? badDoc : badDoc.policy !== undefined ? badDoc.policy : badDoc.ui) : undefined;
-        this.snapshot = { revision: this.baseRevision, editRevision: this.editRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.configurationSet(), canManageConfigs: this.canManageConfigs(), dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: !!badDoc, invalidOriginal, auditFile: this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
+        this.snapshot = { revision: this.baseRevision, editRevision: this.editRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.configurationSet(), canManageConfigs: this.canManageConfigs(), canRenameConfig: this.canRenameConfig(), renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: !!badDoc, invalidOriginal, auditFile: this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
         for (const listener of this.listeners) listener();
       }
       subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
@@ -561,11 +602,13 @@ window.__ModuleLoader__.load({
         return !this.disposed && !this.conflicted && !this.saving && !this.reloading && !this.connectionReset && this.host.writable && this.host.status === 'ready' && !this.receiptUnverified && !invalidSource(this.host.value) && !invalidSource(this.host.user);
       }
       edit(update) {
-        if (!this.editable()) return false;
+        if (!this.editable() || this.renamePending) return false;
         const next = clone(this.draft); update(next);
+        if (this.dirty && stable(next) === stable(this.draft)) return false;
+        const restored = this.dirty && stable(next) === stable(projectConfigSet(this.configSet));
         this.draft = next;
-        this.editRevision++; this.dirty = true; this.saved = false;
-        if (!this.autosavePaused) { this.savedButNotLive = false; this.error = ''; }
+        this.editRevision++; this.dirty = !restored; this.saved = false;
+        this.autosavePaused = false; this.savedButNotLive = false; this.error = '';
         this.scheduleAutosave(); this.publish(); return true;
       }
       viewToken() { return stable([this.generation, this.baseRevision, this.configSet.activeConfigId]); }
@@ -589,25 +632,22 @@ window.__ModuleLoader__.load({
       draftComplete() {
         return validDraft(this.draft);
       }
-      canManageConfigs() {
+      canRenameConfig() {
         return this.editable() && !this.dirty && !this.composing && !this.autosavePaused && !this.savedButNotLive && validDraft(this.draft);
       }
+      canManageConfigs() { return !this.renamePending && this.canRenameConfig(); }
       availableConfigName(name, exceptId) {
         return validConfigName(name) && !this.configurationSet().configs.some(row => row.id !== exceptId && configName(row.name).toLowerCase() === configName(name).toLowerCase());
       }
-      async changeConfigSet(update) {
-        // Read current host state before capturing the collection. No pending manual
-        // edits, writes, generation or connection uncertainty may be discarded.
+      async changeConfigSet(update, operation = 'preset') {
+        // A discrete operation is not an editable draft; show only the confirmed collection.
         const before = stable([this.host.value, this.host.user]), revision = this.baseRevision;
         this.read();
         if (!this.canManageConfigs() || revision !== this.baseRevision || before !== stable([this.host.value, this.host.user])) return false;
         const next = this.configurationSet();
         if (update(next) === false || !validConfigSets(next)) return false;
-        this.cancelAutosave(); this.editRevision++;
-        this.configSet = next; this.draft = projectConfigSet(next);
-        this.dirty = true; this.saved = false; this.error = '';
-        this.publish();
-        return await this.save();
+        this.cancelAutosave();
+        return this.persist(next, operation);
       }
       createConfig(name, copyCurrent = false) {
         if (typeof copyCurrent !== 'boolean' || !this.availableConfigName(name) || this.configurationSet().configs.length >= 32) return Promise.resolve(false);
@@ -624,7 +664,11 @@ window.__ModuleLoader__.load({
       renameConfig(name) {
         const activeId = this.configurationSet().activeConfigId;
         if (!this.availableConfigName(name, activeId)) return Promise.resolve(false);
-        return this.changeConfigSet(next => { next.configs.find(row => row.id === next.activeConfigId).name = configName(name); });
+        return this.changeConfigSet(next => {
+          const row = next.configs.find(row => row.id === next.activeConfigId);
+          if (row.name === configName(name)) return false;
+          row.name = configName(name);
+        });
       }
       switchConfig(id) {
         return this.changeConfigSet(next => {
@@ -632,7 +676,7 @@ window.__ModuleLoader__.load({
           if (!target || id === next.activeConfigId) return false;
           if (next.enabled && !target.defaultCandidateId) { this.error = this.t('switchNeedsDefault'); this.publish(); return false; }
           next.activeConfigId = id;
-        });
+        }, 'switch');
       }
       deleteConfig(id, confirmed = false) {
         if (confirmed !== true) return Promise.resolve(false);
@@ -656,22 +700,45 @@ window.__ModuleLoader__.load({
         if (!this.candidateRows().some(row => row.id === id)) return false;
         return this.edit(next => { next.candidates = next.candidates.filter(row => row.id !== id); });
       }
+      discardIncompleteCandidate(id) {
+        const row = this.candidateRows().find(item => item.id === id);
+        if (!this.editable() || !row || rowComplete(row) || projectConfigSet(this.configSet).candidates.some(item => item.id === id)) return;
+        this.draft = { ...this.draft, candidates: this.candidateRows().filter(item => item.id !== id) };
+        this.editRevision++; this.composing = false;
+        this.dirty = stable(this.draft) !== stable(projectConfigSet(this.configSet));
+        this.scheduleAutosave(); this.publish();
+      }
       resetConnection() {
         if (this.disposed) return;
         this.cancelAutosave(); this.composing = false;
         this.generation++; this.connectionReset = true; this.conflicted = true;
-        this.receiptUnverified ||= this.saving; this.saving = false; this.reloading = false; this.saved = false; this.savedButNotLive = false;
+        this.saving = false; this.reloading = false; this.saved = false; this.savedButNotLive = false;
+        this.resetBaseline = this.mirror.getSnapshot?.();
         this.error = this.t('connectionReset'); this.publish();
+        return this.reload();
+      }
+      finishReset(current) {
+        const mirror = this.mirror.getSnapshot?.();
+        // Native mirrors retain a ready but stale view on read failure.
+        if (mirror && (mirror.status !== 'ready' || mirror.error || !mirror.view || mirror.view === this.resetBaseline?.view)) return false;
+        this.connectionReset = false; this.resetBaseline = undefined;
+        if (this.receiptUnverified && this.confirmReceipt(current)) return true;
+        const wasPending = this.receiptUnverified || this.dirty;
+        this.receiptUnverified = false; this.pendingDesired = undefined;
+        this.acceptLatest(current);
+        this.error = wasPending ? this.t('connectionChangesNotConfirmed') : '';
+        return true;
       }
       confirmReceipt(current) {
-        if (current.status !== 'ready' || stable(current.user?.ui) !== stable(this.pendingDesired)) return false;
+        if (this.pendingDesired === undefined || current.status !== 'ready' || stable(current.user?.ui) !== stable(this.pendingDesired)) return false;
         // An effective match alone is not a receipt: the surrounding documents must
         // also be legitimate sources; outer illegal keys keep the save not-live.
         const effective = !invalidSource(current.user) && !invalidSource(current.value) &&
           stable(normalizeAckUi(current.value?.ui)) === stable(normalizeAckUi(this.pendingDesired));
         this.receiptUnverified = false; this.pendingDesired = undefined;
         this.autosavePaused = !effective;
-        this.dirty = false; this.saved = effective; this.savedButNotLive = !effective; this.conflicted = false; this.baseRevision = current.revision;
+        this.dirty = false; this.saved = effective; this.savedButNotLive = !effective; this.conflicted = false;
+        this.adopt(current);
         this.error = '';
         return true;
       }
@@ -685,14 +752,8 @@ window.__ModuleLoader__.load({
           if (this.disposed || generation !== this.generation) return;
           const current = this.form.getSnapshot();
           if (current.status !== 'ready') this.error = this.t('unavailable');
-          else if (this.receiptUnverified && !this.connectionReset) {
-            if (!this.confirmReceipt(current)) this.error = this.t('verifyFailed');
-          } else {
-            // Explicit successful reload is the only way to discard the old
-            // connection's draft/fence. Failed refreshes never release it.
-            this.dirty = false; this.conflicted = false; this.error = ''; this.saved = false; this.savedButNotLive = false;
-            this.receiptUnverified = false; this.pendingDesired = undefined; this.connectionReset = false; this.autosavePaused = false;
-          }
+          else if (this.connectionReset) this.finishReset(current);
+          else if (this.receiptUnverified && !this.confirmReceipt(current)) this.error = this.t('verifyFailed');
         } catch (error) { if (!this.disposed && generation === this.generation) this.error = error.message ?? String(error); }
         finally { if (!this.disposed && generation === this.generation) { this.reloading = false; this.read(); } }
       }
@@ -700,37 +761,50 @@ window.__ModuleLoader__.load({
         this.cancelAutosave();
         if (this.disposed || this.composing) return false;
         this.read();
-        if (this.disposed || this.saving || this.reloading || this.connectionReset || !this.dirty || !this.host.writable || this.host.status !== 'ready' || this.receiptUnverified) return false;
-        if (this.conflicted || this.form.getSnapshot().revision !== this.baseRevision) { this.conflicted = true; this.publish(); return false; }
-        if (!this.editable() || !this.draftComplete() || !validConfigSets(this.storedDraft())) { this.error = this.t('invalidDraft'); this.publish(); return false; }
-        this.editRevision++;
-        const desired = this.storedDraft(), revision = this.baseRevision, generation = this.generation;
-        // Only a verified receipt (or explicit reload) releases automatic saving.
-        this.autosavePaused = true;
+        if (!this.dirty || !this.editable() || this.autosavePaused) return false;
+        const desired = this.storedDraft();
+        if (!this.draftComplete() || !validConfigSets(desired)) { this.error = this.t('invalidDraft'); this.publish(); return false; }
+        return this.persist(desired, 'edit');
+      }
+      async persist(desired, operation) {
+        const revision = this.baseRevision, generation = this.generation;
+        const live = () => !this.disposed && generation === this.generation;
+        this.editRevision++; this.autosavePaused = true;
         this.saving = true; this.error = ''; this.saved = false; this.pendingDesired = desired; this.receiptUnverified = true; this.publish();
         let accepted = false;
+        let failure;
+        let explicitFailure = false;
         try {
-          const response = await this.ctx.remote.settings.mutate(ENTRY, [ { op: 'set', path: ['ui'], value: desired } ], revision);
-          if (this.disposed || generation !== this.generation) return false;
-          if (response?.ok === true) accepted = true;
-          else {
-            const code = response?.error?.code;
-            // SettingsController classifies pre-write refusal as settings/rejected
-            // or settings/conflict (and invalid payload as gateway/bad-request).
-            // ClientRemote also returns ok:false for transport failures; in
-            // particular gateway/internal can mean a timeout OR a committed write
-            // whose namespace vanished. Never interpret these as a no-write receipt.
-            const rejected = response?.ok === false && ['settings/rejected', 'settings/conflict', 'gateway/bad-request'].includes(code);
-            this.error = typeof response?.error?.message === 'string' ? response.error.message : this.t(rejected ? 'saveFailed' : 'writeUncertain');
-            if (rejected) { this.conflicted = code === 'settings/conflict'; this.receiptUnverified = false; this.pendingDesired = undefined; }
+          try {
+            const response = await this.ctx.remote.settings.mutate(ENTRY, [{ op: 'set', path: ['ui'], value: desired }], revision);
+            if (!live()) return false;
+            accepted = response?.ok === true;
+            explicitFailure = response?.ok === false;
+            failure = response?.error;
+          } catch (error) {
+            if (!live()) return false;
+            // A thrown transport error is never a definite refusal.
+            failure = { message: error?.message ?? String(error) };
           }
-          await this.mirror.load();
-          if (this.disposed || generation !== this.generation) return false;
-          const current = this.form.getSnapshot();
-          if (accepted) { if (!this.confirmReceipt(current)) this.error = this.t('verifyFailed'); }
-          else if (!this.error) this.error = this.t('saveFailed');
-        } catch (error) { if (!this.disposed && generation === this.generation && !this.error) this.error = error.message ?? String(error); }
-        finally { if (!this.disposed && generation === this.generation) { this.saving = false; this.read(); } }
+          // A gateway/transport error may also be reported after a committed write.
+          const rejected = explicitFailure && ['settings/rejected', 'settings/conflict', 'gateway/bad-request'].includes(failure?.code);
+          if (rejected) {
+            this.receiptUnverified = false; this.pendingDesired = undefined;
+            this.autosavePaused = operation === 'edit';
+            this.conflicted = failure.code === 'settings/conflict';
+            const busy = failure.message === 'CONFIG_BUSY' || failure.message === 'Wait for existing preparation and child work to settle before changing an enabled policy';
+            this.error = this.conflicted ? this.t('conflict') : busy && operation === 'switch' ? this.t('switchBusy') : failure.message || this.t('saveFailed');
+          } else if (!accepted) this.error = failure?.message || this.t('writeUncertain');
+
+          const beforeRead = this.mirror.getSnapshot?.();
+          try { await this.mirror.load(); } catch { /* Read failure cannot change the write outcome. */ }
+          if (!live()) return false;
+          const current = this.form.getSnapshot(), mirror = this.mirror.getSnapshot?.();
+          const fresh = mirror && mirror.status === 'ready' && !mirror.error && mirror.view && mirror.view !== beforeRead?.view;
+          if (rejected && this.conflicted && current.status === 'ready' && (current.revision !== revision || fresh)) {
+            this.acceptLatest(current);
+          } else if (!rejected && !this.confirmReceipt(current) && accepted) this.error = this.t('verifyFailed');
+        } finally { if (live()) { this.saving = false; this.read(); } }
         return this.saved;
       }
       dispose() { if (this.disposed) return; this.cancelAutosave(); this.disposed = true; this.generation++; this.off(); this.listeners.clear(); }
@@ -920,12 +994,30 @@ window.__ModuleLoader__.load({
       if (state.saving) return { key: 'saving' };
       if (state.savedButNotLive) return { key: 'savedButNotLive' };
       if (state.invalidSource || !state.writable) return { key: 'readOnly' };
-      if (state.receiptUnverified) return { key: 'verifyFailed' };
       if (state.connectionReset) return { key: 'connectionReset' };
-      if (state.conflicted) return { key: 'conflict' };
-      if (state.error) return { key: 'autosaveFailed' };
+      if (state.receiptUnverified) return { key: 'verifyFailed' };
+      if (state.conflicted || state.error === editor.t('conflict')) return { key: 'conflict' };
+      if (state.error === editor.t('connectionChangesNotConfirmed')) return { key: 'connectionChangesNotConfirmed' };
+      if (state.renamePending) return { key: 'autosavePending' };
+      if (state.error === editor.t('switchBusy')) return { key: 'switchBusy' };
+      if (state.error) return { key: state.dirty ? 'autosaveFailed' : 'operationFailed' };
       if (state.dirty) return editor.draftComplete() ? { key: 'autosavePending' } : { key: 'autosaveIncomplete', reason: incompleteReason(state) };
       return { key: state.saved ? 'saved' : 'autosave' };
+    }
+    function SaveStatus({ editor, state, t }) {
+      const status = statusInfo(editor, state);
+      const message = t(status.key);
+      const showError = state.error && state.error !== message && !state.invalidSource;
+      return h('div', {
+        className: cx('dr-status', (state.error || state.invalidSource || state.conflicted) && 'is-error', ['saved', 'autosave'].includes(status.key) && 'is-quiet'),
+        'data-autosave': true
+      }, h('div', { className: 'dr-status-row' },
+        h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' }, message),
+        status.reason ? h('span', { className: 'dr-status-reason' }, ' ' + t(status.reason)) : null),
+        state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, t('invalidSourceTitle') + ' · ' + t('invalidSource')) : null,
+        state.invalidSource ? h('details', { className: 'dr-details' }, h('summary', null, t('originalConfiguration')), h('pre', { className: 'dr-hint' }, JSON.stringify(state.invalidOriginal, null, 2))) : null,
+        state.receiptUnverified || state.savedButNotLive || state.error && state.dirty ? h('p', { role: 'status', className: 'dr-hint' }, t('configNotConfirmed')) : null,
+        showError ? h('p', { role: 'alert', className: 'dr-hint' }, state.error) : null);
     }
     // View navigation lives outside React state so the same store can drive the
     // settings page in any React version and in the headless tests.
@@ -938,7 +1030,7 @@ window.__ModuleLoader__.load({
       }
       update(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const listener of this.listeners) listener(); }
       go(view) { this.update({ view, editing: undefined, newName: '', renameId: undefined, renameName: '', deleteId: undefined }); }
-      open(row) { this.update({ view: 'main', editing: { id: row.id, original: clone(row) } }); }
+      open(row, presetId) { this.update({ view: 'main', editing: { id: row.id, presetId, original: clone(row) } }); }
     }
     function Button({ label, iconName, variant, disabled, ariaLabel, onClick }) {
       return h('button', { type: 'button', className: cx('dr-btn', variant && 'dr-btn-' + variant), disabled: !!disabled, 'aria-label': ariaLabel, onClick }, iconName ? icon(iconName) : null, label);
@@ -993,20 +1085,13 @@ window.__ModuleLoader__.load({
       const model = catalog?.find(row.provider, row.model);
       const efforts = catalogEfforts(model, t);
       const savedEffort = row.effort === '' || row.effort === undefined ? undefined : row.effort;
-      const name = row.name.trim();
-      const description = (row.description ?? '').trim();
-      const commitReady = validText(name, 120) && (description === '' || validText(description, 1000)) && validText(row.provider, 200) && validText(row.model, 200) &&
-        (row.effort === null || validText(row.effort, 200) && row.effort !== 'default');
-      const commit = () => {
-        if (disabled || !commitReady || !writable()) return;
-        if (name !== row.name) patch({ name, description });
-        if (!editor.draftComplete()) return;
+      const description = row.description ?? '';
+      // Returning is navigation: don't flush or undo a valid edit. A new incomplete
+      // row was never eligible to save and must not block the rest of the form.
+      const backToList = () => {
+        if (writable()) editor.discardIncompleteCandidate(row.id);
         ui.update({ editing: undefined });
-        if (editor.getSnapshot().dirty) void editor.save();
       };
-      // Fields use the same autosave as the rest of the settings. Returning to
-      // the list does not promise to undo an accepted or pending edit.
-      const backToList = () => ui.update({ editing: undefined });
       const remove = () => { if (writable() && editor.removeCandidate(row.id)) ui.update({ editing: undefined }); };
       const modelOptions = catalogState.groups.filter(group => group.models.length).map(group => h('optgroup', { key: group.id, label: group.name + ' (' + group.id + ')', disabled: catalogState.failures.some(failure => failure.id === group.id) },
         group.models.map(item => h('option', { key: item.id, value: modelKey({ provider: group.id, model: item.id }), title: group.id + ' / ' + item.id }, item.name === item.id ? item.id : item.name + ' — ' + item.id))));
@@ -1052,25 +1137,23 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dr-editor-foot' },
           h(Button, { label: t('remove'), iconName: 'trash', variant: 'danger', disabled, onClick: remove }),
           h('span', { className: 'dr-hint' }, isDefault ? t('editorDefaultNote') : ''),
-          h(Button, { label: t('backToModelList'), variant: 'sm', onClick: backToList }),
-          h(Button, { label: t(isNew ? 'add' : 'save'), variant: 'primary', disabled: disabled || !commitReady, onClick: commit })));
+          h(Button, { label: t('backToModelList'), variant: 'sm', onClick: backToList })));
     }
     function MainPage({ editor, catalog, ui, t, state }) {
       const viewToken = editor.viewToken();
       const ready = state.status === 'ready';
       const busy = !ready || !state.writable || state.saving || state.reloading || state.connectionReset || state.receiptUnverified || state.invalidSource;
-      const disabled = busy || state.conflicted;
+      const disabled = busy || state.conflicted || state.renamePending;
       const configSet = state.configSet;
       const rows = state.draft.candidates;
-      const status = statusInfo(editor, state);
-      const needsReload = state.dirty && !state.receiptUnverified || state.connectionReset;
       const editing = ui.getSnapshot().editing;
-      const editingIndex = editing ? rows.findIndex(row => row.id === editing.id) : -1;
+      const editingIndex = editing && (editing.presetId === undefined || editing.presetId === configSet.activeConfigId)
+        ? rows.findIndex(row => row.id === editing.id) : -1;
       const editingRow = editingIndex >= 0 ? rows[editingIndex] : undefined;
       const add = () => {
         if (disabled || rows.length >= 128 || !editor.matchesView(viewToken) || !editor.addCandidate()) return;
         const next = editor.candidateRows();
-        ui.open(next[next.length - 1]);
+        ui.open(next[next.length - 1], configSet.activeConfigId);
       };
       const switchTo = id => {
         if (!editor.matchesView(viewToken)) return;
@@ -1088,25 +1171,11 @@ window.__ModuleLoader__.load({
         const current = editor.getSnapshot().draft;
         if (!current.enabled && current.defaultCandidateId !== undefined) editor.edit(next => { delete next.defaultCandidateId; });
       };
-      const actions = h('div', { className: 'dr-status-row' },
-        state.error && state.dirty && !state.receiptUnverified && !state.connectionReset && !state.conflicted ? h(Button, { label: t('retry'), variant: 'sm', disabled: disabled || !editor.draftComplete(), onClick: () => { if (editor.matchesView(viewToken)) void editor.save(); } }) : null,
-        h(Button, { label: t(needsReload ? 'cancel' : 'refresh'), variant: 'sm', disabled: state.saving || state.reloading, onClick: () => { if (editor.matchesView(viewToken, false)) void editor.reload(); } }));
-      const statusBlock = !ready || state.invalidSource
-        ? h('div', { className: cx('dr-status', state.invalidSource && 'is-error'), 'data-autosave': true },
-            h('div', { className: 'dr-status-row' }, h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' }, t(status.key)), actions),
-            state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, t('invalidSourceTitle') + ' · ' + t('invalidSource')) : null,
-            state.invalidSource ? h('details', { className: 'dr-details' }, h('summary', null, t('originalConfiguration')), h('div', { className: 'dr-details-body' }, h('pre', { className: 'dr-pre' }, JSON.stringify(state.invalidOriginal, null, 2)))) : null)
-        : h('div', { className: cx('dr-status', (state.error || state.conflicted || state.connectionReset) && 'is-error', ['saved', 'autosave'].includes(status.key) && 'is-quiet'), 'data-autosave': true },
-            h('div', { className: 'dr-status-row' },
-              h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' }, t(status.key), status.reason ? h('span', { className: 'dr-status-reason' }, ' ' + t(status.reason)) : null),
-              actions),
-            state.receiptUnverified || state.savedButNotLive || state.error && state.dirty ? h('p', { role: 'status', className: 'dr-hint' }, t('configNotConfirmed')) : null,
-            state.conflicted ? h('p', { role: 'alert', className: 'dr-hint' }, t('conflict')) : null,
-            state.error ? h('p', { role: 'alert', className: 'dr-hint' }, state.error) : null);
+      const statusBlock = h(SaveStatus, { editor, state, t });
       const models = editingRow
         ? h(ModelEditor, { editor, catalog, ui, t, state, editing, row: editingRow, index: editingIndex, disabled })
         : rows.length
-          ? h('div', { className: 'dr-list' }, rows.map(row => h(ModelRow, { key: row.id, row, isDefault: row.id === state.draft.defaultCandidateId, disabled, t, onOpen: () => ui.open(row), onDefault: makeDefault(row.id) })))
+          ? h('div', { className: 'dr-list' }, rows.map(row => h(ModelRow, { key: row.id, row, isDefault: row.id === state.draft.defaultCandidateId, disabled, t, onOpen: () => { if (editor.matchesView(viewToken, false)) ui.open(row, configSet.activeConfigId); }, onDefault: makeDefault(row.id) })))
           : h('div', { className: 'dr-empty' },
               h('p', { className: 'dr-empty-title' }, t('noCandidates')),
               h('p', { className: 'dr-hint' }, t('noCandidatesHelp')),
@@ -1151,7 +1220,11 @@ window.__ModuleLoader__.load({
       const createReady = canManage && configSet.configs.length < 32 && editor.availableConfigName(name);
       const act = done => { if (done) ui.update({ newName: '', renameId: undefined, renameName: '', deleteId: undefined }); };
       const create = copyCurrent => () => { if (createReady && editor.matchesView(viewToken)) Promise.resolve(editor.createConfig(name, copyCurrent)).then(act); };
-      const rename = () => { if (canManage && editor.matchesView(viewToken) && editor.availableConfigName(view.renameName, configSet.activeConfigId)) Promise.resolve(editor.renameConfig(view.renameName)).then(act); };
+      const rename = (value, id) => {
+        if (!editor.matchesView(viewToken) || ui.getSnapshot().renameId !== id) return;
+        ui.update({ renameName: value });
+        editor.scheduleRename(value, id);
+      };
       const remove = id => () => { if (canManage && editor.matchesView(viewToken)) Promise.resolve(editor.deleteConfig(id, true)).then(act); };
       const switchTo = id => () => { if (editor.matchesView(viewToken)) Promise.resolve(editor.switchConfig(id)).then(done => { if (done) ui.go('main'); }); };
       const beginRename = row => () => ui.update({ renameId: row.id, renameName: row.name, deleteId: undefined });
@@ -1163,11 +1236,19 @@ window.__ModuleLoader__.load({
         let actions;
         if (active && view.renameId === row.id) {
           actions = h('div', { className: 'dr-rename' },
-            h('input', { className: 'dr-input', 'aria-label': t('renameConfig'), value: view.renameName, maxLength: 120, disabled: !canManage,
-              onCompositionStart: () => { if (editor.matchesView(viewToken)) editor.setComposing(true); }, onCompositionEnd: () => { if (editor.matchesView(viewToken)) editor.setComposing(false); },
-              onChange: event => ui.update({ renameName: event.target.value }) }),
-            h(Button, { label: t('save'), variant: 'sm', disabled: !canManage || !editor.availableConfigName(view.renameName, row.id), onClick: rename }),
-            h(Button, { label: t('cancelDeleteConfig'), variant: 'sm', onClick: () => ui.update({ renameId: undefined, renameName: '' }) }));
+            h('input', { className: 'dr-input', 'aria-label': t('renameConfig'), value: view.renameName, maxLength: 120, disabled: !state.canRenameConfig && !editor.composing,
+              onCompositionStart: () => { if (editor.matchesView(viewToken)) editor.setComposing(true); },
+              onCompositionEnd: event => {
+                if (!editor.matchesView(viewToken)) return;
+                editor.setComposing(false);
+                rename(event?.currentTarget?.value ?? ui.getSnapshot().renameName, row.id);
+              },
+              onChange: event => rename(event.target.value, row.id) }),
+            !editor.availableConfigName(view.renameName, row.id) ? h('p', { role: 'status', className: 'dr-hint' }, t('invalidConfigName')) : null,
+            h(Button, { label: t('closeRename'), variant: 'sm', onClick: () => {
+              if (editor.composing) editor.setComposing(false);
+              ui.update({ renameId: undefined, renameName: '' });
+            } }));
         } else if (view.deleteId === row.id) {
           actions = h('div', { className: 'dr-confirm' },
             h('span', { className: 'dr-confirm-text' }, t('deleteConfigWarning')),
@@ -1187,7 +1268,7 @@ window.__ModuleLoader__.load({
       });
       return h('div', { className: 'dr-page', 'data-router-view': 'presets', 'data-config-sets': true },
         h(SubHead, { title: t('managePresetOps'), desc: t('configSetsHelp'), t, onBack: () => ui.go('main') }),
-        state.error ? h('p', { role: 'alert', className: 'dr-status is-error' }, state.error) : null,
+        h(SaveStatus, { editor, state, t }),
         canManage ? null : h('p', { role: 'status', className: 'dr-banner' }, t('configSetProtected')),
         h('section', { className: 'dr-card' },
           h('h3', { className: 'dr-sec-title' }, t('configName')),
@@ -1205,11 +1286,11 @@ window.__ModuleLoader__.load({
       const viewToken = editor.viewToken();
       const ready = state.status === 'ready';
       const busy = !ready || !state.writable || state.saving || state.reloading || state.connectionReset || state.receiptUnverified || state.invalidSource;
-      const disabled = busy || state.conflicted;
+      const disabled = busy || state.conflicted || state.renamePending;
       const limits = state.draft.limits ?? {};
       return h('div', { className: 'dr-page', 'data-router-view': 'advanced' },
         h(SubHead, { title: t('advanced'), desc: t('advancedHelp'), t, onBack: () => ui.go('main') }),
-        state.error ? h('p', { role: 'alert', className: 'dr-status is-error' }, state.error) : null,
+        h(SaveStatus, { editor, state, t }),
         h('section', { className: 'dr-sec' },
           h('h3', { className: 'dr-sec-title' }, t('limits')),
           h('div', { className: 'dr-limits' }, LIMIT_KEYS.map(key => h('div', { key, className: 'dr-field' },
@@ -1255,7 +1336,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => {
         const warnUnsaved = event => {
           const state = editor.getSnapshot();
-          if (state.dirty || state.saving || state.receiptUnverified) { event.preventDefault(); event.returnValue = ''; }
+          if (state.dirty || state.renamePending || state.saving || state.receiptUnverified) { event.preventDefault(); event.returnValue = ''; }
         };
         window.addEventListener?.('beforeunload', warnUnsaved);
         return () => window.removeEventListener?.('beforeunload', warnUnsaved);

@@ -206,20 +206,31 @@ test('only an explicit native replacement releases the readonly invalid state af
   assert.equal(Object.hasOwn(written, 'candidates'), false); h.dispose();
 });
 
-test('invalid effective or hidden raw sources fence stale callbacks and preserve dirty v3 drafts', async () => {
-  for (const hidden of [false, true]) {
+test('invalid effective or hidden raw sources fence stale callbacks; a newer host document discards the input', async () => {
+  for (const hidden of [false, true]) for (const bumped of [false, true]) {
     const h = harness(); await h.catalog.load();
     const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]);
     const name = control(nodes, 'name', 'input'), model = control(nodes, 'chooseModel'), effort = control(nodes, 'effort');
     control(nodes, 'description', 'textarea').props.onChange({ target: { value: 'retain dirty draft' } });
     const draft = copy(h.editor.getSnapshot().draft), original = { schemaVersion: 0 };
     const value = hidden ? h.current().value : { ui: original };
-    h.change({ revision: 8, user: { ui: original }, value });
-    assert.equal(h.editor.getSnapshot().invalidSource, true);
+    h.change(bumped ? { revision: 8, user: { ui: original }, value } : { user: { ui: original }, value });
+    const state = h.editor.getSnapshot();
+    assert.equal(state.invalidSource, true);
+    if (bumped) {
+      // A newer host document wins: the input is discarded with a conflict notice, never resent.
+      assert.equal(state.dirty, false); assert.equal(state.conflicted, false); assert.equal(state.error, t('conflict'));
+      // Only the host document remains; the discarded input never survives a newer revision.
+      assert.equal(state.draft.candidates.some(row => row.description === 'retain dirty draft'), false);
+      assert.equal(state.draft.candidates.length, hidden ? 2 : 0);
+    } else {
+      // The same generation keeps the dirty draft and only fences writes.
+      assert.equal(state.dirty, true); assert.deepEqual(copy(state.draft), draft);
+    }
     name.props.onChange({ target: { value: 'stale' } });
     model.props.onChange({ target: { value: plugin.modelKey({ provider: 'p', model: 'm2' }) } });
     effort.props.onChange({ target: { value: JSON.stringify('deep') } });
-    assert.deepEqual(copy(h.editor.getSnapshot().draft), draft); assert.equal(await h.editor.save(), false);
+    assert.equal(await h.editor.save(), false);
     h.editor.resetConnection(); assert.equal(await h.editor.save(), false); await h.editor.reload();
     assert.equal(h.editor.getSnapshot().invalidSource, true);
     assert.equal(h.editor.addCandidate(), false); assert.equal(h.mutations.length, 0); h.dispose();
@@ -451,5 +462,9 @@ test('candidate controls keep reset, dirty and conflict protections', async () =
   assert.deepEqual(copy(h.editor.getSnapshot().draft), before); assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0);
   await h.editor.reload(); assert.deepEqual(copy(h.editor.getSnapshot().draft.candidates), []);
   button(h, 'addCandidate').props.onClick(); h.change({ revision: 8 });
-  assert.equal(h.editor.getSnapshot().conflicted, true); assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0); h.dispose();
+  // A newer host document wins: the input is discarded with a conflict notice and never resent.
+  const state = h.editor.getSnapshot();
+  assert.equal(state.dirty, false); assert.equal(state.conflicted, false); assert.equal(state.error, t('conflict'));
+  assert.deepEqual(copy(state.draft.candidates), []);
+  assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0); h.dispose();
 });
