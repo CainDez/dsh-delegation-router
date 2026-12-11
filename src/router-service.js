@@ -6,14 +6,14 @@ import { isVolatile } from '@deepseek-ai/cosmokit';
 import { LiveRouter } from './live-router.js';
 import { normalizeRequest } from './runtime.js';
 import { RouterConfig, compilePluginConfig } from './ui-config.js';
-import { readStoredDraftPool } from './config-sets.js';
 import { FileJournal } from './journal.js';
 import { fail, assertActive } from './errors.js';
 import { authorizationProjection, createAuthorizationReader, parentRouteSnapshot } from './authorization.js';
 import { createNativeInvoker } from './native-adapter.js';
 import { createChildReaders, createLifecycleHandlers } from './lifecycle.js';
 import { mountGuidance, authorizedCandidateChoices } from './guidance.js';
-import { mountDraftRemote, invokeDraftRemote } from './draft-remote.js';
+import { mountCatalogRemote, invokeCatalogRemote } from './catalog-remote.js';
+import { SessionConfig, sessionConfigParameters } from './session-config.js';
 import { assertHostMethods, hostDiagnostic } from './host-compatibility.js';
 
 if (typeof Service.init !== 'symbol' || typeof defineTool !== 'function' || typeof isVolatile !== 'function') {
@@ -98,9 +98,7 @@ export class SubagentRouterService extends Service {
     return {...result,parentRouteBefore:before,parentRouteAfter:after,parentRouteUnchanged:JSON.stringify(before)===JSON.stringify(after)};
   }
 
-  generateDraft(request, signal) { return invokeDraftRemote(this, 'generateDraft', request, signal); }
-  validateDraft(request, signal) { return invokeDraftRemote(this, 'validateDraft', request, signal); }
-  modelCatalog(signal) { return invokeDraftRemote(this, 'modelCatalog', undefined, signal); }
+  modelCatalog(signal) { return invokeCatalogRemote(this, signal); }
 
   async [Service.init]() {
     // Fail before opening a journal, publishing tools or registering settings RPCs.
@@ -181,6 +179,25 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(() => () => this.manager.close(), 'delegationRouter.runtime');
     const rootOnly=({agent})=>!!agent&&this.ctx.agents.get(agent.id)===agent&&agent.session.header.origin!=='subagent'&&agent.session.header.parentSession===undefined;
     const rootWhen=context=>rootOnly(context)&&this.manager.status().enabled;
+    const sessionConfig = new SessionConfig({
+      llm: this.ctx.llm,
+      getSettings: () => this.ctx.get('settings'),
+      getApproval: () => this.ctx.get('approval'),
+      getNamespace: () => this.ctx.fiber.entry?.options?.id,
+      readLiveUi: () => this.readConfigSource().ui,
+      assertCaller: exec => {
+        this.assertRoot(exec?.agent);
+        const principal = this.ctx.invocation?.peer?.principal;
+        if (principal && principal.kind !== 'owner') fail('CONFIG_OWNER_REQUIRED', 'Profile configuration cannot be managed through a non-owner remote invocation.');
+      },
+    });
+    this.ctx.effect(() => () => sessionConfig.close(), 'delegationRouter.sessionConfig');
+    this.ctx.tools.register(defineTool({
+      name:'delegation_config',
+      description:'Configure delegation model profiles in this conversation without a separate model call. Inspect the target preset and browse the full catalog, then preview and show the exact changes. Apply only when the user wants to proceed; DSH asks for one-time approval before saving. Does not switch presets, change routing enablement or create Agents.',
+      parameters:sessionConfigParameters, output,
+      execute:(args,exec)=>sessionConfig.execute(args,exec),
+    }),{when:rootOnly});
     this.ctx.tools.register(defineTool({
       name:'router_status',
       description:'Read parent-scoped routing readiness and evidence; does not create, modify or orchestrate Agents. With child_id, inspect an owned child Session request route. selected is intent; accepted is a creation receipt; observed is a request route; settled means activation ended, not task success or verification success. Unknown is unresolved: reconcile, never repeat creation.',
@@ -280,7 +297,7 @@ export class SubagentRouterService extends Service {
       }
     }),{when:rootWhen});
     // The browser settings RPC is optional; problems there must not take down routing.
-    try { await mountDraftRemote(this, { readScopePool: () => readStoredDraftPool(this.readConfigSource().ui) }); }
+    try { await mountCatalogRemote(this); }
     catch { hostDiagnostic(this.ctx, 'SETTINGS_RPC_UNAVAILABLE', 'Could not mount configuration RPCs; delegation routing is unchanged.'); }
   }
 }

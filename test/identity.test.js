@@ -83,7 +83,10 @@ test('actual browser module binds new locale, configuration namespace and keyed 
   assert.equal(definition.id, manifest.name);
   const h = browserHost(); client.apply(h.ctx);
   assert.deepEqual(h.namespaces, [['bind', 'delegationRouter'], ['locale', 'delegationRouter'], ['form', 'delegation-router']]);
+  // The independent settings section registers its nav row and icon ahead of the two keyed plugin pointers.
   assert.deepEqual(h.slots.map(row => row.options), [
+    { name: 'settings.section', id: 'delegation-router', order: 30 },
+    { name: 'settings.section.icon', id: 'delegation-router' },
     { name: 'plugins.bundle.config', key: 'dsh-delegation-router' },
     { name: 'plugins.row.config', key: 'dsh-delegation-router#delegation-router' }
   ]);
@@ -99,11 +102,11 @@ test('browser saves only the new entry with an single revision-protected UI muta
   editor.dispose(); h.dispose();
 });
 
-test('Cordis service, independent authorization projection and all four public tool names remain aligned', async () => {
+test('Cordis service, independent authorization projection and all five baseline public tool names remain aligned', async () => {
   const h = host(); await h.service[Symbol.for('identity-test-init')]();
   assert.equal(h.services.get('delegationRouter'), h.service); assert.equal(h.services.has('subagentRouter'), false);
   assert.equal(h.ctx.projection.key, 'delegationRouterAuthorization');
-  assert.deepEqual([...h.tools.keys()].sort(), ['delegation_routes', 'routed_subagent', 'router_status', 'router_reconcile'].sort());
+  assert.deepEqual([...h.tools.keys()].sort(), ['delegation_config', 'delegation_routes', 'routed_subagent', 'router_status', 'router_reconcile'].sort());
   assert.equal(h.service.configuration().policy.enabled, false); assert.equal(Object.hasOwn(h.service.configuration().policy,'teams'), false);
   assert.equal(h.service.manager.status().enabled, false); assert.equal(h.service.manager.journal, undefined);
   h.dispose();

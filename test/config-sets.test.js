@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeConfig } from '../src/config.js';
-import { normalizeConfigSets, compileStoredConfig, readStoredDraftPool } from '../src/config-sets.js';
+import { normalizeConfigSets, compileStoredConfig, editableConfigSets } from '../src/config-sets.js';
 
 const candidate = (id = 'fixed') => ({ id, name: 'Global ' + id, provider: 'provider-' + id, model: 'model-' + id, effort: null, description: 'Global description' });
 const policy = extra => ({ schemaVersion: 3, enabled: true, candidates: [candidate()], defaultCandidateId: 'fixed', ...extra });
@@ -75,12 +75,12 @@ test('v5 compiles current full profiles independently of shared draft pool and s
   frozen(normalized); assert.deepEqual(raw, before); assert.deepEqual(normalizeConfigSets(normalized), normalized);
   assert.equal(normalized.configs[0].name, '手动选择');
   assert.notEqual(normalized.configs[0].candidates[0], raw.configs[0].candidates[0]);
-  assert.notEqual(normalized.candidates[0], raw.candidates[0]);
+  assert.deepEqual(normalized.candidates, []);
   assert.deepEqual(compileStoredConfig(raw), normalizeConfig({ schemaVersion: 3, enabled: true, candidates: first.candidates, defaultCandidateId: first.defaultCandidateId }));
-  assert.deepEqual(readStoredDraftPool(raw), raw.candidates);
+  assert.equal(Object.hasOwn(editableConfigSets(raw), 'candidates'), false);
   raw.activeConfigId = 'two'; assert.deepEqual(compileStoredConfig(raw).candidates, second.candidates);
-  raw.candidates = []; assert.deepEqual(readStoredDraftPool(raw), []); assert.deepEqual(compileStoredConfig(raw).candidates, second.candidates);
-  delete raw.candidates; assert.deepEqual(readStoredDraftPool(raw), []); assert.deepEqual(compileStoredConfig(raw).candidates, second.candidates);
+  raw.candidates = []; assert.deepEqual(compileStoredConfig(raw).candidates, second.candidates);
+  delete raw.candidates; assert.deepEqual(compileStoredConfig(raw).candidates, second.candidates);
 });
 
 test('v5 requires a local default only for an enabled active preset; every supplied default must be local', () => {
@@ -110,28 +110,31 @@ test('v5 forbids overrides and validates complete inactive profiles without eval
   const omitted = raw(); delete omitted.configs[1].candidates; invalid(omitted);
   let reads = 0; const accessor = raw();
   Object.defineProperty(accessor.configs[1].candidates[0], 'model', { enumerable: true, get() { reads++; return 'not read'; } });
-  invalid(accessor); assert.throws(() => readStoredDraftPool(accessor), { code: 'INVALID_CONFIG' }); assert.equal(reads, 0);
+  invalid(accessor); assert.throws(() => editableConfigSets(accessor), { code: 'INVALID_CONFIG' }); assert.equal(reads, 0);
 });
 
-test('v5 permits 32 separate 128-profile presets and an independent 128-profile pool', () => {
+test('v5 permits 32 separate 128-profile presets and ignores the former draft pool', () => {
   const candidates = Array.from({ length: 128 }, (_, index) => candidate('candidate-' + index));
   const configs = Array.from({ length: 32 }, (_, index) => fullEntry('preset-' + index, 'Preset ' + index,
     candidates.map(profile => ({ ...profile, name: 'Label ' + index + ' ' + profile.id })), { defaultCandidateId: candidates[index].id }));
   const raw = independent(configs, candidates); raw.activeConfigId = 'preset-31';
   const normalized = normalizeConfigSets(raw);
-  assert.equal(normalized.configs.length, 32); assert.equal(normalized.candidates.length, 128);
+  assert.equal(normalized.configs.length, 32); assert.deepEqual(normalized.candidates, []);
   assert.deepEqual(compileStoredConfig(raw).candidates, configs[31].candidates);
   configs[0].candidates.push(candidate('excess')); invalid(raw);
 });
 
-test('draft pool reads retain strict v4 and unrestricted legacy v3 behavior without rewriting input', () => {
-  assert.equal(readStoredDraftPool(undefined), undefined);
-  assert.equal(readStoredDraftPool(policy()), undefined);
-  const raw = sets([entry('one', 'One', { overrides: [{ id: 'fixed', name: 'Preset only' }] })]);
-  const before = structuredClone(raw);
-  assert.deepEqual(readStoredDraftPool(raw), before.candidates); assert.deepEqual(raw, before);
-  assert.throws(() => readStoredDraftPool({ schemaVersion: 3, candidates: [{ ...candidate(), effort: 'default' }] }), { code: 'INVALID_CONFIG' });
-  assert.throws(() => readStoredDraftPool({ ...raw, configs: [{ ...raw.configs[0], candidates: [] }] }), { code: 'INVALID_CONFIG' });
+test('editable v5 projection of absent, v3 and v4 settings preserves each effective route without retaining a pool', () => {
+  const raw4 = sets([entry('one', 'One', { overrides: [{ id: 'fixed', name: 'Preset only', description: '' }] }), entry('two', 'Two')]);
+  for (const raw of [undefined, policy(), raw4]) {
+    const before = structuredClone(raw);
+    const projected = editableConfigSets(raw);
+    assert.equal(projected.schemaVersion, 5); assert.equal(Object.hasOwn(projected, 'candidates'), false);
+    assert.deepEqual(compileStoredConfig(projected), compileStoredConfig(raw));
+    assert.deepEqual(raw, before);
+  }
+  assert.equal(editableConfigSets(raw4).configs[0].candidates[0].description, '');
+  assert.equal(editableConfigSets(raw4).configs[1].candidates[0].description, 'Global description');
 });
 
 test('configuration list requires 1–32 entries and an exact active id without fallback', () => {

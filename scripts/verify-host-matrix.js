@@ -11,7 +11,7 @@ const versionPattern = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)
 const runtimeNames = new Set(['@deepseek-ai/dsh', '@deepseek-ai/dsh-desktop-runtime']);
 const checks = [
   ['verify-host-api.js', 'realHostSchemaAndToolLibrary'],
-  ['verify-host-draft.js', 'actualScopedBrowserPlugin'],
+  ['verify-host-catalog.js', 'actualHostCatalogRpc'],
   ['verify-host-lifecycle.js', 'shippedSessionQuery'],
   ['verify-host-model-catalog.js', 'actualGeneratedResultSchema'],
 ];

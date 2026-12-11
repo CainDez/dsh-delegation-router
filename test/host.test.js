@@ -312,7 +312,8 @@ test('guard denial still completes and proves no dispatch; post-dispatch errors 
 test('disabled plugin hides delegation tools and opens no journal; status remains read-only', async () => {
   const h = makeHost();
   const disabled = new RouterService(h.ctx, { ui: { schemaVersion:3, enabled:false, candidates:[] } }); await disabled[init]();
-  assert.equal(h.definitions.size, 4);
+  assert.equal(h.definitions.size, 5);
+  assert.equal(h.definitions.get('delegation_config').options.when({agent:h.parent}),true);
   assert.equal(h.definitions.get('routed_subagent').options.when({agent:h.parent}),false);
   assert.equal(h.definitions.get('router_status').options.when({agent:h.parent}),true);
   assert.equal(disabled.runtime,undefined);
@@ -338,7 +339,7 @@ test('unsupported configuration shapes reject before initialization',async()=>{
 test('plugin registration is root-only, preserves deep-frozen parent, and uses native canonical outcome', async () => {
   const h = makeHost(); const service = new RouterService(h.ctx, h.config); await service[init]();
   assert.equal(h.services.get('delegationRouter'), service);
-  assert.deepEqual([...h.definitions.keys()], ['router_status', 'router_reconcile', 'delegation_routes', 'routed_subagent']);
+  assert.deepEqual([...h.definitions.keys()], ['delegation_config', 'router_status', 'router_reconcile', 'delegation_routes', 'routed_subagent']);
   const registration = h.definitions.get('routed_subagent');
   assert.equal(registration.options.when({ agent: h.parent }), true);
   const child = { id: 'child', session: { header: { parentSession: h.parent.id, origin: 'subagent' } } };

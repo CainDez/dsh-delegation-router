@@ -67,11 +67,19 @@ function flatten(node) {
   if (node === null || node === undefined || node === false) return [];
   if (Array.isArray(node)) return node.flatMap(flatten);
   if (typeof node !== 'object') return [node];
-  if (node.type === 'function') return flatten(node.type(node.props));
+  if (typeof node.type === 'function') return flatten(node.type(node.props));
   return [node, ...flatten(node.props?.children)];
 }
-const page = h => flatten(plugin.RouterPage({ editor: h.editor, t: translate, view: 'page' }));
+// The host mounts one settings.section page at a time; RouterView keeps the active page and the open ModelEditor between renders.
+const page = h => flatten(plugin.RouterSettings({ editor: h.editor, ui: h.ui ??= new plugin.RouterView(), t: translate }));
 const button = (h, key) => page(h).find(node => node?.type === 'button' && node.props.children.includes(translate(key)));
+const nameInput = h => page(h).find(node => node?.type === 'input' && node.props['aria-label'] === translate('name'));
+// The candidate name field now lives in the ModelEditor that a preset row on the main page opens.
+const openEditor = (h, id = 'fast') => {
+  const row = page(h).find(node => node?.props?.['data-candidate'] === id);
+  assert.ok(row, 'preset row ' + id + ' must be listed on the main page');
+  row.props.onClick();
+};
 
 test('initial empty drafts, subscription refresh and reload never autosave', async t => {
   const h = harness(t, { value: {}, user: {} });
@@ -88,7 +96,7 @@ test('600ms trailing debounce submits only the latest draft and revision once', 
   const written = h.mutations[0].ops[0].value;
   assert.equal(written.schemaVersion, 5);
   assert.equal(written.configs[0].candidates[0].name, 'latest');
-  assert.deepEqual(written.candidates, storedUI().candidates);
+  assert.equal(Object.hasOwn(written, 'candidates'), false);
   assert.deepEqual(h.mutations[0].ops.map(row => [row.op, row.path]), [['set', ['ui']]]);
   assert.equal(h.editor.getSnapshot().saved, true); assert.equal(h.editor.getSnapshot().autosavePaused, false);
   await h.clock.tick(6000); assert.equal(h.mutations.length, 1);
@@ -132,7 +140,7 @@ test('inclusive limit boundaries and omitted limits save without coercion', asyn
     await h.clock.tick(600); assert.equal(h.mutations.length, 1);
     const { schemaVersion, configs, candidates: pool, limits, enabled } = h.mutations[0].ops[0].value;
     assert.equal(schemaVersion, 5);
-    assert.deepEqual(pool, storedUI().candidates);
+    assert.equal(pool, undefined);
     assert.deepEqual(configs[0].candidates, desired.candidates);
     assert.equal(configs[0].defaultCandidateId, desired.defaultCandidateId);
     assert.equal(enabled, desired.enabled);
@@ -143,7 +151,8 @@ test('inclusive limit boundaries and omitted limits save without coercion', asyn
 
 test('native IME handlers cancel pending saves until composition end plus 600ms', async t => {
   const h = harness(t); rename(h, 'before');
-  const input = page(h).find(node => node?.type === 'input' && node.props['aria-label'] === translate('name'));
+  openEditor(h);
+  const input = nameInput(h);
   input.props.onCompositionStart(); input.props.onChange({ target: { value: '中文输入中' } });
   await h.clock.tick(6000); assert.equal(h.mutations.length, 0); assert.equal(await h.editor.save(), false);
   input.props.onCompositionEnd(); await h.clock.tick(599); assert.equal(h.mutations.length, 0);
@@ -237,12 +246,14 @@ test('superseded timer callbacks and an explicit save cannot duplicate a write',
 
 test('editing remains blocked throughout mutation and mirror verification', async t => {
   const h = harness(t), gate = deferred(); h.load = () => gate.promise;
-  const staleInput = page(h).find(node => node?.type === 'input' && node.props['aria-label'] === translate('name'));
+  openEditor(h);
+  const staleInput = nameInput(h);
   rename(h, 'writing'); await h.clock.tick(600);
   assert.equal(h.editor.getSnapshot().saving, true); assert.equal(h.editor.getSnapshot().autosavePaused, true);
   assert.equal(rename(h, 'blocked'), false); staleInput.props.onChange({ target: { value: 'stale callback' } });
   assert.equal(h.editor.getSnapshot().draft.candidates[0].name, 'writing');
-  assert.ok(page(h).filter(node => node?.type === 'input').every(node => node.props.disabled));
+  const inputs = page(h).filter(node => node?.type === 'input');
+  assert.ok(inputs.length > 0 && inputs.every(node => node.props.disabled));
   await h.clock.tick(6000); assert.equal(h.mutations.length, 1); gate.resolve(); await flush();
   assert.equal(h.editor.getSnapshot().saved, true); assert.equal(h.editor.editable(), true);
 });
@@ -293,8 +304,17 @@ test('beforeunload warns only for unfinished work and unregisters on plugin clea
 test('saved-but-overridden stays paused and status UI has no normal save or unsafe retry', async t => {
   const h = harness(t);
   const status = page(h).find(node => node?.props?.['data-autosave']);
-  assert.equal(status.props.style.position, undefined); // status must not cover inputs on small screens
+  // Styling moved from inline style objects to the .dr-* sheet rendered with the page.
+  const sheet = page(h).find(node => node?.type === 'style').props.children[0];
+  const statusRules = sheet.split('\n').filter(line => /^\.dr-status[^{]*\{/.test(line));
+  assert.equal(status.props.style, undefined); // no inline overlay styling
+  assert.equal(status.props.className, 'dr-status is-quiet');
+  assert.ok(statusRules.length > 0 && statusRules.every(line => !/position\s*:/.test(line))); // status must not cover inputs on small screens
   assert.equal(button(h, 'save'), undefined); assert.equal(button(h, 'retry'), undefined);
+  // The row editor keeps its own commit button; the status block itself must never offer a manual save or retry.
+  const statusButtons = flatten(status).filter(node => node?.type === 'button');
+  assert.equal(statusButtons.find(node => node.props.children.includes(translate('save'))), undefined);
+  assert.equal(statusButtons.find(node => node.props.children.includes(translate('retry'))), undefined);
   assert.ok(flatten(status).some(node => node?.props?.role === 'status' && node.props['aria-live'] === 'polite'));
   h.mutate = async row => { const ui = copy(row.ops[0].value); ui.configs[0].candidates[0].effort = 'higher-layer'; h.ack(row, { ui }); return { ok: true }; };
   rename(h, 'overridden'); await h.clock.tick(600);

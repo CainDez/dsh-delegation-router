@@ -25,8 +25,8 @@ const fixedCandidates = () => [
 const stored = extra => ({ ...copy(plugin.emptyDraft()), candidates: fixedCandidates(), defaultCandidateId: 'fast', ...extra });
 const seed = editor => editor.edit(next => Object.assign(next, copy(stored())));
 // Independent wire fixture: the editor's v3 projection is not the persisted document.
-const wire = (draft, pool = fixedCandidates()) => ({
-  schemaVersion: 5, enabled: draft.enabled, candidates: copy(pool),
+const wire = draft => ({
+  schemaVersion: 5, enabled: draft.enabled,
   ...(draft.limits === undefined ? {} : { limits: copy(draft.limits) }), activeConfigId: 'config-1',
   configs: [{ id: 'config-1', name: t('initialConfig'), candidates: copy(draft.candidates),
     ...(draft.defaultCandidateId === undefined ? {} : { defaultCandidateId: draft.defaultCandidateId }) }]
@@ -49,7 +49,11 @@ function host(options = {}) {
       return { ok: true, value: { ns, revision: revision + 1, value } };
     } } },
     locale: { bind: ns => { assert.equal(ns, 'delegationRouter'); return t; }, register: (ns, value) => { dictionaries.push({ ns, value }); return () => dictionaries.pop(); } },
-    slots: { inject: (_name, fn) => fn(), register: (meta, component) => { registrations.push({ meta, component }); return () => registrations.splice(registrations.findIndex(row => row.meta.key === meta.key), 1); } },
+    // settings.section* contributions carry no meta.key, so unregistration has to remove the exact row.
+    slots: { inject: (_name, fn) => fn(), register: (meta, component) => {
+      const row = { meta, component }; registrations.push(row);
+      return () => { const index = registrations.indexOf(row); if (index >= 0) registrations.splice(index, 1); };
+    } },
     on: (name, fn) => { events.set(name, fn); disposers.push(() => events.delete(name)); },
     effect: fn => { const off = fn(); disposers.push(off); return () => disposers.pop(); }
   };
@@ -63,15 +67,39 @@ function flatten(node) {
   if (typeof node.type === 'function') return flatten(node.type(node.props));
   return [node, ...flatten(node.props?.children)];
 }
+// The host mounts the settings.section component, which is RouterSettings plus the host's own props.
+// Logic tests keep their own editor, so they mount the same page with a private view store.
+const settings = (h, ui = new plugin.RouterView()) => flatten(plugin.RouterSettings({ editor: h.editor, ui, t }));
 
-test('actual module registers both exact configuration slots and cleans all contributions', () => {
+test('actual module registers the settings section, its icon and both exact configuration slots, then cleans all contributions', () => {
   const h = host();
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.session']);
   plugin.apply(h.ctx);
   assert.deepEqual(h.registrations.map(row => copy(row.meta)), [
+    { name: 'settings.section', id: 'delegation-router', order: 30 },
+    { name: 'settings.section.icon', id: 'delegation-router' },
     { name: 'plugins.bundle.config', key: 'dsh-delegation-router' },
     { name: 'plugins.row.config', key: 'dsh-delegation-router#delegation-router' }
   ]);
+  const [section, icon, bundle, row] = h.registrations;
+  // The section label stays a live function so the host can re-read it after a locale switch.
+  assert.equal(typeof section.meta.label, 'function'); assert.equal(section.meta.label(), t('nav'));
+  assert.equal(icon.component, plugin.RouterIcon);
+  assert.equal(icon.component({ size: 16 }).type, 'svg');
+  assert.equal(flatten(icon.component({ size: 16 })).filter(node => node?.type === 'path').length, 3);
+  // The plugin rows are plain pointers now; the page itself lives in the settings section.
+  for (const pointer of [bundle, row]) assert.deepEqual(flatten(pointer.component()), [{ type: 'span', props: { children: [t('summary')] } }, t('summary')]);
+  const close = () => {}; const root = section.component({ close });
+  assert.equal(root.type, plugin.RouterSettings);
+  // The fake createElement folds an empty children array into props; the section itself forwards only the host's props and its own services.
+  assert.deepEqual(Object.keys(root.props).filter(key => key !== 'children').sort(), ['catalog', 'close', 'editor', 't', 'ui']);
+  assert.ok(root.props.editor instanceof plugin.RouterEditor); assert.ok(root.props.catalog instanceof plugin.ModelCatalog);
+  assert.ok(root.props.ui instanceof plugin.RouterView);
+  assert.equal(root.props.t, t); assert.equal(root.props.close, close);
+  const nodes = flatten(root);
+  assert.equal(nodes.filter(node => node?.props?.['data-router-workspace'] === true).length, 1);
+  assert.equal(nodes.filter(node => node?.type === 'style').length, 1);
+  assert.equal(nodes.filter(node => node?.props?.['data-router-view'] === 'main').length, 1);
   assert.equal(h.dictionaries.length, 1); assert.equal(h.subscribers.size, 2); assert.ok(h.events.has('connection/reset'));
   h.dispose(); assert.equal(h.subscribers.size, 0); assert.equal(h.registrations.length, 0); assert.equal(h.dictionaries.length, 0); assert.equal(h.events.size, 0);
 });
@@ -142,9 +170,12 @@ test('invalid v3 sources stay read-only without conversion helpers or overwritin
     assert.deepEqual(copy(state.draft), copy(plugin.emptyDraft()));
     assert.equal(h.editor.edit(next => { next.enabled = true; }), false);
     assert.equal(await h.editor.save(), false); assert.equal(h.editor.addCandidate(), false); assert.equal(h.mutations.length, 0);
-    const nodes = flatten(plugin.RouterPage({ editor: h.editor, t }));
+    const nodes = settings(h);
     const offending = value.policy !== undefined ? value.policy : value.ui;
-    assert.ok(nodes.includes(t('invalidSource'))); assert.ok(nodes.includes(JSON.stringify(offending, null, 2)));
+    // The alert is one sentence (title + reason) next to the untouched original document.
+    assert.ok(nodes.some(node => typeof node === 'string' && node.includes(t('invalidSource'))), t('invalidSource'));
+    assert.ok(nodes.some(node => node?.props?.role === 'alert'), 'role=alert');
+    assert.ok(nodes.includes(JSON.stringify(offending, null, 2)));
     h.dispose();
   }
 });
@@ -187,7 +218,6 @@ test('higher-layer effective overrides are saved but not live', async () => {
     value => { value.ui.configs[0].candidates.push({ id: 'higher-candidate' }); },
     value => { value.ui.configs[0].candidates[0].effort = 'high'; },
     value => { value.ui.configs[0].candidates[0].extra = []; },
-    value => { value.ui.candidates[0].effort = 'high'; },
     value => { value.ui.extra = false; }
   ]) {
     const h = host(); seed(h.editor); const desired = copy(h.editor.getSnapshot().draft);
@@ -199,7 +229,7 @@ test('higher-layer effective overrides are saved but not live', async () => {
     assert.equal(await h.editor.save(), false); const state = h.editor.getSnapshot();
     assert.equal(state.saved, false); assert.equal(state.savedButNotLive, true); assert.equal(state.receiptUnverified, false);
     assert.deepEqual(copy(state.draft), desired); assert.equal(state.dirty, false);
-    assert.ok(flatten(plugin.RouterPage({ editor: h.editor, t })).includes(t('savedButNotLive')));
+    assert.ok(settings(h).includes(t('savedButNotLive')));
     h.dispose();
   }
 });
@@ -235,7 +265,7 @@ test('hidden raw invalid sources stay readonly on initial load without dropping 
   const user = { ui: original, auditFile: 'C:/audit/retained.jsonl' }, h = host({ user, value: { ui: stored() } });
   const state = h.editor.getSnapshot(); assert.equal(state.invalidSource, true);
   assert.deepEqual(copy(state.invalidOriginal), original);
-  assert.ok(flatten(plugin.RouterPage({ editor: h.editor, t })).includes(JSON.stringify(original, null, 2)));
+  assert.ok(settings(h).includes(JSON.stringify(original, null, 2)));
   assert.equal(h.editor.edit(next => { next.enabled = true; }), false); assert.equal(await h.editor.save(), false);
   await h.editor.reload(); assert.equal(h.editor.addCandidate(), false); assert.deepEqual(copy(h.current().user), user);
   assert.equal(h.mutations.length, 0); h.dispose();
@@ -315,12 +345,18 @@ test('connection reset during refresh fences the old continuation and preserves 
 });
 
 test('adding one candidate creates a blank unfinished card that blocks autosave and never picks a default', () => {
-  const h = host({ value: { ui: copy(plugin.emptyDraft()) } }), nodes = flatten(plugin.RouterPage({ editor: h.editor, t, view: 'page' }));
+  const h = host({ value: { ui: copy(plugin.emptyDraft()) } }), ui = new plugin.RouterView(), nodes = settings(h, ui);
   nodes.find(node => node?.type === 'button' && node.props.children.includes(t('addCandidate'))).props.onClick();
   assert.deepEqual(copy(h.editor.getSnapshot().draft.candidates), [{ id: 'candidate-1', name: '', provider: '', model: '', effort: '', description: '' }]);
   assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
   assert.equal(plugin.validDraft(h.editor.getSnapshot().draft), false);
-  assert.ok(flatten(plugin.RouterPage({ editor: h.editor, t, view: 'page' })).includes(t('autosaveIncomplete')));
+  // The blank card opens inline and still has no model, so nothing can be completed or autosaved.
+  const next = settings(h, ui);
+  assert.equal(next.filter(node => node?.props?.['data-model-editor'] === 'preset').length, 1);
+  const picker = next.find(node => node?.type === 'select' && node.props['aria-label'] === t('chooseModel'));
+  assert.equal(picker.props.value, ''); assert.equal(picker.props.disabled, true);
+  assert.ok(next.includes(t('autosaveIncomplete')));
+  assert.ok(next.some(node => typeof node === 'string' && node.includes(t('incompleteCandidate'))));
   assert.equal(h.mutations.length, 0); assert.deepEqual(copy(h.current().value.ui.candidates), []); h.dispose();
 });
 
@@ -343,28 +379,48 @@ test('all four metadata locales identify ui as the single configuration entry', 
 
 test('candidate list renders native fields without inheritance or template controls', () => {
   const h = host(); seed(h.editor);
-  const nodes = flatten(plugin.RouterPage({ editor: h.editor, t, view: 'page' }));
-  for (const key of ['candidates', 'defaultCandidate', 'effort', 'description', 'advanced']) assert.ok(nodes.includes(t(key)), key);
+  const ui = new plugin.RouterView(), list = settings(h, ui);
+  assert.deepEqual(list.filter(node => node?.props?.['data-candidate']).map(node => node.props['data-candidate']), ['fast', 'deep']);
+  const star = list.find(node => node?.type === 'button' && typeof node.props['aria-label'] === 'string' && node.props['aria-label'].startsWith(t('setDefault')));
+  assert.equal(star.props['aria-pressed'], true); assert.equal(star.props['aria-label'], t('setDefault') + ' · Fast');
+  assert.ok(list.includes(t('defaultBadge')));
+  assert.ok(list.some(node => typeof node === 'string' && node.includes(t('presetModels'))));
+  for (const key of ['activeConfig', 'advancedLink', 'executionEvidence']) assert.ok(list.includes(t(key)), key);
+  // The row opens in place as a native editor; lanes, fieldsets and inline styles are gone.
+  const nodes = (ui.open(h.editor.getSnapshot().draft.candidates[0]), settings(h, ui));
+  for (const key of ['chooseModel', 'effort', 'name', 'description']) assert.ok(nodes.includes(t(key)), key);
   assert.equal(nodes.some(node => node?.props?.['data-lane']), false);
+  assert.equal(nodes.some(node => node?.type === 'fieldset'), false);
+  assert.equal(nodes.some(node => node?.props?.style !== undefined), false);
   const picker = nodes.find(node => node?.type === 'select' && node.props['aria-label'] === t('chooseModel'));
   assert.equal(picker.props.value, plugin.modelKey({ provider: 'p', model: 'm' }));
   assert.equal(flatten(picker).some(node => node?.type === 'option' && node.props.children === t('chooseModel')), false);
   const effort = nodes.find(node => node?.type === 'select' && node.props['aria-label'] === t('effort'));
   assert.equal(effort.props.disabled, true);
   const name = nodes.find(node => node?.type === 'input' && node.props['aria-label'] === t('name'));
+  assert.equal(name.props.maxLength, 120);
   name.props.onChange({ target: { value: 'Edited name' } }); assert.equal(h.editor.getSnapshot().draft.candidates[0].name, 'Edited name');
-  assert.ok(nodes.filter(node => node?.type === 'fieldset').every(node => node.props.style.minWidth === 0)); h.dispose();
+  const description = nodes.find(node => node?.type === 'textarea' && node.props['aria-label'] === t('description'));
+  assert.equal(description.props.maxLength, 1000);
+  description.props.onChange({ target: { value: 'Edited description' } }); assert.equal(h.editor.getSnapshot().draft.candidates[0].description, 'Edited description');
+  h.dispose();
 });
 
 test('brief evidence warning leaves quotas audit and ordinary save behavior intact', async () => {
-  const auditFile = 'C:/audit/preserved-route.jsonl', h = host({ value: { ui: stored(), auditFile } });
-  const root = plugin.RouterPage({ editor: h.editor, t, view: 'page' }), nodes = flatten(root);
-  const advanced = nodes.find(node => node?.type === 'details' && node.props.children[0]?.props?.children?.includes(t('advanced')));
-  assert.ok(flatten(advanced).includes(t('executionEvidence')));
+  const auditFile = 'C:/audit/preserved-route.jsonl', h = host({ value: { ui: stored(), auditFile } }), ui = new plugin.RouterView();
+  const nodes = settings(h, ui);
+  assert.ok(nodes.includes(t('executionEvidence')));
   assert.equal(nodes.includes(auditFile), false); // read-only path is not an actionable setting here
   assert.equal(h.editor.getSnapshot().auditFile, auditFile);
+  // Quotas live on the advanced page behind the main page's link, never on the main page itself.
+  assert.equal(nodes.some(node => node?.type === 'input' && node.props['aria-label'] === t('maxPendingStarts')), false);
+  nodes.find(node => node?.type === 'button' && node.props.children.includes(t('advancedLink'))).props.onClick();
+  const advanced = settings(h, ui);
+  assert.equal(advanced.filter(node => node?.props?.['data-router-view'] === 'advanced').length, 1);
+  assert.equal(advanced.filter(node => node?.props?.['data-shared-pool'] === true).length, 0);
+  assert.equal(advanced.includes(auditFile), false);
   for (const [key, value] of Object.entries({ maxPendingStarts: 3, maxActivePerModel: 4, maxCreationsPerParent: 5, metadataTimeoutMs: 6000 })) {
-    const control = nodes.find(node => node?.type === 'input' && node.props['aria-label'] === t(key));
+    const control = advanced.find(node => node?.type === 'input' && node.props['aria-label'] === t(key));
     assert.equal(control.props.disabled, false); control.props.onChange({ target: { value: String(value) } });
     assert.equal(h.editor.getSnapshot().draft.limits[key], value);
   }
@@ -392,7 +448,7 @@ test('explicit empty and fixed candidates and default selections are preserved',
     const h = host({ value: { ui: raw } }), draft = h.editor.getSnapshot().draft;
     assert.deepEqual(copy(draft.candidates), raw.candidates); assert.equal(draft.defaultCandidateId, raw.defaultCandidateId);
     assert.equal(h.editor.getSnapshot().dirty, false);
-    assert.deepEqual(copy(h.editor.getSnapshot().configSet.candidates), raw.candidates);
+    assert.equal(Object.hasOwn(h.editor.getSnapshot().configSet, 'candidates'), false);
     assert.equal(h.mutations.length, 0); h.dispose();
   }
 });
@@ -419,7 +475,7 @@ test('normalizeAckUi preserves invalid sources and does not treat legacy sources
 test('an empty effective ui:{} never acknowledges an empty v5 write as live', async () => {
   const h = host({ value: {} });
   h.editor.edit(next => { next.limits.maxPendingStarts = 16; });
-  const desired = wire(h.editor.getSnapshot().draft, []);
+  const desired = wire(h.editor.getSnapshot().draft);
   h.ctx.remote.settings.mutate = async (ns, ops, revision) => {
     h.mutations.push({ ns, ops: copy(ops), revision });
     h.queue({ status: 'ready', writable: true, revision: 3, user: { ui: desired }, value: { ui: {} } });
@@ -462,7 +518,7 @@ test('draft validation enforces exact fixed candidates without inherited sources
 test('fixed candidate drafts persist exactly across CAS and effective-route verification', async () => {
   for (const changed of [false, true]) {
     const h = host({ value: {} }); h.editor.edit(next => { next.candidates = fixedCandidates(); next.defaultCandidateId = 'fast'; });
-    const desired = wire(h.editor.getSnapshot().draft, []);
+    const desired = wire(h.editor.getSnapshot().draft);
     h.ctx.remote.settings.mutate = async (ns, ops, revision) => {
       h.mutations.push({ ns, ops: copy(ops), revision }); const effective = copy(desired);
       if (changed) effective.configs[0].candidates[0].effort = 'higher-layer';

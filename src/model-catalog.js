@@ -51,7 +51,7 @@ function projectModel(listed, resolved, provider) {
   return output;
 }
 
-function loadProvider(llm, provider, timeoutMs, timers, cancellations) {
+function loadProvider(llm, provider, timeoutMs, timers, cancellations, modelIds) {
   return new Promise((resolve, reject) => {
     const controller = new AbortController();
     let settled = false, timer, hasTimer = false;
@@ -79,7 +79,7 @@ function loadProvider(llm, provider, timeoutMs, timers, cancellations) {
       // still covered by the same provider deadline as every exact resolution.
       const listed = await llm.listModels(provider.id);
       if (settled) return;
-      const models = entries(listed);
+      const models = entries(listed).filter(model => !modelIds || modelIds.has(model.id));
       const projected = await Promise.all(models.map(async model => {
         if (settled || controller.signal.aborted) throw aborted();
         const resolved = await llm.resolveModelInfo(provider.id, model.id, controller.signal);
@@ -92,7 +92,7 @@ function loadProvider(llm, provider, timeoutMs, timers, cancellations) {
 }
 
 /** Read-only, bounded catalog projection. Each provider is an atomic result. */
-export async function loadModelCatalog(llm, signal, { timeoutMs = 5000, timers = globalThis } = {}) {
+export async function loadModelCatalog(llm, signal, { timeoutMs = 5000, timers = globalThis, providerIds, modelIdsByProvider } = {}) {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) throw new TypeError('Invalid catalog timeout');
   if (signal?.aborted) throw aborted();
   const cancellations = new Set();
@@ -103,12 +103,13 @@ export async function loadModelCatalog(llm, signal, { timeoutMs = 5000, timers =
     try {
       // This host API is synchronous: do not serialize provider I/O behind it.
       providers = entries(llm.listProviders());
+      if (providerIds) providers = providers.filter(provider => providerIds.has(provider.id));
     } catch {
       if (signal?.aborted) throw aborted();
       throw unavailable();
     }
     if (signal?.aborted) throw aborted();
-    const results = await Promise.all(providers.map(provider => loadProvider(llm, provider, timeoutMs, timers, cancellations)));
+    const results = await Promise.all(providers.map(provider => loadProvider(llm, provider, timeoutMs, timers, cancellations, modelIdsByProvider?.get(provider.id))));
     if (signal?.aborted) throw aborted();
     return {
       groups: results.flatMap(result => result.group ? [result.group] : []),

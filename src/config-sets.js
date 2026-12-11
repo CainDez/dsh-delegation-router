@@ -72,9 +72,9 @@ function normalizeNamedConfigs(raw) {
   if (!Array.isArray(raw.configs) || !raw.configs.length || raw.configs.length > MAX_CONFIGS) invalid('Configuration sets must contain between 1 and 32 configurations');
   const enabled = raw.enabled === undefined ? false : raw.enabled;
   if (typeof enabled !== 'boolean') invalid('Invalid enabled');
-  // In v5 the shared pool is draft-only; in v4 it is also the route source.
-  // Neither version stores a global default.
-  const shared = normalizeConfig({ schemaVersion: 3, enabled: false, candidates: raw.candidates, limits: raw.limits });
+  // v4 still needs its shared route definitions. The former v5 draft pool
+  // is accepted as legacy storage but plays no role in configuring routes.
+  const shared = normalizeConfig({ schemaVersion: 3, enabled: false, candidates: independent ? undefined : raw.candidates, limits: raw.limits });
   if (!independent && enabled && !shared.candidates.length) invalid('Invalid candidates list');
   const candidateIds = new Set(shared.candidates.map(candidate => candidate.id));
   const ids = new Set(), names = new Set();
@@ -119,20 +119,31 @@ export function compileStoredConfig(raw) {
   if (raw?.schemaVersion !== 4 && raw?.schemaVersion !== 5) return normalizeConfig(raw);
   const normalized = normalizeNamedConfigs(raw);
   const active = normalized.configs.find(entry => entry.id === normalized.activeConfigId);
-  let candidates = active.candidates;
-  if (normalized.schemaVersion === 4) {
-    const overrides = new Map(active.overrides.map(override => [override.id, override]));
-    candidates = normalized.candidates.map(candidate => ({ ...candidate, ...overrides.get(candidate.id) }));
-  }
-  return normalizeConfig({ schemaVersion: 3, enabled: normalized.enabled, limits: normalized.limits, candidates,
-    defaultCandidateId: active.defaultCandidateId });
+  return normalizeConfig({ schemaVersion: 3, enabled: normalized.enabled, limits: normalized.limits,
+    candidates: presetCandidates(normalized, active), defaultCandidateId: active.defaultCandidateId });
 }
 
-/** Named settings constrain draft scope to their stored pool. Unnamed v3 and
- * absent settings historically use the model catalog, not their route lists. */
-export function readStoredDraftPool(raw) {
+function presetCandidates(normalized, preset) {
+  if (normalized.schemaVersion === 5) return preset.candidates;
+  const overrides = new Map(preset.overrides.map(override => [override.id, override]));
+  return normalized.candidates.map(candidate => ({ ...candidate, ...overrides.get(candidate.id) }));
+}
+
+/** Read the editable named presets without writing or initializing a pool. */
+export function editableConfigSets(raw) {
   safeData(raw);
-  if (raw?.schemaVersion === 4 || raw?.schemaVersion === 5) return normalizeNamedConfigs(raw).candidates;
-  normalizeConfig(raw);
-  return undefined;
+  if (raw?.schemaVersion === 4 || raw?.schemaVersion === 5) {
+    const { activeConfigId, enabled, configs, schemaVersion, candidates } = normalizeNamedConfigs(raw);
+    return { schemaVersion: 5, ...(raw.enabled === undefined ? {} : { enabled }),
+      ...(raw.limits === undefined ? {} : { limits: raw.limits }), activeConfigId,
+      configs: schemaVersion === 5 ? raw.configs : configs.map(({ id, name, defaultCandidateId, overrides }) => ({
+        id, name, candidates: presetCandidates({ schemaVersion, candidates }, { overrides }),
+        ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }),
+      })) };
+  }
+  const { enabled, candidates, defaultCandidateId } = normalizeConfig(raw);
+  return { schemaVersion: 5, ...(raw?.enabled === undefined ? {} : { enabled }),
+    ...(raw?.limits === undefined ? {} : { limits: raw.limits }), activeConfigId: 'config-1',
+    configs: [{ id: 'config-1', name: 'Default preset', candidates,
+      ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) }] };
 }

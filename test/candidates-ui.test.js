@@ -54,60 +54,111 @@ function flatten(node) {
   if (node === null || node === undefined || node === false) return [];
   if (Array.isArray(node)) return node.flatMap(flatten);
   if (typeof node !== 'object') return [node];
-  if (node.type === 'function') return flatten(node.type(node.props));
+  if (typeof node.type === 'function') return flatten(node.type(node.props));
   return [node, ...flatten(node.props?.children)];
 }
-const page = h => flatten(plugin.RouterPage({ editor: h.editor, catalog: h.catalog, t, view: 'page' }));
-const panel = (nodes, key) => flatten(nodes.find(node => node?.props?.['data-workspace-panel'] === key));
-const control = (nodes, key, type = 'select') => nodes.find(node => node?.type === type && node.props['aria-label'] === t(key));
-const action = (nodes, key) => nodes.find(node => node?.type === 'button' && node.props.children.includes(t(key)));
-const field = (h, key, type = 'select') => control(key === 'enabled' ? page(h) : panel(page(h), 'details'), key, type);
-const button = (h, key) => action(panel(page(h), 'details'), key);
-function workspace(h) {
-  let active;
-  return () => {
-    const useState = React.useState;
-    let tree;
-    React.useState = initial => [active ?? initial, next => { active = next; }];
-    try { tree = plugin.RouterPage({ editor: h.editor, catalog: h.catalog, t, view: 'page' }); }
-    finally { React.useState = useState; }
-    return flatten(tree);
-  };
+// Same expansion as flatten(), but every node keeps its rendered ancestors so container
+// rules can be checked against the element that actually holds the node.
+function chain(node, parents = []) {
+  if (node === null || node === undefined || node === false) return [];
+  if (Array.isArray(node)) return node.flatMap(item => chain(item, parents));
+  if (typeof node !== 'object') return [];
+  if (typeof node.type === 'function') return chain(node.type(node.props), parents);
+  return [{ node, parents }, ...chain(node.props?.children, [...parents, node])];
 }
+// The host mounts the settings.section component (RouterSettings). RouterView keeps the active
+// page and the opened row between renders, so navigation replaces the old stateful panel renderer.
+const viewOf = h => (h.ui ??= new plugin.RouterView());
+const settings = (h, translate = t) => flatten(plugin.RouterSettings({ editor: h.editor, catalog: h.catalog, ui: viewOf(h), t: translate }));
+const openRow = (h, target, row) => { viewOf(h).open(row); return settings(h); };
+// Replaces panel()/control()/action(): the whole page is one tree, and every control is found by
+// its aria-label inside the page (or inside the editor that ui.open() rendered for one row).
+const control = (nodes, key, type = 'select') => nodes.find(node => node?.type === type && node.props['aria-label'] === t(key));
+const findButton = (nodes, key) => nodes.find(node => node?.type === 'button' && node.props.children.includes(t(key)));
+const findButtons = (nodes, key) => nodes.filter(node => node?.type === 'button' && node.props.children.includes(t(key)));
+const rowsOf = (nodes, key) => nodes.filter(node => node?.props && Object.hasOwn(node.props, key));
+const editorsOf = (nodes, target) => nodes.filter(node => node?.props?.['data-model-editor'] === target);
+const starsOf = nodes => nodes.filter(node => node?.type === 'button' && typeof node.props['aria-label'] === 'string' && node.props['aria-label'].startsWith(t('setDefault')));
+const starOf = (nodes, row) => starsOf(nodes).find(node => node.props['aria-label'] === t('setDefault') + ' · ' + (row.name || row.id));
+const enableSwitch = nodes => nodes.find(node => node?.type === 'button' && node.props.role === 'switch');
+const hasText = (nodes, text) => nodes.some(node => typeof node === 'string' && node.includes(text));
+const field = (h, key, type = 'select') => control(settings(h), key, type);
+const button = (h, key) => findButton(settings(h), key);
 
 test('same model supports named candidates with one effort and no automatic default', async () => {
   const h = harness(); await h.catalog.load(); const before = h.current();
   assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
-  assert.deepEqual(panel(page(h), 'details').filter(node => node?.type === 'select' && node.props['aria-label'] === t('effort')).map(node => node.props.value), [JSON.stringify('brief'), JSON.stringify('deep')]);
-  field(h, 'defaultCandidate').props.onChange({ target: { value: 'deep' } }); field(h, 'enabled', 'input').props.onChange({ target: { checked: true } });
+  const list = settings(h);
+  assert.deepEqual(rowsOf(list, 'data-candidate').map(node => node.props['data-candidate']), ['fast', 'deep']);
+  // Only the opened row renders an editor, so each candidate of the same model is checked on its own.
+  const efforts = [];
+  for (const row of h.editor.getSnapshot().draft.candidates) {
+    const nodes = openRow(h, 'preset', row);
+    assert.equal(editorsOf(nodes, 'preset').length, 1);
+    assert.equal(control(nodes, 'chooseModel').props.value, plugin.modelKey({ provider: 'p', model: 'm1' }));
+    efforts.push(control(nodes, 'effort').props.value);
+  }
+  assert.deepEqual(efforts, [JSON.stringify('brief'), JSON.stringify('deep')]);
+  h.ui.go('main');
+  starOf(settings(h), h.editor.getSnapshot().draft.candidates[1]).props.onClick();
+  const toggle = enableSwitch(settings(h));
+  assert.equal(toggle.props['aria-checked'], false); toggle.props.onClick();
+  assert.equal(h.editor.getSnapshot().draft.enabled, true);
   assert.deepEqual(h.current(), before); assert.equal(await h.editor.save(), true);
   const saved = h.current().value.ui;
   assert.equal(saved.schemaVersion, 5);
   assert.deepEqual(saved.configs[0].candidates, candidates()); assert.equal(saved.configs[0].defaultCandidateId, 'deep');
-  assert.deepEqual(saved.candidates, candidates()); assert.equal(saved.enabled, true);
+  assert.equal(Object.hasOwn(saved, 'candidates'), false); assert.equal(saved.enabled, true);
   assert.equal(Object.hasOwn(h.current().value.ui, 'teams'), false); h.dispose();
 });
 
 test('names do not rename stable ids, and deleting a default requires an explicit replacement or clear', async () => {
   const h = harness({ ui: { ...copy(plugin.emptyDraft()), candidates: candidates(), defaultCandidateId: 'fast' } });
-  assert.equal(field(h, 'id', 'input'), undefined); assert.ok(page(h).some(node => node?.type === 'code' && node.props['aria-label'] === t('id')));
-  field(h, 'name', 'input').props.onChange({ target: { value: 'renamed' } });
-  assert.equal(h.editor.getSnapshot().draft.candidates[0].id, 'fast'); assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'fast'); assert.equal(await h.editor.save(), true);
-  button(h, 'remove').props.onClick(); assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'fast'); assert.equal(await h.editor.save(), false);
-  field(h, 'defaultCandidate').props.onChange({ target: { value: 'deep' } }); assert.equal(await h.editor.save(), true);
-  button(h, 'remove').props.onClick();
+  const list = settings(h);
+  // The stable id is read-only row identity; no control anywhere can type or pick one.
+  assert.equal(list.filter(node => ['input', 'select', 'textarea'].includes(node?.type) && node.props['aria-label'] === 'id').length, 0);
+  assert.deepEqual(rowsOf(list, 'data-candidate').map(node => node.props['data-candidate']), ['fast', 'deep']);
+  const opened = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]);
+  assert.equal(editorsOf(opened, 'preset').length, 1);
+  assert.equal(opened.filter(node => ['input', 'select', 'textarea'].includes(node?.type) && node.props['aria-label'] === 'id').length, 0);
+  const name = control(opened, 'name', 'input');
+  assert.equal(typeof name.props.onCompositionStart, 'function'); assert.equal(typeof name.props.onCompositionEnd, 'function');
+  name.props.onChange({ target: { value: 'renamed' } });
+  assert.equal(h.editor.getSnapshot().draft.candidates[0].id, 'fast'); assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'fast');
+  name.props.onCompositionStart(); assert.equal(await h.editor.save(), false); name.props.onCompositionEnd();
+  h.ui.go('main');
+  assert.deepEqual(rowsOf(settings(h), 'data-candidate').map(node => node.props['data-candidate']), ['fast', 'deep']);
+  assert.equal(await h.editor.save(), true);
+  findButton(openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]), 'remove').props.onClick();
+  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'fast'); assert.equal(await h.editor.save(), false);
+  starOf(settings(h), h.editor.getSnapshot().draft.candidates[0]).props.onClick();
+  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'deep'); assert.equal(await h.editor.save(), true);
+  findButton(openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]), 'remove').props.onClick();
   assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'deep'); assert.equal(await h.editor.save(), false);
-  field(h, 'defaultCandidate').props.onChange({ target: { value: '' } });
-  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined); assert.equal(await h.editor.save(), true); h.dispose();
+  // With routing off, the list (including the empty state) can clear the old default directly.
+  const dangling = settings(h);
+  assert.equal(editorsOf(dangling, 'preset').length, 0);
+  findButton(dangling, 'clearDefault').props.onClick();
+  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
+  assert.deepEqual(copy(h.editor.getSnapshot().draft.candidates), []);
+  assert.equal(await h.editor.save(), true); h.dispose();
 });
 
 test('empty lists and duplicate ids cannot enable routing or accept forged defaults', async () => {
   const h = harness({ ui: copy(plugin.emptyDraft()) });
-  field(h, 'enabled', 'input').props.onChange({ target: { checked: true } }); assert.equal(await h.editor.save(), false);
-  assert.equal(h.mutations.length, 0); field(h, 'defaultCandidate').props.onChange({ target: { value: 'invented' } });
+  const toggle = enableSwitch(settings(h));
+  assert.equal(toggle.props['aria-checked'], false); toggle.props.onClick();
+  assert.equal(await h.editor.save(), false);
+  assert.equal(h.mutations.length, 0);
+  // Without rows the page offers no default control at all, so no id can be forged through it.
+  const empty = settings(h);
+  assert.equal(starsOf(empty).length, 0); assert.equal(findButton(empty, 'clearDefault'), undefined);
   assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
   h.editor.edit(next => { next.candidates = candidates(); next.candidates[1].id = 'fast'; });
-  field(h, 'defaultCandidate').props.onChange({ target: { value: 'fast' } }); assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
+  const rows = settings(h);
+  assert.deepEqual(rowsOf(rows, 'data-candidate').map(node => node.props['data-candidate']), ['fast', 'fast']);
+  starOf(rows, h.editor.getSnapshot().draft.candidates[1]).props.onClick();
+  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
   assert.equal(await h.editor.save(), false); h.dispose();
 });
 
@@ -125,11 +176,14 @@ test('unsupported entry fields and schema versions stay read-only', async () => 
   ]) {
     const h = harness(value), before = h.current(), state = h.editor.getSnapshot();
     assert.equal(state.invalidSource, true); assert.deepEqual(copy(state.draft), copy(plugin.emptyDraft()));
-    const nodes = page(h);
+    const nodes = settings(h);
     const offending = value.policy !== undefined ? value.policy : value.ui;
-    assert.ok(nodes.includes(t('invalidSource'))); assert.ok(nodes.includes(t('originalConfiguration')));
+    assert.ok(hasText(nodes, t('invalidSource'))); assert.ok(nodes.includes(t('originalConfiguration')));
     assert.ok(nodes.includes(JSON.stringify(offending, null, 2)));
-    assert.equal(button(h, 'addCandidate').props.disabled, true); assert.equal(h.editor.addCandidate(), false);
+    // Read-only sources render no editing surface: no add control, no rows, no editor, disabled switch.
+    assert.equal(findButtons(nodes, 'addCandidate').length, 0); assert.equal(rowsOf(nodes, 'data-candidate').length, 0);
+    assert.equal(editorsOf(nodes, 'preset').length, 0); assert.equal(enableSwitch(nodes).props.disabled, true);
+    assert.equal(h.editor.addCandidate(), false);
     assert.equal(h.editor.edit(next => { next.enabled = true; }), false); assert.equal(await h.editor.save(), false);
     assert.equal(h.mutations.length, 0); assert.deepEqual(h.current(), before); h.dispose();
   }
@@ -143,19 +197,21 @@ test('only an explicit native replacement releases the readonly invalid state af
   const replacement = { ...copy(plugin.emptyDraft()), candidates: candidates() };
   h.change({ revision: 8, user: { ui: replacement }, value: { ui: replacement } });
   await h.editor.reload(); assert.equal(h.editor.getSnapshot().invalidSource, false);
-  field(h, 'description', 'input').props.onChange({ target: { value: 'manual v3 edit' } });
+  const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]);
+  control(nodes, 'description', 'textarea').props.onChange({ target: { value: 'manual v3 edit' } });
   assert.equal(await h.editor.save(), true); assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].revision, 8);
   const written = h.mutations[0].ops[0].value;
   assert.equal(written.schemaVersion, 5);
   assert.deepEqual(written.configs[0].candidates, [{ ...candidates()[0], description: 'manual v3 edit' }, candidates()[1]]);
-  assert.deepEqual(written.candidates, replacement.candidates); h.dispose();
+  assert.equal(Object.hasOwn(written, 'candidates'), false); h.dispose();
 });
 
 test('invalid effective or hidden raw sources fence stale callbacks and preserve dirty v3 drafts', async () => {
   for (const hidden of [false, true]) {
     const h = harness(); await h.catalog.load();
-    const name = field(h, 'name', 'input'), model = field(h, 'chooseModel'), effort = field(h, 'effort');
-    field(h, 'description', 'input').props.onChange({ target: { value: 'retain dirty draft' } });
+    const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]);
+    const name = control(nodes, 'name', 'input'), model = control(nodes, 'chooseModel'), effort = control(nodes, 'effort');
+    control(nodes, 'description', 'textarea').props.onChange({ target: { value: 'retain dirty draft' } });
     const draft = copy(h.editor.getSnapshot().draft), original = { schemaVersion: 0 };
     const value = hidden ? h.current().value : { ui: original };
     h.change({ revision: 8, user: { ui: original }, value });
@@ -171,13 +227,17 @@ test('invalid effective or hidden raw sources fence stale callbacks and preserve
 });
 
 test('reset fences stale candidate edits without discarding drafts', () => {
-  const h = harness(), name = field(h, 'name', 'input'); h.editor.edit(next => { next.candidates[0].description = 'dirty'; }); h.editor.resetConnection();
+  const h = harness(), name = control(openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]), 'name', 'input');
+  h.editor.edit(next => { next.candidates[0].description = 'dirty'; }); h.editor.resetConnection();
   const retained = copy(h.editor.getSnapshot().draft); name.props.onChange({ target: { value: 'stale' } }); assert.deepEqual(copy(h.editor.getSnapshot().draft), retained); h.dispose();
 });
 
 test('simultaneous policy and ui keys cannot be merged or overwritten', async () => {
   const h = harness({ ui: { ...copy(plugin.emptyDraft()), candidates: candidates() }, policy: {} });
-  assert.ok(page(h).includes(t('invalidSource'))); button(h, 'addCandidate').props.onClick(); assert.equal(h.editor.getSnapshot().dirty, false);
+  const nodes = settings(h);
+  assert.ok(hasText(nodes, t('invalidSource')));
+  assert.equal(findButton(nodes, 'addCandidate'), undefined); assert.equal(h.editor.addCandidate(), false);
+  assert.equal(h.editor.getSnapshot().dirty, false);
   assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0); h.dispose();
 });
 
@@ -185,25 +245,73 @@ test('both languages expose responsive native controls and honest capability bou
   const h = harness();
   for (const language of ['zh', 'en']) {
     const dictionary = plugin.dictionaries[language], translate = key => dictionary[key] ?? key;
-    const nodes = flatten(plugin.RouterPage({ editor: h.editor, catalog: h.catalog, t: translate, view: 'page' }));
-    for (const key of ['title', 'name', 'description', 'effort', 'defaultCandidate', 'candidates', 'authority', 'advanced', 'executionEvidence']) assert.ok(nodes.includes(dictionary[key]), key);
-    assert.ok(nodes.filter(node => node?.type === 'button').every(node => node.props.style.minHeight >= 44));
-    assert.ok(nodes.filter(node => ['fieldset', 'section'].includes(node?.type)).every(node => node.props.style.minWidth === 0));
+    h.ui = new plugin.RouterView();
+    const roots = [];
+    const render = () => { const tree = plugin.RouterSettings({ editor: h.editor, catalog: h.catalog, ui: h.ui, t: translate }); roots.push(tree); return flatten(tree); };
+    const nodes = render();
+    for (const key of ['title', 'authority', 'executionEvidence']) assert.ok(nodes.includes(dictionary[key]), key);
+    assert.ok(hasText(nodes, dictionary.presetModels), 'presetModels');
+    assert.equal(nodes.some(node => node?.type === 'details'), false); // boundaries are never behind a collapsed disclosure
+    // The default is a per-row star plus its badge, both fully localized.
+    assert.notEqual(dictionary.setDefault, 'setDefault'); assert.notEqual(dictionary.defaultBadge, 'defaultBadge');
+    const star = nodes.find(node => node?.type === 'button' && typeof node.props['aria-label'] === 'string' && node.props['aria-label'].startsWith(dictionary.setDefault));
+    assert.equal(star.props['aria-label'], dictionary.setDefault + ' · Fast edit');
+    h.ui.open(h.editor.getSnapshot().draft.candidates[0]);
+    const editor = render();
+    for (const key of ['name', 'description', 'effort', 'chooseModel']) assert.ok(editor.includes(dictionary[key]), key);
+    h.ui.go('advanced');
+    const advanced = render();
+    assert.ok(advanced.some(node => node?.props?.['data-router-view'] === 'advanced'));
+    assert.ok(advanced.includes(dictionary.advanced)); assert.ok(advanced.includes(dictionary.authority)); assert.ok(advanced.includes(dictionary.limits));
+    assert.equal(rowsOf(advanced, 'data-pool-candidate').length, 0);
+    for (const key of ['maxPendingStarts', 'maxActivePerModel', 'maxCreationsPerParent', 'metadataTimeoutMs'])
+      assert.equal(advanced.filter(node => node?.type === 'input' && node.props['aria-label'] === dictionary[key]).length, 1, key);
+    // Responsive native controls: sizing and overflow rules live in the one shared sheet, never inline.
+    const all = [...nodes, ...editor, ...advanced];
+    const css = nodes.find(node => typeof node === 'string' && node.includes('.dr-root'));
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({ selector: match[1], body: match[2] }));
+    // Only the base rule of a class counts; :hover/:disabled variants never replace the declared size.
+    const rule = name => rules.filter(row => row.selector.split(',').some(part => part.trim().split(/\s+/).pop() === '.' + name)).map(row => row.body).join(';');
+    const mentions = name => rules.some(row => row.selector.split(',').some(part => new RegExp('\\.' + name + '(?![-\\w])').test(part)));
+    assert.equal(all.some(node => node?.props?.style !== undefined), false);
+    const buttons = all.filter(node => node?.type === 'button');
+    assert.ok(buttons.length > 0);
+    for (const node of buttons) {
+      const names = String(node.props.className ?? '').split(' ').filter(Boolean);
+      assert.ok(names.length > 0, 'every button is styled by the shared sheet');
+      for (const name of names) assert.ok(mentions(name), name);
+      assert.notEqual(rule(names[0]), '', names[0]);
+    }
+    const controls = all.filter(node => ['input', 'select', 'textarea'].includes(node?.type));
+    assert.ok(controls.length > 0);
+    for (const node of controls) assert.ok(String(node.props.className ?? '').split(' ').includes('dr-input'), node.type);
+    for (const [name, size] of [['dr-btn', 'min-height: 32px'], ['dr-btn-sm', 'min-height: 28px'], ['dr-back', 'min-height: 28px'],
+      ['dr-chip', 'min-height: 30px'], ['dr-star', 'height: 28px'], ['dr-switch', 'height: 24px'], ['dr-input', 'min-height: 34px'], ['dr-textarea', 'min-height: 84px']])
+      assert.ok(rule(name).includes(size), name + ' → ' + size);
+    // The old fieldset/section min-width guard: every panel is itself min-width:0 or inside a min-width:0 container.
+    const containers = roots.flatMap(tree => chain(tree)).filter(entry => ['fieldset', 'section'].includes(entry.node.type));
+    assert.ok(containers.length > 0); assert.equal(all.some(node => node?.type === 'fieldset'), false);
+    for (const { node, parents } of containers) {
+      const own = String(node.props.className ?? '').split(' ').filter(Boolean);
+      for (const name of own) assert.ok(mentions(name), name);
+      assert.notEqual(rule(own[0]), '', own[0]);
+      const names = [node, ...parents].flatMap(item => String(item.props?.className ?? '').split(' ').filter(Boolean));
+      assert.ok(names.some(name => rule(name).includes('min-width: 0')), node.props.className);
+    }
+    for (const name of ['dr-root', 'dr-page', 'dr-head', 'dr-sec', 'dr-sub-head', 'dr-field', 'dr-row', 'dr-chips', 'dr-input', 'dr-status-text'])
+      assert.ok(rule(name).includes('min-width: 0'), name);
     if (language === 'zh') { assert.match(dictionary.authority, /仅传文本，不转发图片/); assert.match(dictionary.executionEvidence, /保存或列出.*不会执行.*不能证明.*实际路由.*router_status/); }
     else { assert.match(dictionary.authority, /text-only.*does not forward images/); assert.match(dictionary.executionEvidence, /Saving or listing.*does not execute.*prove actual child routing.*router_status/); }
-    const root = plugin.RouterPage({ editor: h.editor, catalog: h.catalog, t: translate, view: 'page' });
-    const advanced = flatten(root).find(node => node?.type === 'details' && node.props.children[0]?.props?.children?.includes(dictionary.advanced));
-    assert.ok(flatten(advanced).includes(dictionary.executionEvidence));
   }
   assert.equal(h.mutations.length, 0); h.dispose();
 });
 
 test('ack normalization fills only descriptions and documented defaults, not routes or unknown extras', () => {
   const { description: _description, ...profile } = candidates()[0];
-  const base = { schemaVersion: 5, candidates: [profile], activeConfigId: 'a', configs: [{ id: 'a', name: 'Alpha', candidates: [profile] }] };
+  const base = { schemaVersion: 5, activeConfigId: 'a', configs: [{ id: 'a', name: 'Alpha', candidates: [profile] }] };
   assert.deepEqual(copy(plugin.normalizeAckUi(base)), { ...base, enabled: false, limits: copy(plugin.emptyDraft().limits),
-    candidates: [{ ...profile, description: '' }], configs: [{ ...base.configs[0], candidates: [{ ...profile, description: '' }] }] });
-  for (const rows of [ui => ui.candidates, ui => ui.configs[0].candidates]) {
+    configs: [{ ...base.configs[0], candidates: [{ ...profile, description: '' }] }] });
+  for (const rows of [ui => ui.configs[0].candidates]) {
     const changed = copy(base);
     rows(changed)[0].effort = null;
     assert.notDeepEqual(copy(plugin.normalizeAckUi(base)), copy(plugin.normalizeAckUi(changed)));
@@ -218,30 +326,39 @@ test('ack normalization fills only descriptions and documented defaults, not rou
 test('fresh configuration starts empty with no template seeding, default or write', async () => {
   const h = harness({}); const before = h.current();
   assert.deepEqual(copy(h.editor.getSnapshot().draft), copy(plugin.emptyDraft()));
-  assert.equal(field(h, 'defaultCandidate').props.value, '');
-  assert.ok(page(h).includes(t('noCandidates')));
-  assert.equal(button(h, 'addCandidate').props.disabled, false);
-  assert.equal(page(h).filter(node => node?.type === 'select' && [t('chooseModel'), t('effort')].includes(node.props['aria-label'])).length, 0);
-  assert.equal(page(h).some(node => node?.type === 'option' && /Low|High|Max/.test(String(node.props.children))), false);
+  const nodes = settings(h);
+  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
+  assert.equal(starsOf(nodes).length, 0); assert.equal(findButton(nodes, 'clearDefault'), undefined);
+  assert.equal(enableSwitch(nodes).props['aria-checked'], false);
+  assert.ok(nodes.includes(t('noCandidates')));
+  const adds = findButtons(nodes, 'addCandidate');
+  assert.ok(adds.length > 0); assert.ok(adds.every(node => node.props.disabled === false));
+  assert.equal(nodes.filter(node => node?.type === 'select' && [t('chooseModel'), t('effort')].includes(node.props['aria-label'])).length, 0);
+  assert.equal(nodes.some(node => node?.type === 'option' && /Low|High|Max/.test(String(node.props.children))), false);
   const response = nativeCatalog(); response.default = { provider: 'global-provider', model: 'global-model', reasoningEffort: 'deep' };
   h.response(response); await h.catalog.load(); assert.deepEqual(h.catalogCalls, [[]]);
   assert.deepEqual(copy(h.editor.getSnapshot().draft), copy(plugin.emptyDraft()));
-  assert.doesNotMatch(JSON.stringify(page(h)), /global-provider|global-model/);
+  assert.doesNotMatch(JSON.stringify(settings(h)), /global-provider|global-model/);
   assert.deepEqual(h.current(), before); assert.equal(h.mutations.length, 0); h.dispose();
 });
 
 test('explicit model selection fixes the pair and derives the exact advertised effort', async () => {
   const h = harness({ ui: copy(plugin.emptyDraft()) }); await h.catalog.load();
   button(h, 'addCandidate').props.onClick();
+  let nodes = settings(h);
+  assert.equal(editorsOf(nodes, 'preset').length, 1);
   field(h, 'chooseModel').props.onChange({ target: { value: plugin.modelKey({ provider: 'p', model: 'm2' }) } });
   assert.deepEqual(copy(h.editor.getSnapshot().draft.candidates), [{ id: 'candidate-1', name: '', provider: 'p', model: 'm2', effort: 'deep', description: '' }]);
   field(h, 'chooseModel').props.onChange({ target: { value: plugin.modelKey({ provider: 'p', model: 'm1' }) } });
   assert.deepEqual(copy(h.editor.getSnapshot().draft.candidates), [{ id: 'candidate-1', name: '', provider: 'p', model: 'm1', effort: 'brief', description: '' }]);
   field(h, 'chooseModel').props.onChange({ target: { value: plugin.modelKey({ provider: 'p', model: 'plain' }) } });
   assert.equal(h.editor.getSnapshot().draft.candidates[0].effort, null);
-  assert.ok(page(h).includes(t('noReasoning')));
-  field(h, 'name', 'input').props.onChange({ target: { value: 'Mine' } });
-  field(h, 'defaultCandidate').props.onChange({ target: { value: 'candidate-1' } });
+  nodes = settings(h);
+  assert.ok(nodes.includes(t('noReasoning')));
+  control(nodes, 'name', 'input').props.onChange({ target: { value: 'Mine' } });
+  h.ui.go('main');
+  starOf(settings(h), h.editor.getSnapshot().draft.candidates[0]).props.onClick();
+  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'candidate-1');
   assert.equal(await h.editor.save(), true);
   assert.deepEqual(h.current().value.ui.configs[0].candidates, [{ id: 'candidate-1', name: 'Mine', provider: 'p', model: 'plain', effort: null, description: '' }]);
   h.dispose();
@@ -254,19 +371,22 @@ test('undeclared native default needs one real effort, with no synthetic default
   h.response(response); await h.catalog.load();
   field(h, 'chooseModel').props.onChange({ target: { value: plugin.modelKey({ provider: 'p', model: 'no-default' }) } });
   assert.equal(h.editor.getSnapshot().draft.candidates[0].effort, '');
-  const nodes = page(h), picker = field(h, 'effort'); assert.ok(nodes.includes(t('effortRequired')));
+  const nodes = settings(h), picker = field(h, 'effort'); assert.ok(nodes.includes(t('effortRequired')));
   assert.deepEqual(flatten(picker).filter(node => node?.type === 'option').map(node => node.props.value), ['', JSON.stringify('real')]);
   const before = copy(h.editor.getSnapshot()); picker.props.onChange({ target: { value: JSON.stringify('default') } }); assert.deepEqual(copy(h.editor.getSnapshot()), before);
-  field(h, 'name', 'input').props.onChange({ target: { value: 'No default' } });
-  field(h, 'defaultCandidate').props.onChange({ target: { value: 'candidate-1' } });
-  picker.props.onChange({ target: { value: JSON.stringify('real') } }); assert.equal(h.editor.getSnapshot().draft.candidates[0].effort, 'real');
+  control(nodes, 'name', 'input').props.onChange({ target: { value: 'No default' } });
+  h.ui.go('main');
+  starOf(settings(h), h.editor.getSnapshot().draft.candidates[0]).props.onClick();
+  assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, 'candidate-1');
+  control(openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]), 'effort').props.onChange({ target: { value: JSON.stringify('real') } });
+  assert.equal(h.editor.getSnapshot().draft.candidates[0].effort, 'real');
   assert.equal(await h.editor.save(), true); h.dispose();
 });
 
 test('saved stale effort remains visible and cannot be newly selected', async () => {
   const ui = { ...copy(plugin.emptyDraft()), candidates: candidates(), defaultCandidateId: 'fast' }; ui.candidates[0].effort = 'old-effort';
   const h = harness({ ui }); await h.catalog.load();
-  const nodes = page(h), picker = field(h, 'effort');
+  const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]), picker = control(nodes, 'effort');
   assert.ok(nodes.some(node => node?.type === 'optgroup' && node.props.label === 'p (p)'));
   const unknown = flatten(picker).find(node => node?.type === 'option' && node.props.value === JSON.stringify('old-effort'));
   assert.equal(unknown.props.disabled, true); const before = copy(h.editor.getSnapshot());
@@ -281,8 +401,11 @@ test('saved exact custom or null efforts survive catalog changes without silent 
     const h = harness({ ui }), before = copy(h.editor.getSnapshot());
     await h.catalog.load(); h.response({ groups: [], failures: [] }); await h.catalog.load();
     assert.deepEqual(copy(h.editor.getSnapshot()), before); assert.equal(h.editor.getSnapshot().dirty, false);
-    assert.equal(page(h).includes(t('noReasoning')), false);
-    field(h, 'description', 'input').props.onChange({ target: { value: 'Edited only description' } });
+    const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]);
+    assert.equal(nodes.includes(t('noReasoning')), false);
+    const saved = flatten(control(nodes, 'effort')).find(node => node?.type === 'option' && node.props.value === JSON.stringify(effort));
+    assert.equal(saved.props.disabled, true); assert.ok(nodes.includes(t('catalogMissing')));
+    control(nodes, 'description', 'textarea').props.onChange({ target: { value: 'Edited only description' } });
     assert.equal(await h.editor.save(), true); assert.equal(h.current().value.ui.configs[0].candidates[0].effort, effort); h.dispose();
   }
 });
@@ -290,62 +413,21 @@ test('saved exact custom or null efforts survive catalog changes without silent 
 test('blank candidates block autosave until complete and enabling requires an explicit default', async () => {
   const h = harness({ ui: copy(plugin.emptyDraft()) }); await h.catalog.load();
   button(h, 'addCandidate').props.onClick();
-  field(h, 'enabled', 'input').props.onChange({ target: { checked: true } });
+  enableSwitch(settings(h)).props.onClick();
   assert.equal(plugin.validDraft(h.editor.getSnapshot().draft), false); assert.equal(await h.editor.save(), false);
   assert.equal(h.mutations.length, 0);
-  field(h, 'name', 'input').props.onChange({ target: { value: 'Incomplete' } });
+  control(settings(h), 'name', 'input').props.onChange({ target: { value: 'Incomplete' } });
   field(h, 'chooseModel').props.onChange({ target: { value: plugin.modelKey({ provider: 'p', model: 'm1' }) } });
   assert.equal(plugin.validDraft(h.editor.getSnapshot().draft), false); // enabling still requires a preset default
   field(h, 'effort').props.onChange({ target: { value: JSON.stringify('brief') } });
   assert.equal(plugin.validDraft(h.editor.getSnapshot().draft), false); // enabled without default
-  assert.ok(page(h).some(node => typeof node === 'string' && node.includes(t('autosaveIncomplete'))));
-  field(h, 'defaultCandidate').props.onChange({ target: { value: 'candidate-1' } });
+  assert.ok(settings(h).some(node => typeof node === 'string' && node.includes(t('autosaveIncomplete'))));
+  h.ui.go('main');
+  starOf(settings(h), h.editor.getSnapshot().draft.candidates[0]).props.onClick();
   assert.equal(plugin.validDraft(h.editor.getSnapshot().draft), true);
   assert.equal(await h.editor.save(), true); assert.equal(h.mutations.length, 1);
   assert.deepEqual(h.current().value.ui.configs[0].candidates, [{ id: 'candidate-1', name: 'Incomplete', provider: 'p', model: 'm1', effort: 'brief', description: '' }]);
   h.dispose();
-});
-
-test('preset and draft-pool controls edit separate complete profiles using the full catalog', async testContext => {
-  const [fast, deep] = candidates(), ui = { schemaVersion: 5, enabled: true, activeConfigId: 'a',
-    limits: copy(plugin.emptyDraft().limits), candidates: [{ ...fast, name: 'Pool only' }], configs: [
-      { id: 'a', name: 'Active', candidates: [fast], defaultCandidateId: 'fast' },
-      { id: 'b', name: 'Other', candidates: [deep], defaultCandidateId: 'deep' }
-    ] };
-  const h = harness({ ui }); testContext.after(() => h.dispose()); await h.catalog.load();
-  const render = workspace(h);
-  const details = () => panel(render(), 'details'), pool = () => panel(render(), 'pool');
-  const cards = (nodes, key) => nodes.filter(node => node?.props && Object.hasOwn(node.props, key));
-  assert.equal(cards(details(), 'data-candidate').length, 1);
-  assert.equal(cards(details(), 'data-pool-candidate').length, 0);
-  assert.equal(action(details(), 'addPoolCandidate'), undefined);
-  const model = control(details(), 'chooseModel');
-  const fullCatalog = ['m1', 'm2', 'plain'].map(id => plugin.modelKey({ provider: 'p', model: id }));
-  for (const key of fullCatalog) assert.ok(flatten(model).some(node => node?.type === 'option' && node.props.value === key));
-  model.props.onChange({ target: { value: fullCatalog[1] } });
-  control(details(), 'effort').props.onChange({ target: { value: JSON.stringify('max') } });
-  control(details(), 'name', 'input').props.onChange({ target: { value: 'My active profile' } });
-  control(details(), 'description', 'input').props.onChange({ target: { value: 'Active role' } });
-  assert.equal(await h.editor.save(), true);
-  const active = { ...ui.configs[0], candidates: [{ ...fast, name: 'My active profile', model: 'm2', effort: 'max', description: 'Active role' }] };
-  assert.deepEqual(h.current().value.ui, { ...ui, configs: [active, ui.configs[1]] });
-
-  render().find(node => node?.props?.['data-workspace-nav'] === 'pool').props.onClick();
-  assert.equal(cards(pool(), 'data-pool-candidate').length, 1);
-  assert.equal(cards(pool(), 'data-candidate').length, 0);
-  assert.equal(action(pool(), 'addCandidate'), undefined);
-  assert.equal(control(pool(), 'defaultCandidate'), undefined);
-  action(pool(), 'remove').props.onClick();
-  assert.equal(await h.editor.save(), true);
-  assert.deepEqual(h.current().value.ui, { ...ui, candidates: [], configs: [active, ui.configs[1]] });
-  action(pool(), 'addPoolCandidate').props.onClick();
-  assert.equal(await h.editor.save(), false); // An incomplete pool card must not autosave.
-  control(pool(), 'poolName', 'input').props.onChange({ target: { value: 'New draft-pool profile' } });
-  control(pool(), 'chooseModel').props.onChange({ target: { value: fullCatalog[2] } });
-  assert.equal(await h.editor.save(), true);
-  const saved = h.current().value.ui;
-  assert.deepEqual(saved.configs, [active, ui.configs[1]]);
-  assert.deepEqual(saved.candidates, [{ id: 'candidate-1', name: 'New draft-pool profile', provider: 'p', model: 'plain', effort: null, description: '' }]);
 });
 
 test('candidate cap of 128 is enforced on the add button and editor', async () => {
@@ -353,14 +435,18 @@ test('candidate cap of 128 is enforced on the add button and editor', async () =
     const ui = { ...copy(plugin.emptyDraft()), candidates: Array.from({ length }, (_, index) => ({ ...candidates()[0], id: 'custom-' + index })) };
     const h = harness({ ui }); const before = copy(h.editor.getSnapshot());
     if (length === 128) { assert.equal(button(h, 'addCandidate').props.disabled, true); assert.equal(h.editor.addCandidate(), false); assert.deepEqual(copy(h.editor.getSnapshot()), before); }
-    else { assert.equal(h.editor.addCandidate(), true); assert.equal(h.editor.getSnapshot().draft.candidates.length, 128); }
+    else { assert.equal(button(h, 'addCandidate').props.disabled, false); assert.equal(h.editor.addCandidate(), true); assert.equal(h.editor.getSnapshot().draft.candidates.length, 128); }
     h.dispose();
   }
 });
 
 test('candidate controls keep reset, dirty and conflict protections', async () => {
-  const h = harness({ ui: copy(plugin.emptyDraft()) }); button(h, 'addCandidate').props.onClick();
-  const source = field(h, 'chooseModel'), effort = field(h, 'effort'), add = button(h, 'addCandidate'), before = copy(h.editor.getSnapshot().draft);
+  const h = harness({ ui: copy(plugin.emptyDraft()) });
+  // The add control only exists while no row editor is open, so its stale callback is captured first.
+  const add = button(h, 'addCandidate'); add.props.onClick();
+  const nodes = settings(h);
+  assert.equal(editorsOf(nodes, 'preset').length, 1);
+  const source = control(nodes, 'chooseModel'), effort = control(nodes, 'effort'), before = copy(h.editor.getSnapshot().draft);
   h.editor.resetConnection(); source.props.onChange({ target: { value: plugin.modelKey({ provider: 'p', model: 'm2' }) } }); effort.props.onChange({ target: { value: JSON.stringify('deep') } }); add.props.onClick();
   assert.deepEqual(copy(h.editor.getSnapshot().draft), before); assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0);
   await h.editor.reload(); assert.deepEqual(copy(h.editor.getSnapshot().draft.candidates), []);

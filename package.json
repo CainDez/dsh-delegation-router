@@ -1,6 +1,6 @@
 {
   "name": "dsh-delegation-router",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "private": true,
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "delegation",
     "model-routing"
   ],
-  "description": "DSH execution profiles with exact provider/model/effort, AI-generated configuration drafts, explicit validated apply and manual editing; preserves host authorization and the parent model.",
+  "description": "DSH delegation profiles with exact provider/model/effort, manual editing and in-conversation preview and approved saving; preserves host authorization and the parent model.",
   "type": "module",
   "license": "MIT",
   "engines": {

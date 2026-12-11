@@ -34,7 +34,8 @@ test('schema describes fixed candidates and the required schema version', () => 
   assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 3/);
   assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 4/);
   assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 5/);
-  assert.match(RouterConfig.dict.ui.meta.description, /仅用于生成草稿/);
+  assert.match(RouterConfig.dict.ui.meta.description, /delegation_config/);
+  assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /生成草稿|草稿池/);
   assert.match(RouterConfig.dict.ui.meta.description, /全局共享/);
   assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /policy|别名/);
 });

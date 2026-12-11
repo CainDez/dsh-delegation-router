@@ -62,7 +62,7 @@ try {
   await instance[Service.init]();
   const status=await registered.find(t=>t.name==='router_status').execute({}, {agent:parent});
   assert.deepEqual(status.parentRoute,{provider:'unchanged-parent',model:'unchanged-model',effort:'high'});
-  assert.deepEqual(registered.map(t=>t.name),['router_status','router_reconcile','delegation_routes','routed_subagent']);
+  assert.deepEqual(registered.map(t=>t.name),['delegation_config','router_status','router_reconcile','delegation_routes','routed_subagent']);
   assert.throws(()=>handlers.get('internal/config')(fiber,()=>({ui:{schemaVersion:3,enabled:true,candidates:[]},auditFile:compiled.auditFile})),{code:'INVALID_CONFIG'});
   assert.equal(instance.configuration().policy.enabled,true);
   instance.manager.inFlight++;
@@ -155,8 +155,10 @@ try {
  const nativeOutputContract={fields:Object.keys(nativeOutput.properties),additionalProperties:nativeOutput.additionalProperties,
   nativeDispatchCompatible,detachedNameReceiptMapped:true,shippedPipeline:true,verifiedOwnedSessionId:true,observationCloses,
   nativeToolExecuted:false,detachedBodies,nativeActivationsStarted:nativeStarts,pipelineCalls};
- assert.deepEqual(sideEffects,{networkAttempts:0,processAttempts:0});
- console.log(JSON.stringify({hostVersion:JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,realHostSchemaAndToolLibrary:true,detachedServiceHarness:true,nativeOutputContract,nativeDispatchCompatible,results,capturedRequestRouteRatherThanStaleOptions:true,exactCandidateEffortRatherThanParentEffort:true,fixedCandidateAuthorizedByParentRouteFallback:true,liveCordisMount:false,realManagerActivation:false,agentsCreated:0,profileChanged:false,...sideEffects,paidCalls:0},null,2));
+ const {verifySessionConfig} = await import('./verify-session-config-case.js');
+  const sessionConfiguration = await verifySessionConfig({hostRequire,Router,RouterConfig,compilePluginConfig,createVolatile,Service,ToolExecutionPipeline,cleanup});
+  assert.deepEqual(sideEffects,{networkAttempts:0,processAttempts:0});
+ console.log(JSON.stringify({sessionConfiguration,hostVersion:JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,realHostSchemaAndToolLibrary:true,detachedServiceHarness:true,nativeOutputContract,nativeDispatchCompatible,results,capturedRequestRouteRatherThanStaleOptions:true,exactCandidateEffortRatherThanParentEffort:true,fixedCandidateAuthorizedByParentRouteFallback:true,liveCordisMount:false,realManagerActivation:false,agentsCreated:0,profileChanged:false,...sideEffects,paidCalls:0},null,2));
 }finally{
  for(const dispose of cleanup)if(typeof dispose==='function')dispose();
  hook.deregister();

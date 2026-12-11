@@ -11,114 +11,21 @@ window.__ModuleLoader__.load({
     const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
     const stable = value => JSON.stringify(value, (_key, item) => item && !Array.isArray(item) && typeof item === 'object' ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
     const zh = {
-  "workspaceIntro": "选择预设后，可手动编辑委派模型，或用 AI 生成草稿。",
-  "workspaceNav": "配置工作区",
-  "presetDetails": "预设详情",
-  "presetDetailsHelp": "从 DSH 模型目录选择任意可用模型和思考档位。修改只影响当前预设。",
-  "availableModels": "草稿可用模型",
-  "sharedScope": "仅用于草稿",
-  "presetScope": "仅当前预设",
-  "managePresetOps": "预设操作",
-  "poolName": "档案名称",
-  "poolProfiles": "草稿模型档案",
-  "addPoolCandidate": "添加草稿模型",
-  "draftRemovedRoutes": "应用时移除的委派模型",
-  "presetDefaultBadge": "默认",
-  "removeDefaultHelp": "移除默认档案后，请选择新的默认项；如已关闭创建路由，也可清空默认项。",
-  "switchNeedsDefault": "该预设未设置默认委派模型。请先关闭创建路由，再切换并设置默认项。",
-  "poolEmpty": "还没有草稿可用模型。添加后即可在生成草稿时使用。",
-  "draftTab": "生成草稿",
-  "draftPresetIntro": "先选生成模型，再从「草稿可用模型」里选出可写入当前预设的档案。",
-  "draftPoolScope": "从草稿可用模型中勾选本次允许写入预设的模型和档位。",
-  "draftPoolEmpty": "没有可用于草稿的档案。请在「草稿可用模型」中添加目录可用且不重复的模型与档位。",
-  "draftScopeChanged": "部分已选档案已不可用。取消勾选或清空后重新选择。",
-  "draftNoMatches": "未找到匹配的模型。",
-  "draftDuplicateScope": "相同 Provider、模型和档位配置了多个候选，无法用于草稿；请到「可选模型」调整。",
-  "draftInputSettings": "调整生成输入",
-  "draftReview": "审阅草稿",
-  "draftNoChanges": "应用会替换当前预设的委派模型和默认项，不会修改草稿可用模型或其他预设。",
-  "draftBeforeDefault": "当前默认",
-  "draftNewDefault": "草稿默认",
-  "draftNewRole": "现有配置没有此候选",
-  "draftNoDescription": "未填写分工说明",
-  "draftGeneratorHelp": "仅用于写草稿，可以不是委派模型。",
-  "draftTarget": "应用目标",
+  "nav": "委派路由",
+  "title": "委派路由",
+  "workspaceIntro": "决定委派出去的子智能体用哪个模型；不影响是否委派，也不切换当前对话的模型。",
   "workspaceStatus": "保存状态",
-  "draftPendingBadge": "待审阅",
-  "draftConfirmPreset": "我已核对新增、保留和移除的模型，确认替换当前预设的委派模型和默认项。",
-  "sharedPool": "全局可用模型池",
-  "sharedPoolHelp": "所有预设生成草稿时共用这份列表。这里的改动不会影响手动选模或已保存的预设。",
-  "presetRoles": "当前预设的模型分工",
-  "draftPoolMismatch": "草稿中的模型或档位不在草稿池内，或对应多个档案。尚未应用，请调整草稿池后重新生成。",
-  "configSets": "多模型预设",
-  "configSetsHelp": "预设由你自由命名，只保存模型分工、名称和默认项。所有预设共用可选模型、启用开关和配额。",
-  "activeConfig": "当前预设",
-  "initialConfig": "原有配置",
-  "configName": "预设名",
-  "configNameHint": "输入名称后新建、复制或重命名当前预设",
-  "newConfig": "新建预设",
-  "copyConfig": "复制当前预设",
-  "renameConfig": "重命名当前预设",
-  "manageConfigs": "管理已保存预设",
-  "deleteConfig": "删除预设",
-  "confirmDeleteConfig": "确认删除",
-  "cancelDeleteConfig": "取消删除",
-  "deleteConfigWarning": "删除后无法恢复。请确认要删除的配置：",
-  "configActiveBadge": "当前预设 · 不可删除",
-  "configSetLimit": "最多保存 32 套预设。新建仅清空分工说明并沿用当前默认项；复制保留分工。两者都不改变全局模型池、启用开关或配额。",
-  "configSetProtected": "请先保存或放弃当前修改，并处理保存异常后再管理或切换配置。生成或校验期间不可切换。",
-  "invalidConfigName": "预设名须为 1–120 个字符，不能含控制符或与其他配置重名（不区分大小写）。",
-  "configSwitchHelp": "切换保存成功后用于后续创建；如仍有未结委派，宿主可能拒绝切换。不会取消已有委派。",
-  "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。请核对顶部保存状态。",
-  "scopeSearch": "搜索模型或 Provider",
-  "catalogReady": "模型已更新",
-  "catalogTimeout": "读取超过 20 秒，请重试；现有配置未改变。",
-  "providers": "个 Provider",
-  "models": "个模型",
-  "draftTitle": "生成候选草稿",
-  "draftGenerator": "1 · 生成模型",
-  "draftGeneratorEffort": "思考档位",
-  "draftScope": "2 · 允许的委派执行档案",
-  "draftClearScope": "清空委派范围",
-  "draftRequirements": "3 · 生成要求（最多 8000 字符）",
-  "draftCost": "生成可能产生费用；失败不重试、不换模型。取消会请求中止，但已发生的费用仍可能计入。",
-  "draftGenerate": "生成草稿",
-  "draftGenerating": "正在生成；现有配置未改变…",
-  "draftValidating": "正在服务端校验草稿…",
-  "draftApplying": "正在应用并核对单次保存…",
-  "draftReady": "草稿未应用 · 请核对后确认",
-  "draftIdle": "尚未生成草稿",
-  "draftApplied": "草稿已应用并确认保存。",
-  "draftFailed": "草稿操作失败；没有自动重试。",
-  "draftUnavailable": "草稿服务不可用；仍可手动编辑，修改会自动保存。",
-  "draftInputRequired": "请选择生成模型及档位、至少一个委派档位，并填写要求。",
-  "draftProtected": "可继续选择模型和填写要求。生成前请先保存或放弃手动更改，并处理顶部保存异常。",
-  "draftStale": "目录、输入或连接已改变。此草稿已失效，必须重新生成。",
-  "draftConflict": "现有配置已编辑、保存或刷新，与生成时快照冲突。请核对后重新生成，不会覆盖手动更改。",
-  "draftInvalidResult": "草稿格式、默认项或执行档案不合法，或超出所选委派范围；已拒绝。",
-  "draftValidationChanged": "服务端校验改变了已确认的草稿内容；未应用，请重新生成并检查。",
-  "draftApplyFailed": "未确认草稿保存。请核对顶部保存状态；不会重复写入。",
-  "draftSaveUnverified": "已提交应用 · 请核对顶部保存状态",
-  "draftCancelled": "请求已在本地取消；迟到结果将忽略，不自动重试。",
-  "draftCancel": "取消并忽略结果",
-  "draftBefore": "现有配置 →",
-  "draftAfter": "草稿（未应用）",
-  "draftProfile": "执行档案 · provider / model / effort",
-  "draftName": "草稿候选名称",
-  "draftDescription": "草稿适用说明",
-  "draftDefault": "草稿默认候选",
-  "draftChooseDefault": "请选择草稿默认候选",
-  "draftApply": "校验并应用",
-  "draftRemove": "移除草稿候选",
-  "manualTitle": "手动编辑（自动保存）",
-  "draftSelected": "已选择的执行档案",
-  "draftWarnings": "生成提示",
+  "enabled": "启用创建路由",
+  "routingOff": "已关闭创建路由：子智能体沿用 DSH 默认选模。预设、已创建的子智能体和主模型都不变。",
   "loading": "正在读取当前 Profile 配置…",
   "unavailable": "此 Profile 尚未提供路由配置，请先启用插件。",
   "readOnly": "当前配置为只读。",
   "autosave": "停止输入约 0.6 秒后自动保存，无需手动提交。",
   "autosavePending": "更改待自动保存…",
-  "autosaveIncomplete": "更改尚未保存，请补全必填项、有效默认候选及范围内的整数配额。",
+  "autosaveIncomplete": "更改尚未保存：",
+  "incompleteCandidate": "有委派模型还没填完（模型、思考档位或名称）。",
+  "incompleteDefault": "启用创建路由时必须指定默认委派模型（点星标）。",
+  "incompleteLimits": "配额必须是范围内的整数。",
   "autosaveFailed": "自动保存未完成，更改已保留。",
   "retry": "重试自动保存",
   "saving": "正在保存…",
@@ -131,10 +38,49 @@ window.__ModuleLoader__.load({
   "conflict": "配置已被其他页面修改。草稿已保留，请取消草稿并重新读取后再编辑；不会自动重试。",
   "cancel": "取消草稿并重新读取",
   "refresh": "刷新",
-  "enabled": "启用创建路由",
-  "remove": "删除",
-  "id": "ID",
-  "catalog": "DSH 原生模型目录",
+  "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。",
+  "invalidSourceTitle": "无效配置",
+  "invalidSource": "配置结构无效（支持 v3、v4 和 v5）。为避免覆盖原始配置，请在原生设置中核对修复。",
+  "originalConfiguration": "原始配置（只读）",
+  "activeConfig": "预设",
+  "managePresetOps": "管理预设",
+  "configSetProtected": "请先保存或放弃当前修改，并处理保存异常后再管理或切换预设。",
+  "presetModels": "当前预设的委派模型",
+  "presetModelsHelp": "按名称和分工说明选择；未指定时用带星标的默认项。",
+  "addCandidate": "添加模型",
+  "noCandidates": "这个预设还没有委派模型",
+  "noCandidatesHelp": "添加后，主智能体才能按档案委派。",
+  "setDefault": "设为默认",
+  "clearDefault": "清除默认项",
+  "defaultBadge": "默认",
+  "defaultCandidateNoEffort": "无档位",
+  "advancedLink": "配额与超时",
+  "executionEvidence": "保存或列出候选不会执行委派，也不能证明子 Agent 的实际路由；实际父作用域证据请通过 router_status 查询。",
+  "sessionToolHint": "需要 AI 帮忙整理配置时，请在会话中让主智能体使用 delegation_config 工具；本页只提供手动编辑。",
+  "addCandidateTitle": "添加委派模型",
+  "editCandidateTitle": "编辑委派模型",
+  "editorScope": "从 DSH 模型目录选择；改动只影响当前预设。",
+  "editorDefaultNote": "这是默认委派模型。移除后需要为当前预设重新选择默认项。",
+  "removeDefaultHelp": "移除默认档案后，请选择新的默认项；如已关闭创建路由，也可清空默认项。",
+  "chooseModel": "模型",
+  "chooseModelPlaceholder": "选择模型",
+  "effort": "思考档位",
+  "effortPlaceholder": "请选择思考档位",
+  "name": "名称",
+  "description": "分工说明",
+  "descriptionHelp": "主智能体据此决定什么时候委派给它。",
+  "nameRequired": "请填写名称。",
+  "nameInvalid": "名称不能有首尾空格或控制符，最多 120 个字符。",
+  "descriptionInvalid": "分工说明不能有首尾空格或控制符，最多 1000 个字符。",
+  "remove": "移除",
+  "cancelEdit": "取消",
+  "backToModelList": "返回模型列表",
+  "save": "保存",
+  "add": "添加",
+  "catalogReady": "模型已更新",
+  "catalogTimeout": "读取超过 20 秒，请重试；现有配置未改变。",
+  "providers": "个 Provider",
+  "models": "个模型",
   "catalogRefresh": "刷新模型",
   "catalogLoading": "正在读取模型目录…",
   "catalogEmpty": "目录中暂无可用模型。",
@@ -142,150 +88,58 @@ window.__ModuleLoader__.load({
   "catalogPartial": "部分 Provider 目录读取失败；仅可选择成功返回的模型，失败 Provider 的旧配置不视为不存在。",
   "catalogMissing": "已保存的模型不在当前成功目录中；值保持不变，请确认后明确重新选择。",
   "catalogUnverified": "尚未确认此模型的当前目录信息；现有模型与档位保持不变。",
-  "chooseModel": "模型",
   "unknownEffort": "已保存的未知档位（保留，不可新选）",
   "chooseEffort": "请选择真实思考档位",
+  "noReasoning": "目录确认此模型没有可选思考档位；本候选使用 null，不发送思考档位。",
+  "noEffort": "无可选档位（null）",
+  "effortRequired": "请选择一个真实档位；default 哨兵不会自动迁移。",
+  "configSetsHelp": "同一 Profile 最多保存 32 套预设。切换后用于之后的委派，不会取消已有委派。",
+  "configName": "新建或复制预设",
+  "configNameHint": "输入预设名（1–120 个字符）",
+  "newConfig": "新建",
+  "copyConfig": "复制当前预设",
+  "configSetLimit": "新建沿用当前预设的模型、档位和默认项，但清空分工说明；复制保留全部内容。",
+  "invalidConfigName": "预设名须为 1–120 个字符，不能含控制符或与其他预设重名（不区分大小写）。",
+  "renameConfig": "重命名",
+  "switchConfig": "设为当前",
+  "deleteConfig": "删除",
+  "configActiveBadge": "当前",
+  "deleteConfigWarning": "删除后无法恢复。",
+  "confirmDeleteConfig": "确认删除",
+  "cancelDeleteConfig": "取消",
+  "modelsUnit": "个模型",
+  "noDefault": "未设置默认项",
+  "configSwitchHelp": "切换保存成功后用于后续创建；如仍有未结委派，宿主可能拒绝切换。不会取消已有委派。",
+  "initialConfig": "原有配置",
+  "switchNeedsDefault": "该预设未设置默认委派模型。请先关闭创建路由，再切换并设置默认项。",
+  "back": "返回",
+  "advanced": "高级设置",
+  "advancedHelp": "配额与超时由同一 Profile 的所有预设共用。",
   "limits": "配额与超时",
   "maxPendingStarts": "最大等待创建数",
   "maxActivePerModel": "每模型最大活动数",
   "maxCreationsPerParent": "父会话累计创建上限",
   "metadataTimeoutMs": "元数据与预检超时（毫秒）",
-  "executionEvidence": "保存或列出候选不会执行委派，也不能证明子 Agent 的实际路由；实际父作用域证据请通过 router_status 查询。",
-  "title": "委派执行档案",
-  "summary": "选择模型与思考档位，生成并确认配置；也可展开手动编辑。",
-  "candidates": "委派模型",
-  "addCandidate": "添加候选",
-  "name": "候选名称",
-  "description": "适用说明（一句话）",
-  "effort": "思考档位",
-  "defaultCandidate": "默认委派模型",
-  "defaultCandidateHelp": "从已配置的模型中选择。更改会自动保存，仅用于当前预设下未指定候选的后续委派。",
-  "defaultCandidateEmpty": "请先添加委派模型",
-  "defaultCandidateNoEffort": "无档位",
-  "chooseDefault": "未指定默认候选（仅关闭时允许）",
-  "noCandidates": "还没有委派模型。添加后，可从 DSH 模型目录选择模型和思考档位。",
-  "catalogHelp": "候选模型从 DSH 原生目录选择，档位为目录公示的真实值单选；明确无可选档位时保存 null，不补造 default。目录可见不代表授权或通过后端预检。",
-  "noReasoning": "目录确认此模型没有可选思考档位；本候选使用 null，不发送思考档位。",
-  "noEffort": "无可选档位（null）",
-  "effortRequired": "请选择一个真实档位；default 哨兵不会自动迁移。",
-  "invalidDraft": "请补全每个候选的名称、唯一 ID、模型和单个档位；启用前必须明确选择有效默认候选。",
   "authority": "候选说明仅为选型资料，不授予能力、权限或安排任务。非法提案将被拒绝，不自动换模型。当前创建仅传文本，不转发图片。",
-  "advanced": "高级与安全设置",
-  "auditFile": "审计路径（由原生设置管理）",
-  "auditHelp": "此表单保留既有 auditFile，不清除日志或锁。需要修改时请使用原生设置。",
-  "invalidSource": "配置结构无效（支持 v3、v4 和 v5）。为避免覆盖原始配置，请在原生设置中核对修复。",
-  "invalidSourceTitle": "无效配置",
-  "originalConfiguration": "原始配置（只读）"
-};
+  "summary": "在设置 → 委派路由 中管理预设、委派模型、配额与超时。",
+  "invalidDraft": "请补全每个候选的名称、唯一 ID、模型和单个档位；启用前必须明确选择有效默认候选。"
+    };
     const en = {
-  "workspaceIntro": "Select a preset, then edit its delegation models manually or generate a draft with AI.",
-  "workspaceNav": "Configuration workspace",
-  "presetDetails": "Preset details",
-  "presetDetailsHelp": "Choose any available model and effort from the DSH catalog. Changes affect only this preset.",
-  "availableModels": "Draft model pool",
-  "sharedScope": "Drafts only",
-  "presetScope": "Current preset only",
-  "managePresetOps": "Preset actions",
-  "poolName": "Profile name",
-  "poolProfiles": "Draft profiles",
-  "addPoolCandidate": "Add draft model",
-  "draftRemovedRoutes": "Delegation models removed by applying",
-  "presetDefaultBadge": "Default",
-  "removeDefaultHelp": "After removing the default, select a new one. If creation routing is off, you can clear the default instead.",
-  "switchNeedsDefault": "This preset has no default. Turn off creation routing before switching to it and setting a default.",
-  "poolEmpty": "No models in the draft pool. Add models here to use them when generating drafts.",
-  "draftTab": "Generate draft",
-  "draftPresetIntro": "Choose a model to write the draft, then select which profiles the draft may assign to the current preset.",
-  "draftPoolScope": "Select the models and efforts this draft may include from the draft model pool.",
-  "draftPoolEmpty": "No eligible draft profiles. Add distinct model and effort combinations from the catalog to the draft model pool.",
-  "draftScopeChanged": "Some selected profiles are no longer available. Deselect them or clear the selection and start again.",
-  "draftNoMatches": "No matching models.",
-  "draftDuplicateScope": "Multiple candidates have this provider, model, and effort. Adjust them under Available models before using them in a draft.",
-  "draftInputSettings": "Adjust generation inputs",
-  "draftReview": "Review draft",
-  "draftNoChanges": "Applying replaces this preset’s delegation models and default without changing the draft model pool or other presets.",
-  "draftBeforeDefault": "Current default",
-  "draftNewDefault": "Draft default",
-  "draftNewRole": "No matching candidate in the current configuration",
-  "draftNoDescription": "No role description",
-  "draftGeneratorHelp": "This model writes the draft. It does not need to be a delegation model.",
-  "draftTarget": "Applies to",
+  "nav": "Delegation Router",
+  "title": "Delegation Router",
+  "workspaceIntro": "Choose which model delegated subagents use. It does not decide whether to delegate or change the current chat model.",
   "workspaceStatus": "Save status",
-  "draftPendingBadge": "Review pending",
-  "draftConfirmPreset": "I reviewed the additions, retained models and removals, and confirm replacing this preset’s delegation models and default.",
-  "sharedPool": "Global available model pool",
-  "sharedPoolHelp": "All presets share this list when generating drafts. Changes here do not affect manual model selection or saved presets.",
-  "presetRoles": "Current preset model roles",
-  "draftPoolMismatch": "A draft model and effort is missing from the pool or matches more than one profile. Nothing was applied. Adjust the pool and generate again.",
-  "configSets": "Multi-model presets",
-  "configSetsHelp": "Name your presets freely. Only model roles, names and the default are preset-specific. Available models, enabled state and limits are shared globally.",
-  "activeConfig": "Current preset",
-  "initialConfig": "Original configuration",
-  "configName": "Preset name",
-  "configNameHint": "Enter a name to create, copy or rename the current configuration",
-  "newConfig": "New preset",
-  "copyConfig": "Copy current preset",
-  "renameConfig": "Rename current preset",
-  "manageConfigs": "Manage saved presets",
-  "deleteConfig": "Delete preset",
-  "confirmDeleteConfig": "Confirm deletion",
-  "cancelDeleteConfig": "Cancel deletion",
-  "deleteConfigWarning": "Deletion cannot be undone. Confirm the configuration to delete:",
-  "configActiveBadge": "Current · cannot delete",
-  "configSetLimit": "Save up to 32 presets. New presets clear role descriptions and retain the current default; copies retain roles. Neither changes the global model pool, enabled state or limits.",
-  "configSetProtected": "Save or discard pending edits and resolve save issues before managing or switching configurations. Switching is unavailable during generation or validation.",
-  "invalidConfigName": "Use 1–120 characters without control characters or duplicate names (case-insensitive).",
-  "configSwitchHelp": "After a confirmed save, the selection applies to future starts. Outstanding delegations may prevent switching; existing work is never cancelled.",
-  "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration. Check the save status at the top.",
-  "scopeSearch": "Search models or providers",
-  "catalogReady": "Models updated",
-  "catalogTimeout": "Loading exceeded 20 seconds. Retry; existing settings are unchanged.",
-  "providers": "providers",
-  "models": "models",
-  "draftTitle": "Generate candidate draft",
-  "draftGenerator": "1 · Generator model",
-  "draftGeneratorEffort": "Reasoning effort",
-  "draftScope": "2 · Allowed delegation profiles",
-  "draftClearScope": "Clear delegation scope",
-  "draftRequirements": "3 · Requirements (maximum 8000 characters)",
-  "draftCost": "Generation may incur charges. No automatic retries or model substitution. Cancellation requests abort but may not prevent charges already incurred.",
-  "draftGenerate": "Generate draft",
-  "draftGenerating": "Generating; existing configuration is unchanged…",
-  "draftValidating": "Validating the draft on the server…",
-  "draftApplying": "Applying and verifying one save…",
-  "draftReady": "Draft not applied · Review changes and confirm",
-  "draftIdle": "No draft generated yet",
-  "draftApplied": "Draft applied and save verified.",
-  "draftFailed": "Draft operation failed; no automatic retry occurred.",
-  "draftUnavailable": "Draft service is unavailable; manual editing and autosave are still available.",
-  "draftInputRequired": "Choose a generator and effort, select at least one delegation effort, and enter requirements.",
-  "draftProtected": "You can prepare inputs. Before generating, save or discard manual edits and resolve any save issues shown at the top.",
-  "draftStale": "The catalog, inputs or connection changed. This draft is stale and must be regenerated.",
-  "draftConflict": "Existing configuration was edited, saved or refreshed after generation started. Review it and generate again; manual changes will not be overwritten.",
-  "draftInvalidResult": "Rejected: draft format, default or execution profiles are invalid or outside the selected delegation scope.",
-  "draftValidationChanged": "Server validation changed the confirmed draft; nothing was applied. Generate again and review.",
-  "draftApplyFailed": "Draft save was not verified. Check the save status at the top; no duplicate write will occur.",
-  "draftSaveUnverified": "Application submitted · Check save status at the top",
-  "draftCancelled": "Request cancelled locally; late results will be ignored without automatic retry.",
-  "draftCancel": "Cancel and ignore result",
-  "draftBefore": "Existing configuration →",
-  "draftAfter": "Draft (not applied)",
-  "draftProfile": "Execution profile · provider / model / effort",
-  "draftName": "Draft candidate name",
-  "draftDescription": "Draft usage description",
-  "draftDefault": "Draft default candidate",
-  "draftChooseDefault": "Choose a draft default",
-  "draftApply": "Validate and apply",
-  "draftRemove": "Remove draft candidate",
-  "manualTitle": "Manual editing (autosave)",
-  "draftSelected": "Selected execution profiles",
-  "draftWarnings": "Generation warnings",
+  "enabled": "Enable creation routing",
+  "routingOff": "Creation routing is off: subagents follow DSH default model selection. Presets, existing subagents and the parent model are unchanged.",
   "loading": "Reading profile configuration…",
   "unavailable": "Routing settings are unavailable in this profile. Enable the plugin first.",
   "readOnly": "This configuration is read-only.",
   "autosave": "Changes save automatically after 0.6 seconds of inactivity; no manual submission needed.",
   "autosavePending": "Changes pending automatic save…",
-  "autosaveIncomplete": "Not saved yet. Complete required fields, choose a valid default candidate and use integer quotas within range.",
+  "autosaveIncomplete": "Not saved yet:",
+  "incompleteCandidate": "A delegation model is unfinished (model, reasoning effort or name).",
+  "incompleteDefault": "Creation routing needs a default delegation model (use the star).",
+  "incompleteLimits": "Quotas must be whole numbers within range.",
   "autosaveFailed": "Automatic save did not finish. Your changes were retained.",
   "retry": "Retry automatic save",
   "saving": "Saving…",
@@ -298,10 +152,49 @@ window.__ModuleLoader__.load({
   "conflict": "Another page changed this configuration. Your draft was retained. Discard and reload before editing; no automatic retry will occur.",
   "cancel": "Discard draft and reload",
   "refresh": "Refresh",
-  "enabled": "Enable creation routing",
-  "remove": "Delete",
-  "id": "ID",
-  "catalog": "Native DSH model catalog",
+  "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration.",
+  "invalidSourceTitle": "Invalid configuration",
+  "invalidSource": "Invalid configuration structure (supported: v3, v4 and v5). Review and repair it in native settings; this form will not overwrite the original.",
+  "originalConfiguration": "Original configuration (read-only)",
+  "activeConfig": "Presets",
+  "managePresetOps": "Manage presets",
+  "configSetProtected": "Save or discard pending edits and resolve save issues before managing or switching presets.",
+  "presetModels": "Delegation models of the current preset",
+  "presetModelsHelp": "Picked by name and role notes; the starred default applies when none is specified.",
+  "addCandidate": "Add model",
+  "noCandidates": "This preset has no delegation models yet",
+  "noCandidatesHelp": "Add one so the parent agent can delegate by profile.",
+  "clearDefault": "Clear default",
+  "setDefault": "Set as default",
+  "defaultBadge": "Default",
+  "defaultCandidateNoEffort": "No effort",
+  "advancedLink": "Quotas and timeouts",
+  "executionEvidence": "Saving or listing candidates does not execute delegation or prove actual child routing; query actual parent-scoped evidence with router_status.",
+  "sessionToolHint": "To have AI help draft a configuration, ask the parent agent in a session to use the delegation_config tool; this page offers manual editing only.",
+  "addCandidateTitle": "Add delegation model",
+  "editCandidateTitle": "Edit delegation model",
+  "editorScope": "Pick from the DSH model catalog. Changes affect only the current preset.",
+  "editorDefaultNote": "This is the default delegation model. After removing it, choose a new default for the current preset.",
+  "removeDefaultHelp": "After removing the default, select a new one. If creation routing is off, you can clear the default instead.",
+  "chooseModel": "Model",
+  "chooseModelPlaceholder": "Select a model",
+  "effort": "Reasoning effort",
+  "effortPlaceholder": "Select a reasoning effort",
+  "name": "Name",
+  "description": "Role notes",
+  "descriptionHelp": "The parent agent uses this to decide when to delegate here.",
+  "nameRequired": "Enter a name.",
+  "descriptionInvalid": "The role description cannot have leading or trailing spaces or control characters, and is limited to 1000 characters.",
+  "nameInvalid": "Names cannot have leading or trailing spaces or control characters; 120 characters at most.",
+  "remove": "Remove",
+  "cancelEdit": "Cancel",
+  "backToModelList": "Back to model list",
+  "save": "Save",
+  "add": "Add",
+  "catalogReady": "Models updated",
+  "catalogTimeout": "Loading exceeded 20 seconds. Retry; existing settings are unchanged.",
+  "providers": "providers",
+  "models": "models",
   "catalogRefresh": "Refresh models",
   "catalogLoading": "Reading model catalog…",
   "catalogEmpty": "No models are available in the catalog.",
@@ -309,41 +202,43 @@ window.__ModuleLoader__.load({
   "catalogPartial": "Some provider catalogs failed. Only successfully returned models can be selected; saved models from failed providers are not considered missing.",
   "catalogMissing": "This saved model is absent from the successfully loaded catalog. Its value is retained until you explicitly choose another model.",
   "catalogUnverified": "Current catalog information for this model is unverified. Its saved model and effort values are retained.",
-  "chooseModel": "Model",
   "unknownEffort": "Saved unknown effort (retained; cannot select anew)",
   "chooseEffort": "Choose an advertised reasoning effort",
+  "noReasoning": "The catalog confirms no selectable reasoning efforts for this model. This candidate uses null and sends no reasoning effort.",
+  "noEffort": "No selectable effort (null)",
+  "effortRequired": "Choose a real effort. The default sentinel is never migrated automatically.",
+  "configSetsHelp": "A profile keeps at most 32 presets. Switching applies to later delegations and never cancels existing ones.",
+  "configName": "New or copied preset",
+  "configNameHint": "Enter a preset name (1–120 characters)",
+  "newConfig": "New",
+  "copyConfig": "Copy current preset",
+  "configSetLimit": "New keeps the current preset’s models, efforts and default but clears role notes; copy keeps everything.",
+  "invalidConfigName": "Use 1–120 characters without control characters or duplicate names (case-insensitive).",
+  "renameConfig": "Rename",
+  "switchConfig": "Make current",
+  "deleteConfig": "Delete",
+  "configActiveBadge": "Current",
+  "deleteConfigWarning": "This cannot be undone.",
+  "confirmDeleteConfig": "Confirm delete",
+  "cancelDeleteConfig": "Cancel",
+  "modelsUnit": "models",
+  "noDefault": "no default set",
+  "configSwitchHelp": "After a confirmed save, the selection applies to future starts. Outstanding delegations may prevent switching; existing work is never cancelled.",
+  "initialConfig": "Original configuration",
+  "switchNeedsDefault": "This preset has no default. Turn off creation routing before switching to it and setting a default.",
+  "back": "Back",
+  "advanced": "Advanced settings",
+  "advancedHelp": "Quotas and timeouts are shared by every preset in this profile.",
   "limits": "Quotas and timeouts",
   "maxPendingStarts": "Maximum pending creations",
   "maxActivePerModel": "Maximum active children per model",
   "maxCreationsPerParent": "Cumulative creation limit per parent",
   "metadataTimeoutMs": "Metadata and preflight timeout (milliseconds)",
-  "executionEvidence": "Saving or listing candidates does not execute delegation or prove actual child routing; query actual parent-scoped evidence with router_status.",
-  "title": "Delegation execution profiles",
-  "summary": "Choose models and reasoning efforts, generate a draft and confirm. Manual editing is also available.",
-  "candidates": "Delegation models",
-  "addCandidate": "Add candidate",
-  "name": "Candidate name",
-  "description": "Usage description (one sentence)",
-  "effort": "Reasoning effort",
-  "defaultCandidate": "Default delegation model",
-  "defaultCandidateHelp": "Choose from configured models. Changes are saved automatically and apply only to future delegations that do not specify a candidate under this preset.",
-  "defaultCandidateEmpty": "Add a delegation model first",
-  "defaultCandidateNoEffort": "No effort",
-  "chooseDefault": "No default candidate (disabled routing only)",
-  "noCandidates": "No delegation models yet. Add one and pick a model and effort from the DSH catalog.",
-  "catalogHelp": "Candidate models use the native DSH catalog and one real advertised effort. Confirmed effort-less entries use null, never an invented default. Catalog visibility is not authorization or backend preflight approval.",
-  "noReasoning": "The catalog confirms no selectable reasoning efforts for this model. This candidate uses null and sends no reasoning effort.",
-  "noEffort": "No selectable effort (null)",
-  "effortRequired": "Choose a real effort. The default sentinel is never migrated automatically.",
-  "invalidDraft": "Complete each candidate name, unique ID, model and single effort; explicitly choose a valid default candidate before enabling.",
   "authority": "Candidate descriptions are selection data, not capability, authorization or task assignments. Invalid proposals are rejected without switching models. Creation is text-only and does not forward images.",
-  "advanced": "Advanced and safety settings",
-  "auditFile": "Audit path (managed in native settings)",
-  "auditHelp": "This form preserves auditFile and never clears journals or locks. Change the path through native settings.",
-  "invalidSource": "Invalid configuration structure (supported: v3, v4 and v5). Review and repair it in native settings; this form will not overwrite the original.",
-  "invalidSourceTitle": "Invalid configuration",
-  "originalConfiguration": "Original configuration (read-only)"
-};
+  "summary": "Manage presets, delegation models, quotas and timeouts in Settings → Delegation Router.",
+  "invalidDraft": "Complete each candidate name, unique ID, model and single effort; explicitly choose a valid default candidate before enabling."
+    };
+
     // Validate the sole fixed-candidate configuration before exposing an editable draft.
     const emptyDraft = () => ({ schemaVersion: 3, enabled: false, candidates: [], limits: { maxPendingStarts: 32, maxActivePerModel: 8, maxCreationsPerParent: 64, metadataTimeoutMs: 5000 } });
     const PLUGIN_KEYS = ['ui', 'auditFile'];
@@ -377,10 +272,13 @@ window.__ModuleLoader__.load({
     function normalizeAckUi(value) {
       if (!value || typeof value !== 'object' || Array.isArray(value) || invalidSource({ ui: value })) return value;
       const rows = candidates => (candidates ?? []).map(row => ({ description: '', ...row }));
-      if (value.schemaVersion === 5) return {
-        ...clone(value), enabled: value.enabled ?? false, candidates: rows(value.candidates), limits: { ...emptyDraft().limits, ...value.limits },
-        configs: value.configs.map(row => ({ ...row, name: configName(row.name), candidates: rows(row.candidates) }))
-      };
+      if (value.schemaVersion === 5) {
+        // The v5 top-level candidates is legacy storage that is neither read nor
+        // written, so an echo that still carries it is not a different document.
+        const { candidates: _legacy, ...rest } = clone(value);
+        return { ...rest, enabled: value.enabled ?? false, limits: { ...emptyDraft().limits, ...value.limits },
+          configs: value.configs.map(row => ({ ...row, name: configName(row.name), candidates: rows(row.candidates) })) };
+      }
       return value;
     }
     function validDraft(ui) {
@@ -425,13 +323,17 @@ window.__ModuleLoader__.load({
         ...(preset.defaultCandidateId === undefined ? {} : { defaultCandidateId: preset.defaultCandidateId }) });
     }
     function validConfigSets(value) {
+      const independent = value?.schemaVersion === 5;
+      // v4 presets are projected from the shared pool, so that pool must be valid.
+      // The v5 top-level candidates is legacy storage: only its shape is checked.
+      const pool = independent ? [] : value?.candidates;
       if (!value || typeof value !== 'object' || Array.isArray(value) || !isConfigSet(value) ||
           Object.keys(value).some(key => !CONFIG_SET_KEYS.includes(key)) || !Array.isArray(value.configs) || value.configs.length < 1 || value.configs.length > 32 ||
           value.enabled !== undefined && typeof value.enabled !== 'boolean' ||
-          invalidSource({ ui: { schemaVersion: 3, enabled: false, candidates: value.candidates, limits: value.limits } }) ||
-          !validDraft(withDefaults({ schemaVersion: 3, enabled: false, candidates: value.candidates, limits: value.limits }))) return false;
-      const independent = value.schemaVersion === 5;
-      const ids = new Set(), names = new Set(), poolIds = new Set((value.candidates ?? []).map(row => row.id));
+          independent && value.candidates !== undefined && !Array.isArray(value.candidates) ||
+          invalidSource({ ui: { schemaVersion: 3, enabled: false, candidates: pool, limits: value.limits } }) ||
+          !validDraft(withDefaults({ schemaVersion: 3, enabled: false, candidates: pool, limits: value.limits }))) return false;
+      const ids = new Set(), names = new Set(), poolIds = new Set((pool ?? []).map(row => row.id));
       const keys = [...CONFIG_ROW_KEYS, independent ? 'candidates' : 'overrides'];
       for (const row of value.configs) {
         if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).some(key => !keys.includes(key)) ||
@@ -456,15 +358,18 @@ window.__ModuleLoader__.load({
     function configSetFrom(value, initialName) {
       const raw = value?.ui;
       const source = invalidSource(value) ? undefined : raw;
-      if (source?.schemaVersion === 5) return { ...clone(source), enabled: source.enabled ?? false, candidates: clone(source.candidates ?? []), limits: { ...emptyDraft().limits, ...source.limits } };
+      // v5 keeps only the presets. Its top-level candidates is legacy storage that
+      // is read for compatibility and then dropped: it is never written back.
+      if (source?.schemaVersion === 5) return { schemaVersion: 5, enabled: source.enabled ?? false, limits: { ...emptyDraft().limits, ...source.limits },
+        activeConfigId: source.activeConfigId, configs: clone(source.configs) };
       if (source?.schemaVersion === 4) return {
-        schemaVersion: 5, enabled: source.enabled ?? false, candidates: clone(source.candidates ?? []), limits: { ...emptyDraft().limits, ...source.limits },
+        schemaVersion: 5, enabled: source.enabled ?? false, limits: { ...emptyDraft().limits, ...source.limits },
         activeConfigId: source.activeConfigId,
         configs: source.configs.map(({ id, name, defaultCandidateId, overrides }) => ({ id, name: configName(name), candidates: presetCandidates(source, { overrides }),
           ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) }))
       };
       const { enabled, candidates, limits, defaultCandidateId } = withDefaults(source);
-      return { schemaVersion: 5, enabled, candidates: clone(candidates), limits, activeConfigId: 'config-1',
+      return { schemaVersion: 5, enabled, limits, activeConfigId: 'config-1',
         configs: [{ id: 'config-1', name: initialName, candidates, ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) }] };
     }
     const CATALOG_EVENTS = ['llm/adapters-updated', 'llm/models-updated', 'settings/document-updated', 'credentials/record-updated', 'credentials/reference-updated'];
@@ -572,27 +477,27 @@ window.__ModuleLoader__.load({
         if (this.snapshot.status !== 'ready' || this.snapshot.failures.some(failure => failure.id === provider)) return;
         return this.snapshot.groups.find(group => group.id === provider)?.models.find(item => item.id === model);
       }
-      select(editor, index, key, expected, viewToken, target = 'preset') {
+      select(editor, index, key, expected, viewToken) {
         if (viewToken !== undefined && !editor.matchesView(viewToken)) return false;
         if (this.disposed || this.snapshot.status !== 'ready') return false;
-        const candidate = editor.candidateRows(target)[index];
+        const candidate = editor.candidateRows()[index];
         if (!candidate || expected && stable(candidate) !== stable(expected)) return false;
         for (const group of this.snapshot.groups) for (const model of group.models) {
           if (key !== modelKey({ provider: group.id, model: model.id }) || !this.find(group.id, model.id)) continue;
           const options = catalogEfforts(model, editor.t);
           // Only a verified effort-less record yields null; no catalog is not null.
           const effort = options.some(option => option.id === null) ? null : options.some(option => option.id === model.reasoning?.defaultEffort) ? model.reasoning.defaultEffort : '';
-          return editor.edit(next => { Object.assign(next.candidates[index], { provider: group.id, model: model.id, effort }); }, target);
+          return editor.edit(next => { Object.assign(next.candidates[index], { provider: group.id, model: model.id, effort }); });
         }
         return false;
       }
-      setEffort(editor, index, value, expected, viewToken, target = 'preset') {
+      setEffort(editor, index, value, expected, viewToken) {
         if (viewToken !== undefined && !editor.matchesView(viewToken)) return false;
-        const candidate = editor.candidateRows(target)[index];
+        const candidate = editor.candidateRows()[index];
         if (this.disposed || !candidate || expected && (candidate.id !== expected.id || modelKey(candidate) !== modelKey(expected))) return false;
         const option = catalogEfforts(this.find(candidate.provider, candidate.model), editor.t).find(option => effortKey(option.id) === value);
         if (!option) return false;
-        return editor.edit(next => { next.candidates[index].effort = option.id; }, target);
+        return editor.edit(next => { next.candidates[index].effort = option.id; });
       }
       dispose() {
         if (this.disposed) return;
@@ -607,7 +512,7 @@ window.__ModuleLoader__.load({
       constructor(ctx, t, timers = globalThis) {
         this.timers = timers; this.autosaveTimer = undefined; this.autosaveEpoch = 0; this.autosavePaused = false; this.composing = false;
         this.ctx = ctx; this.t = t; this.form = ctx.configForms.get(ENTRY); this.mirror = ctx.configForms.describe();
-        this.listeners = new Set(); this.disposed = false; this.generation = 0; this.editRevision = 0; this.generatedLock = undefined; this.connectionReset = false;
+        this.listeners = new Set(); this.disposed = false; this.generation = 0; this.editRevision = 0; this.connectionReset = false;
         this.saving = false; this.reloading = false; this.dirty = false; this.conflicted = false;
         this.error = ''; this.saved = false; this.savedButNotLive = false; this.receiptUnverified = false;
         this.read(); this.off = this.form.subscribe(() => this.read());
@@ -640,7 +545,6 @@ window.__ModuleLoader__.load({
         }, 600);
       }
       setComposing(value) {
-        if (this.generatedLock) return;
         this.composing = value;
         if (value) this.cancelAutosave(); else this.scheduleAutosave();
       }
@@ -648,26 +552,22 @@ window.__ModuleLoader__.load({
         const badDoc = invalidSource(this.host?.user) ? this.host.user : invalidSource(this.host?.value) ? this.host.value : undefined;
         const invalidOriginal = badDoc ? clone(Object.keys(badDoc).some(key => key !== 'policy' && !PLUGIN_KEYS.includes(key)) ||
           badDoc.auditFile !== undefined && typeof badDoc.auditFile !== 'string' ? badDoc : badDoc.policy !== undefined ? badDoc.policy : badDoc.ui) : undefined;
-        this.snapshot = { generatedBusy: !!this.generatedLock, revision: this.baseRevision, editRevision: this.editRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.configurationSet(), canManageConfigs: this.canManageConfigs(), dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: !!badDoc, invalidOriginal, auditFile: this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
+        this.snapshot = { revision: this.baseRevision, editRevision: this.editRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.configurationSet(), canManageConfigs: this.canManageConfigs(), dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: !!badDoc, invalidOriginal, auditFile: this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
         for (const listener of this.listeners) listener();
       }
       subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
       getSnapshot = () => this.snapshot;
-      editable(owner) {
-        return (!this.generatedLock || this.generatedLock === owner) && !this.disposed && !this.conflicted && !this.saving && !this.reloading && !this.connectionReset && this.host.writable && this.host.status === 'ready' && !this.receiptUnverified && !invalidSource(this.host.value) && !invalidSource(this.host.user);
+      editable() {
+        return !this.disposed && !this.conflicted && !this.saving && !this.reloading && !this.connectionReset && this.host.writable && this.host.status === 'ready' && !this.receiptUnverified && !invalidSource(this.host.value) && !invalidSource(this.host.user);
       }
-      edit(update, target = 'preset') {
+      edit(update) {
         if (!this.editable()) return false;
-        if (target === 'pool') {
-          const next = clone(this.configSet); update(next); this.configSet = next;
-        } else {
-          const next = clone(this.draft); update(next); this.draft = next;
-        }
+        const next = clone(this.draft); update(next);
+        this.draft = next;
         this.editRevision++; this.dirty = true; this.saved = false;
         if (!this.autosavePaused) { this.savedButNotLive = false; this.error = ''; }
         this.scheduleAutosave(); this.publish(); return true;
       }
-      editPool(update) { return this.edit(next => update(next.candidates), 'pool'); }
       viewToken() { return stable([this.generation, this.baseRevision, this.configSet.activeConfigId]); }
       matchesView(token, requireWritable = true) {
         const current = this.form.getSnapshot();
@@ -687,7 +587,7 @@ window.__ModuleLoader__.load({
         return next;
       }
       draftComplete() {
-        return validDraft(this.draft) && validDraft({ ...emptyDraft(), candidates: this.configSet.candidates });
+        return validDraft(this.draft);
       }
       canManageConfigs() {
         return this.editable() && !this.dirty && !this.composing && !this.autosavePaused && !this.savedButNotLive && validDraft(this.draft);
@@ -741,63 +641,20 @@ window.__ModuleLoader__.load({
           next.configs = next.configs.filter(row => row.id !== id);
         });
       }
-      // A generation baseline includes local edits (even edit-and-revert), saves,
-      // connection generation and both host documents, not just the host revision.
-      captureGenerated() {
-        this.read();
-        if (!this.editable() || this.dirty || this.composing || this.autosavePaused || this.savedButNotLive) return;
-        return { revision: this.baseRevision, generation: this.generation, editRevision: this.editRevision,
-          draft: stable(this.storedDraft()), source: stable([this.host.value, this.host.user]) };
-      }
-      matchesGenerated(expected, owner) {
-        const current = this.form.getSnapshot();
-        return !!expected && this.editable(owner) && !this.dirty && !this.composing && !this.autosavePaused && !this.savedButNotLive &&
-          current.status === 'ready' && current.writable && !invalidSource(current.value) && !invalidSource(current.user) &&
-          expected.generation === this.generation && expected.editRevision === this.editRevision &&
-          expected.revision === this.baseRevision && expected.revision === current.revision &&
-          expected.draft === stable(this.storedDraft()) && expected.source === stable([current.value, current.user]);
-      }
-      lockGenerated(owner, expected) {
-        if (!this.matchesGenerated(expected, owner)) return false;
-        this.generatedLock = owner; this.cancelAutosave(); this.publish(); return true;
-      }
-      unlockGenerated(owner) {
-        if (this.generatedLock !== owner) return;
-        this.generatedLock = undefined; if (!this.disposed) this.publish();
-      }
-      async applyGenerated(result, expected, owner) {
-        // No editor.edit(), debounce or merge of service-controlled configuration.
-        // The final synchronous fence and one explicit save are inseparable.
-        if (!this.matchesGenerated(expected, owner)) return false;
-        const targets = uniquePoolRoutes(this.configSet.candidates);
-        const mappedIds = new Map();
-        const candidates = [];
-        for (const generated of result.candidates) {
-          const target = targets.get(routeKey(generated));
-          if (!target) { this.error = this.t('draftPoolMismatch'); this.publish(); return false; }
-          mappedIds.set(generated.id, target.id);
-          candidates.push({ ...clone(generated), id: target.id });
-        }
-        const next = { ...clone(this.draft), candidates, defaultCandidateId: mappedIds.get(result.defaultCandidateId) };
-        if (!validDraft(next) || !next.candidates.length || !next.candidates.some(row => row.id === next.defaultCandidateId)) return false;
-        this.cancelAutosave(); this.generatedLock = undefined;
-        this.editRevision++; this.draft = next; this.dirty = true; this.saved = false;
-        return await this.save();
-      }
-      candidateRows(target = 'preset') { return target === 'pool' ? this.configSet.candidates : this.draft.candidates; }
-      addCandidate(target = 'preset') {
-        const rows = this.candidateRows(target);
+      candidateRows() { return this.draft.candidates; }
+      addCandidate() {
+        const rows = this.candidateRows();
         if (rows.length >= 128) return false;
         const persisted = configSetFrom(this.host.value, this.t('initialConfig'));
-        const original = target === 'pool' ? persisted.candidates : persisted.configs.find(config => config.id === this.configSet.activeConfigId)?.candidates ?? [];
+        const original = persisted.configs.find(config => config.id === this.configSet.activeConfigId)?.candidates ?? [];
         const reserved = new Set([...rows, ...original].map(candidate => candidate.id));
         let index = 1; while (reserved.has('candidate-' + index)) index++;
         // Empty model/effort deliberately block autosave until explicitly selected.
-        return this.edit(next => next.candidates.push({ id: 'candidate-' + index, name: '', provider: '', model: '', effort: '', description: '' }), target);
+        return this.edit(next => next.candidates.push({ id: 'candidate-' + index, name: '', provider: '', model: '', effort: '', description: '' }));
       }
-      removeCandidate(id, target = 'preset') {
-        if (!this.candidateRows(target).some(row => row.id === id)) return false;
-        return this.edit(next => { next.candidates = next.candidates.filter(row => row.id !== id); }, target);
+      removeCandidate(id) {
+        if (!this.candidateRows().some(row => row.id === id)) return false;
+        return this.edit(next => { next.candidates = next.candidates.filter(row => row.id !== id); });
       }
       resetConnection() {
         if (this.disposed) return;
@@ -819,7 +676,7 @@ window.__ModuleLoader__.load({
         return true;
       }
       async reload() {
-        if (this.saving || this.reloading || this.disposed || this.generatedLock) return;
+        if (this.saving || this.reloading || this.disposed) return;
         this.editRevision++; this.cancelAutosave(); this.composing = false;
         const generation = this.generation;
         this.reloading = true; this.publish();
@@ -841,7 +698,7 @@ window.__ModuleLoader__.load({
       }
       async save() {
         this.cancelAutosave();
-        if (this.disposed || this.composing || this.generatedLock) return false;
+        if (this.disposed || this.composing) return false;
         this.read();
         if (this.disposed || this.saving || this.reloading || this.connectionReset || !this.dirty || !this.host.writable || this.host.status !== 'ready' || this.receiptUnverified) return false;
         if (this.conflicted || this.form.getSnapshot().revision !== this.baseRevision) { this.conflicted = true; this.publish(); return false; }
@@ -879,566 +736,498 @@ window.__ModuleLoader__.load({
       dispose() { if (this.disposed) return; this.cancelAutosave(); this.disposed = true; this.generation++; this.off(); this.listeners.clear(); }
     }
 
-    const routeKey = route => JSON.stringify([route.provider, route.model, route.effort]);
-    function uniquePoolRoutes(rows) {
-      const routes = new Map();
-      for (const row of rows) {
-        const key = routeKey(row);
-        routes.set(key, routes.has(key) ? null : row);
-      }
-      return routes;
-    }
-    const routeOnly = route => ({ provider: route.provider, model: route.model, effort: route.effort });
-    class DraftGenerator {
-      constructor(ctx, editor, catalog, t = editor.t) {
-        this.ctx = ctx; this.editor = editor; this.catalog = catalog; this.t = t;
-        this.listeners = new Set(); this.disposed = false; this.epoch = 0; this.catalogRevision = 0;
-        this.input = { generator: undefined, scope: [], requirements: '' };
-        this.status = 'idle'; this.error = ''; this.draft = undefined; this.confirmed = false; this.warnings = [];
-        this.offEditor = editor.subscribe(() => {
-          if (this.status === 'applying' && editor.getSnapshot().saving) this.writeSubmitted = true;
-          if (this.baseline && this.status !== 'applying' && !editor.matchesGenerated(this.baseline, this)) this.invalidate('draftConflict', 'conflict');
-        });
-        this.offCatalog = catalog.subscribe(() => {
-          this.catalogRevision++;
-          // Our own settings write emits settings/document-updated. Once that
-          // write is submitted, catalog changes must not discard its receipt or
-          // turn a confirmed save into a stale-draft error. The baseline is retired
-          // after every apply attempt, so this draft cannot be submitted again.
-          if (this.status === 'applying' && this.writeSubmitted || this.applyAttempted && !this.baseline) { this.publish(); return; }
-          if (this.baseline || this.draft || this.busy()) this.invalidate('draftStale'); else this.publish();
-        });
-        this.publish();
-      }
-      subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
-      getSnapshot = () => this.snapshot;
-      publish() {
-        if (this.disposed) return;
-        this.snapshot = { input: clone(this.input), draft: clone(this.draft), before: clone(this.before), target: this.target, warnings: [...this.warnings],
-          status: this.status, applyAttempted: !!this.applyAttempted, error: this.error, errorCode: this.errorCode, confirmed: this.confirmed, busy: this.busy(), available: this.available() };
-        for (const listener of this.listeners) listener();
-      }
-      available() { const remote = routerRemote(this.ctx); return typeof remote?.generateDraft === 'function' && typeof remote?.validateDraft === 'function'; }
-      busy() { return ['generating', 'validating', 'applying'].includes(this.status); }
-      routeAllowed(route) {
-        if (!route || Object.keys(route).some(key => !['provider', 'model', 'effort'].includes(key))) return false;
-        const model = this.catalog.find(route.provider, route.model);
-        return !!model && catalogEfforts(model, this.t).some(option => option.id === route.effort);
-      }
-      scopeCounts() {
-        const counts = new Map();
-        for (const row of this.editor.candidateRows('pool')) counts.set(routeKey(row), (counts.get(routeKey(row)) ?? 0) + 1);
-        return counts;
-      }
-      scopeAllowed(route, counts = this.scopeCounts()) { return counts.get(routeKey(route)) === 1 && this.routeAllowed(route); }
-      inputsValid() {
-        const { generator, scope, requirements } = this.input;
-        const counts = this.scopeCounts();
-        return this.routeAllowed(generator) && Array.isArray(scope) && scope.length > 0 && scope.length <= 128 &&
-          scope.every(route => this.scopeAllowed(route, counts)) && new Set(scope.map(routeKey)).size === scope.length &&
-          typeof requirements === 'string' && requirements.trim().length > 0 && requirements.length <= 8000;
-      }
-      startRequest(epoch) {
-        const controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : undefined;
-        this.requestAbort = { epoch, controller }; return controller?.signal;
-      }
-      abortRequest() {
-        const request = this.requestAbort; this.requestAbort = undefined; request?.controller?.abort();
-      }
-      finishRequest(epoch) { if (this.requestAbort?.epoch === epoch) this.requestAbort = undefined; }
-      invalidate(key = 'draftStale', status = 'stale') {
-        if (this.disposed) return;
-        this.epoch++; this.baseline = undefined; this.confirmed = false; this.status = status; this.error = this.t(key);
-        this.abortRequest();
-        this.editor.unlockGenerated(this); this.publish();
-      }
-      changeInput(update) {
-        if (this.disposed || this.busy()) return false;
-        const next = clone(this.input); update(next);
-        if (stable(next) === stable(this.input)) return true;
-        this.input = next;
-        if (this.draft || this.baseline) this.invalidate();
-        else { this.status = 'idle'; this.error = ''; this.publish(); }
-        return true;
-      }
-      selectGenerator(key) {
-        if (this.disposed || this.busy()) return false;
-        for (const group of this.catalog.getSnapshot().groups) for (const model of group.models) {
-          const pair = { provider: group.id, model: model.id };
-          if (modelKey(pair) !== key || !this.catalog.find(pair.provider, pair.model)) continue;
-          const efforts = catalogEfforts(model, this.t);
-          const effort = efforts.some(row => row.id === null) ? null : efforts.some(row => row.id === model.reasoning?.defaultEffort) ? model.reasoning.defaultEffort : '';
-          return this.changeInput(next => { next.generator = { ...pair, effort }; });
-        }
-        return false;
-      }
-      setGeneratorEffort(value) {
-        if (!this.input.generator) return false;
-        const route = { ...this.input.generator, effort: value };
-        return this.routeAllowed(route) && this.changeInput(next => { next.generator = route; });
-      }
-      setScope(routes) {
-        const counts = this.scopeCounts();
-        if (!Array.isArray(routes) || routes.length > 128 || !routes.every(route => this.scopeAllowed(route, counts)) || new Set(routes.map(routeKey)).size !== routes.length) return false;
-        return this.changeInput(next => { next.scope = clone(routes); });
-      }
-      toggleScope(route, selected) {
-        if (!this.routeAllowed(route)) return false;
-        const remaining = this.input.scope.filter(item => routeKey(item) !== routeKey(route));
-        return this.setScope(selected ? [...remaining, routeOnly(route)] : remaining);
-      }
-      setRequirements(value) {
-        if (typeof value !== 'string' || value.length > 8000) return false;
-        return this.changeInput(next => { next.requirements = value; });
-      }
-      normalizeResult(value, scope) {
-        // Only these two fields may cross into the editor. Top-level diagnostics
-        // from validateDraft are allowed, but unknown persistent candidate keys are not.
-        const result = { candidates: value?.candidates, defaultCandidateId: value?.defaultCandidateId };
-        if (!Array.isArray(result.candidates) || !result.candidates.length || !validDraft({ ...emptyDraft(), ...result, enabled: true }) ||
-            result.candidates.some(row => {
-              const target = /^scope-[1-9][0-9]*$/.test(row.id) && scope[Number(row.id.slice(6)) - 1];
-              return !target || routeKey(target) !== routeKey(row);
-            })) throw Error(this.t('draftInvalidResult'));
-        result.candidates = result.candidates.map(row => ({ ...clone(row), description: row.description ?? '' }));
-        return result;
-      }
-      unwrap(response) {
-        if (response && Object.hasOwn(response, 'ok')) {
-          if (typeof response.ok !== 'boolean') throw Error(this.t('draftInvalidResult'));
-          if (!response.ok) { const error = Error(response.error?.message ?? this.t('draftFailed')); error.code = response.error?.code; throw error; }
-          return response.value;
-        }
-        return response;
-      }
-      current(epoch, inputKey, catalogRevision, draftKey) {
-        return !this.disposed && epoch === this.epoch && inputKey === stable(this.input) && catalogRevision === this.catalogRevision &&
-          this.editor.matchesGenerated(this.baseline, this) && (draftKey === undefined || draftKey === stable(this.draft));
-      }
-      async generate() {
-        if (this.disposed || this.busy()) return false;
-        if (!this.available() || !this.inputsValid()) { this.error = this.t(this.available() ? 'draftInputRequired' : 'draftUnavailable'); this.publish(); return false; }
-        const baseline = this.editor.captureGenerated();
-        if (!baseline) { this.error = this.t('draftProtected'); this.publish(); return false; }
-        const editorState = this.editor.getSnapshot();
-        this.target = { id: editorState.configSet.activeConfigId };
-        this.baseline = baseline; this.before = clone(editorState.draft);
-        this.draft = undefined; this.warnings = []; this.confirmed = false; this.applyAttempted = false; this.writeSubmitted = false; this.error = ''; this.errorCode = undefined; this.status = 'generating';
-        const epoch = ++this.epoch, input = clone(this.input), inputKey = stable(input), catalogRevision = this.catalogRevision;
-        if (!this.editor.lockGenerated(this, baseline)) { this.invalidate('draftConflict', 'conflict'); return false; }
-        this.publish();
-        try {
-          if (!this.current(epoch, inputKey, catalogRevision)) return false;
-          const response = this.unwrap(await routerRemote(this.ctx).generateDraft(input, this.startRequest(epoch)));
-          if (!this.current(epoch, inputKey, catalogRevision)) { if (epoch === this.epoch) this.invalidate('draftConflict', 'conflict'); return false; }
-          const draft = this.normalizeResult(response, input.scope);
-          if (!Array.isArray(response.warnings) || response.warnings.some(warning => typeof warning !== 'string')) throw Error(this.t('draftInvalidResult'));
-          this.draft = draft; this.warnings = [...response.warnings]; this.status = 'ready'; this.publish(); return true;
-        } catch (error) {
-          if (!this.disposed && epoch === this.epoch) { this.status = 'error'; this.error = error?.message ?? String(error); this.errorCode = error?.code; this.publish(); }
-          return false;
-        } finally { this.finishRequest(epoch); if (epoch === this.epoch) this.editor.unlockGenerated(this); }
-      }
-      editableDraft() { return !this.disposed && !this.busy() && !!this.draft && !!this.baseline && this.editor.matchesGenerated(this.baseline, this); }
-      editCandidate(id, patch) {
-        if (!this.editableDraft() || !patch || Object.keys(patch).some(key => !['name', 'description'].includes(key)) ||
-            Object.entries(patch).some(([key, value]) => typeof value !== 'string' || value.length > (key === 'name' ? 120 : 1000))) return false;
-        const row = this.draft.candidates.find(candidate => candidate.id === id); if (!row) return false;
-        Object.assign(row, patch); this.confirmed = false; this.status = 'ready'; this.error = ''; this.publish(); return true;
-      }
-      removeCandidate(id) {
-        if (!this.editableDraft() || !this.draft.candidates.some(row => row.id === id)) return false;
-        this.draft.candidates = this.draft.candidates.filter(row => row.id !== id);
-        if (this.draft.defaultCandidateId === id) this.draft.defaultCandidateId = undefined;
-        this.confirmed = false; this.status = 'ready'; this.error = ''; this.publish(); return true;
-      }
-      setDefault(id) {
-        if (!this.editableDraft() || !this.draft.candidates.some(row => row.id === id)) return false;
-        this.draft.defaultCandidateId = id; this.confirmed = false; this.status = 'ready'; this.error = ''; this.publish(); return true;
-      }
-      confirm(value) { if (!this.editableDraft()) return false; this.confirmed = value === true; this.publish(); return true; }
-      canApply() {
-        if (!this.confirmed || !this.editableDraft() || !this.inputsValid()) return false;
-        try { this.normalizeResult(this.draft, this.input.scope); return true; } catch { return false; }
-      }
-      async validateAndApply() {
-        if (!this.canApply() || !this.available()) return false;
-        const epoch = ++this.epoch, inputKey = stable(this.input), catalogRevision = this.catalogRevision, draftKey = stable(this.draft);
-        const request = { scope: clone(this.input.scope), ...clone(this.draft) };
-        this.status = 'validating'; this.error = '';
-        if (!this.editor.lockGenerated(this, this.baseline)) { this.invalidate('draftConflict', 'conflict'); return false; }
-        this.publish();
-        try {
-          if (!this.current(epoch, inputKey, catalogRevision, draftKey)) return false;
-          const response = this.unwrap(await routerRemote(this.ctx).validateDraft(request, this.startRequest(epoch)));
-          this.finishRequest(epoch);
-          if (!this.current(epoch, inputKey, catalogRevision, draftKey)) { if (epoch === this.epoch) this.invalidate('draftConflict', 'conflict'); return false; }
-          const validated = this.normalizeResult(response, request.scope);
-          if (stable(validated) !== stable(this.normalizeResult(request, request.scope))) throw Error(this.t('draftValidationChanged'));
-          this.status = 'applying'; this.applyAttempted = true; this.publish();
-          if (!this.current(epoch, inputKey, catalogRevision, draftKey)) { if (epoch === this.epoch) this.invalidate('draftConflict', 'conflict'); return false; }
-          const applied = await this.editor.applyGenerated(validated, this.baseline, this);
-          if (this.disposed || epoch !== this.epoch) return false;
-          this.baseline = undefined; this.confirmed = false;
-          this.status = applied ? 'applied' : 'error';
-          this.error = applied ? '' : this.editor.getSnapshot().error || this.t('draftApplyFailed');
-          this.publish(); return applied;
-        } catch (error) {
-          if (!this.disposed && epoch === this.epoch) { this.status = 'error'; this.confirmed = false; this.error = error?.message ?? String(error); this.errorCode = error?.code; this.publish(); }
-          return false;
-        } finally { this.finishRequest(epoch); if (epoch === this.epoch) this.editor.unlockGenerated(this); }
-      }
-      cancel() {
-        if (this.disposed || this.status === 'applying') return false;
-        this.invalidate('draftCancelled', 'cancelled'); return true;
-      }
-      resetConnection() { this.invalidate('draftStale'); }
-      dispose() {
-        if (this.disposed) return;
-        this.disposed = true; this.epoch++; this.baseline = undefined; this.abortRequest();
-        this.offEditor(); this.offCatalog(); this.editor.unlockGenerated(this); this.listeners.clear();
-      }
-    }
-
-    // Inherit DSH colors and typography inside the settings slot.
-    const BORDER = '1px solid var(--dsw-alias-border-secondary, #777)';
-    const SURFACE = 'color-mix(in srgb, currentColor 4%, transparent)';
-    const ACTIVE = 'color-mix(in srgb, currentColor 10%, transparent)';
-    const mutedStyle = { margin: 0, fontSize: 13, lineHeight: 1.6, color: 'color-mix(in srgb, currentColor 75%, var(--dsw-alias-background-primary, transparent))', overflowWrap: 'anywhere' };
-    const paragraphStyle = { ...mutedStyle, margin: '8px 0' };
-    const fieldStyle = { display: 'grid', gap: 4, minWidth: 0 };
-    const inputStyle = { width: '100%', minWidth: 0, minHeight: 44, boxSizing: 'border-box', padding: '8px 12px', borderRadius: 8, border: BORDER, color: 'inherit', background: 'var(--dsw-alias-background-primary, transparent)', font: 'inherit', lineHeight: 1.4 };
-    const buttonStyle = { ...inputStyle, width: 'auto', cursor: 'pointer', fontWeight: 500 };
-    const primaryStyle = { ...buttonStyle, background: 'var(--dsw-alias-label-primary, #17212d)', color: 'var(--dsw-alias-background-primary, #fff)' };
-    const badgeStyle = { display: 'inline-block', padding: '2px 8px', borderRadius: 999, background: ACTIVE, fontSize: 12, lineHeight: 1.6, fontWeight: 600 };
-    const cardStyle = { minWidth: 0, border: BORDER, borderRadius: 12, padding: 16 };
-    const rowStyle = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, minWidth: 0 };
-    const stackStyle = { display: 'grid', alignContent: 'start', gap: 12, minWidth: 0 };
-    const headingStyle = { margin: 0, fontSize: 16, lineHeight: 1.3, fontWeight: 650 };
-    const summaryStyle = { minHeight: 44, boxSizing: 'border-box', padding: '10px 12px', cursor: 'pointer', fontWeight: 600, overflowWrap: 'anywhere' };
-    const autoGrid = min => ({ display: 'grid', minWidth: 0, gridTemplateColumns: 'repeat(auto-fit,minmax(min(' + min + 'px,100%),1fr))', gap: 12, alignItems: 'start' });
-    const disclosure = (title, body, props = {}) => h('details', { style: { border: BORDER, borderRadius: 8, minWidth: 0 }, ...props },
-      h('summary', { style: summaryStyle }, title), h('div', { style: { ...stackStyle, padding: '0 12px 12px' } }, ...(Array.isArray(body) ? body : [body])));
-    const profileLabel = (row, t) => [row.provider, row.model, row.effort === null ? t('defaultCandidateNoEffort') : row.effort].filter(Boolean).join(' / ');
-    const note = (text, props) => h('p', { style: mutedStyle, ...props }, text);
-    const checkStyle = { display: 'flex', alignItems: 'center', gap: 8, minHeight: 44, cursor: 'pointer' };
-    const checkboxStyle = { width: 24, height: 24, flex: '0 0 auto', margin: 0 };
-    const panelHeading = (title, scope, help, focusRef) => h('header', { style: { ...stackStyle, gap: 4 } },
-      h('div', { style: rowStyle }, h('h3', { style: headingStyle, ref: focusRef, tabIndex: focusRef ? -1 : undefined }, title), scope ? h('span', { style: badgeStyle }, scope) : null), note(help));
-    // Open a newly added row on mount; leave the native disclosure state alone
-    // when selecting its model or when autosave refreshes the settings mirror.
-    const openNewProfile = node => { if (node) node.open = true; };
-    function CatalogPanel({ catalog, blocked, t }) {
-      const state = React.useSyncExternalStore(catalog?.subscribe ?? (() => () => {}), catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
-      const count = state.groups.reduce((total, group) => total + group.models.length, 0);
-      return h('section', { 'data-model-catalog': true, style: { minWidth: 0 } },
-        h('div', { style: { ...rowStyle, justifyContent: 'space-between' } },
-          h('span', { role: 'status', 'aria-live': 'polite', style: { ...mutedStyle, flex: '1 1 240px' } }, state.status === 'ready' ? t('catalogReady') + ' · ' + state.groups.length + ' ' + t('providers') + ' / ' + count + ' ' + t('models') + (state.loadedAt ? ' · ' + new Date(state.loadedAt).toLocaleTimeString() : '') : state.status === 'loading' ? t('catalogLoading') : ''),
-          h('button', { type: 'button', style: buttonStyle, disabled: blocked || !catalog || state.status === 'loading', onClick: () => { if (!blocked) return catalog?.load(); } }, t(state.status === 'loading' ? 'catalogLoading' : 'catalogRefresh'))),
-        state.status === 'error' ? h('p', { role: 'alert', style: paragraphStyle }, t('catalogFailed') + ' ' + (state.errorCode === 'catalog/timeout' ? t('catalogTimeout') : state.error)) : null,
-        state.failures.length ? h('div', { role: 'alert' }, h('p', { style: paragraphStyle }, t('catalogPartial')), h('ul', null, state.failures.map(failure => h('li', { key: failure.id, style: { overflowWrap: 'anywhere' } }, failure.name + ' (' + failure.id + '): ' + failure.message)))) : null,
-        state.status === 'ready' && count === 0 ? h('p', { role: 'status' }, t('catalogEmpty')) : null);
-    }
-    function DraftWizard({ generator, editor, catalog, t, goToPool }) {
-      const state = React.useSyncExternalStore(generator.subscribe, generator.getSnapshot, generator.getSnapshot);
-      const editorState = React.useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot);
-      const catalogState = React.useSyncExternalStore(catalog.subscribe, catalog.getSnapshot, catalog.getSnapshot);
-      const [scopeSearch, setScopeSearch] = React.useState('');
-      const active = editorState.configSet.configs.find(row => row.id === editorState.configSet.activeConfigId);
-      const sameTarget = state.target?.id === active.id;
-      const review = !!state.draft && sameTarget;
-      const reviewHeading = React.useRef(null);
-      const [reviewRequested, setReviewRequested] = React.useState(false);
-      React.useEffect(() => {
-        if (!reviewRequested) return;
-        setReviewRequested(false);
-        const heading = reviewHeading.current;
-        // The request can finish after the user changes tabs or closes settings.
-        // Do not steal focus from a different view.
-        if (review && state.status === 'ready' && heading && !heading.closest('[hidden]')) {
-          heading.focus({ preventScroll: true });
-          heading.scrollIntoView({ block: 'nearest' });
-        }
-      }, [reviewRequested, review, state.status]);
-      const blocked = state.busy || !editor.editable(generator) || editorState.dirty || editorState.autosavePaused || editorState.savedButNotLive;
-      const viewToken = editor.viewToken();
-      const guarded = action => (...args) => editor.matchesView(viewToken) && action(...args);
-      const button = (key, action, disabled = false, primary = false) => h('button', { type: 'button', style: primary ? primaryStyle : buttonStyle, disabled, onClick: guarded(action) }, t(key));
-      const label = (key, child) => h('label', { style: fieldStyle }, h('span', null, t(key)), child);
-      const route = state.input.generator;
-      const model = route && catalog.find(route.provider, route.model);
-      const efforts = catalogEfforts(model, t);
-      const currentModelKey = route ? modelKey(route) : '';
-      const scope = new Set(state.input.scope.map(routeKey));
-      const counts = generator.scopeCounts();
-      const scopeAllowed = tuple => generator.scopeAllowed(tuple, counts);
-      const missingScope = state.input.scope.some(tuple => !scopeAllowed(tuple));
-      const query = scopeSearch.trim().toLowerCase();
-      const matches = text => text.toLowerCase().includes(query);
-      const scopeOption = (title, tuple) => h('label', { key: routeKey(tuple), style: { ...checkStyle, overflowWrap: 'anywhere' } },
-        h('input', { type: 'checkbox', style: checkboxStyle, disabled: state.busy || !scopeAllowed(tuple) || scope.size >= 128 && !scope.has(routeKey(tuple)),
-          checked: scope.has(routeKey(tuple)), onChange: guarded(event => generator.toggleScope(tuple, event.target.checked)) }), h('span', null, title));
-      const poolScope = editorState.configSet.candidates.filter(row => scopeAllowed(routeOnly(row)));
-      const options = poolScope.filter(row => matches((row.name || row.id) + ' ' + profileLabel(row, t)))
-        .map(row => scopeOption((row.name || row.id) + ' · ' + profileLabel(row, t), routeOnly(row)));
-      const invalidInputs = missingScope || !generator.inputsValid();
-      const inputs = h('div', { style: stackStyle },
-        h('div', { style: { ...stackStyle, gap: 8 } }, h('h4', { style: headingStyle }, t('draftGenerator')), note(t('draftGeneratorHelp')),
-          h('div', { style: autoGrid(180) },
-            label('chooseModel', h('select', { style: inputStyle, 'aria-label': t('draftGenerator'), disabled: state.busy || catalogState.status !== 'ready', value: currentModelKey, onChange: guarded(event => generator.selectGenerator(event.target.value)) },
-              h('option', { value: '', disabled: true }, t('chooseModel')),
-              route && !model ? h('option', { value: currentModelKey, disabled: true }, profileLabel(route, t)) : null,
-              catalogState.groups.map(group => h('optgroup', { key: group.id, label: group.name + ' (' + group.id + ')', disabled: catalogState.failures.some(failure => failure.id === group.id) },
-                group.models.map(item => h('option', { key: item.id, value: modelKey({ provider: group.id, model: item.id }), title: group.id + ' / ' + item.id }, item.name || item.id)))))),
-            label('draftGeneratorEffort', h('select', { style: inputStyle, 'aria-label': t('draftGeneratorEffort'), disabled: state.busy || !model, value: route && route.effort !== '' ? effortKey(route.effort) : '',
-              onChange: guarded(event => { const option = efforts.find(item => effortKey(item.id) === event.target.value); if (option) generator.setGeneratorEffort(option.id); }) },
-              h('option', { value: '', disabled: true }, t('chooseEffort')),
-              route && route.effort !== '' && !efforts.some(item => item.id === route.effort) ? h('option', { value: effortKey(route.effort), disabled: true }, String(route.effort) + ' — ' + t('catalogUnverified')) : null,
-              efforts.map(item => h('option', { key: effortKey(item.id), value: effortKey(item.id) }, item.name + (item.id === null ? '' : ' (' + item.id + ')')))))),
-          h(CatalogPanel, { catalog, blocked: state.busy, t })),
-        disclosure(t('draftScope') + ' · ' + scope.size + '/128', [
-          note(t('draftPoolScope')),
-          [...counts.values()].some(count => count > 1) ? note(t('draftDuplicateScope')) : null,
-          h('input', { type: 'search', style: inputStyle, 'aria-label': t('scopeSearch'), placeholder: t('scopeSearch'), value: scopeSearch, disabled: state.busy, onChange: event => setScopeSearch(event.target.value) }),
-          options.length ? h('div', { role: 'region', 'aria-label': t('draftScope'), tabIndex: 0, style: { maxHeight: 260, overflowY: 'auto' } }, options) : note(t('draftNoMatches')),
-          scope.size && !missingScope ? h('div', null, button('draftClearScope', () => generator.setScope([]), state.busy)) : null
-        ]),
-        catalogState.status === 'ready' && !poolScope.length ? h('div', { style: stackStyle }, note(t('draftPoolEmpty')), goToPool ? h('div', null, button('availableModels', goToPool)) : null) : null,
-        missingScope ? h('div', { style: stackStyle, role: 'status' }, note(t('draftScopeChanged')), h('div', null, button('draftClearScope', () => generator.setScope([]), state.busy))) : null,
-        label('draftRequirements', h('textarea', { style: { ...inputStyle, minHeight: 96, resize: 'vertical' }, 'aria-label': t('draftRequirements'), maxLength: 8000, value: state.input.requirements, disabled: state.busy, onChange: guarded(event => generator.setRequirements(event.target.value)) })),
-        note(t('draftCost')),
-        h('div', { style: rowStyle }, button('draftGenerate', async () => {
-          if (blocked || !state.available || invalidInputs) return false;
-          const completed = await generator.generate();
-          if (completed) setReviewRequested(true);
-          return completed;
-        }, blocked || !state.available || invalidInputs, !review)),
-        !blocked && invalidInputs ? note(t('draftInputRequired'), { role: 'status' }) : null);
-      const statusKey = { idle: 'draftIdle', generating: 'draftGenerating', ready: 'draftReady', validating: 'draftValidating', applying: 'draftApplying', applied: 'draftApplied', error: 'draftFailed', stale: 'draftStale', conflict: 'draftConflict', cancelled: 'draftCancelled' }[state.status];
-      const canEdit = !blocked && generator.editableDraft();
-      const targets = uniquePoolRoutes(editorState.configSet.candidates);
-      const previous = state.before?.candidates ?? [];
-      const beforeById = new Map(previous.map(row => [row.id, row]));
-      const retainedByDraftId = new Map();
-      for (const row of state.draft?.candidates ?? []) {
-        const route = routeKey(row), old = beforeById.get(targets.get(route)?.id);
-        if (old && routeKey(old) === route) retainedByDraftId.set(row.id, old);
-      }
-      const draftField = (key, row, field, maxLength) => label(key, h(field === 'description' ? 'textarea' : 'input', {
-        style: field === 'description' ? { ...inputStyle, resize: 'vertical' } : inputStyle,
-        ...(field === 'description' ? { rows: 4 } : {}), 'aria-label': t(key) + ' · ' + row.id, value: row[field] ?? '', maxLength, disabled: !canEdit,
-        onChange: guarded(event => generator.editCandidate(row.id, { [field]: event.target.value })) }));
-      const beforeDefault = state.before?.candidates.find(row => row.id === state.before.defaultCandidateId);
-      const retainedIds = new Set([...retainedByDraftId.values()].map(row => row.id));
-      const removedRoutes = previous.filter(row => !retainedIds.has(row.id));
-      const reviewBody = review ? h('div', { 'data-draft-review': true, style: stackStyle },
-        note(t('draftBeforeDefault') + '：' + (beforeDefault?.name ?? '—')),
-        h('div', { style: stackStyle }, state.draft.candidates.map(row => {
-          const previous = retainedByDraftId.get(row.id);
-          return h('article', { key: row.id, style: { ...cardStyle, ...stackStyle, overflowWrap: 'anywhere' } },
-            h('div', { style: rowStyle }, h('strong', null, profileLabel(row, t)), row.id === state.draft.defaultCandidateId ? h('span', { style: badgeStyle }, t('draftNewDefault')) : null),
-            h('div', { style: autoGrid(210) },
-              h('div', { style: { ...stackStyle, gap: 4, background: SURFACE, borderRadius: 8, padding: 12 } },
-                note(t('draftBefore')), previous ? h(React.Fragment, null, h('strong', null, previous.name), note(previous.description || t('draftNoDescription'))) : note(t('draftNewRole'))),
-              h('div', { style: stackStyle }, note(t(state.status === 'applied' ? 'draftApplied' : state.applyAttempted ? 'draftSaveUnverified' : 'draftAfter')),
-                draftField('draftName', row, 'name', 120), draftField('draftDescription', row, 'description', 1000))),
-            canEdit ? h('div', null, button('draftRemove', () => generator.removeCandidate(row.id))) : null);
-        })),
-        note(t('draftNoChanges')),
-        removedRoutes.length ? disclosure(t('draftRemovedRoutes') + ' · ' + removedRoutes.length, h('ul', { style: { margin: 0, overflowWrap: 'anywhere' } },
-          removedRoutes.map(row => h('li', { key: row.id }, row.name + ' · ' + profileLabel(row, t)))), { open: true }) : null,
-        label('draftDefault', h('select', { style: inputStyle, 'aria-label': t('draftDefault'), value: state.draft.defaultCandidateId ?? '', disabled: !canEdit, onChange: guarded(event => generator.setDefault(event.target.value)) },
-          h('option', { value: '', disabled: true }, t('draftChooseDefault')), state.draft.candidates.map(row => h('option', { key: row.id, value: row.id }, row.name + ' — ' + profileLabel(row, t))))),
-        h('label', { style: { ...checkStyle, alignItems: 'start', padding: '8px 0', boxSizing: 'border-box' } },
-          h('input', { type: 'checkbox', style: checkboxStyle, 'aria-label': t('draftConfirmPreset'), checked: state.confirmed, disabled: !canEdit, onChange: guarded(event => generator.confirm(event.target.checked)) }), t('draftConfirmPreset')),
-        h('div', null, button('draftApply', () => generator.validateAndApply(), !canEdit || !state.available || missingScope || !generator.canApply(), true))) : null;
-      return h('section', { 'data-draft-generator': true, style: stackStyle },
-        panelHeading(t(review ? 'draftReview' : 'draftTab'), t('presetScope'), t('draftPresetIntro'), review ? reviewHeading : undefined),
-        h('div', { style: { ...rowStyle, overflowWrap: 'anywhere' } }, note(t('draftTarget')), h('strong', null, active.name)),
-        !state.available ? note(t('draftUnavailable'), { role: 'status' }) : null,
-        blocked && !state.busy ? note(t('draftProtected'), { role: 'status' }) : null,
-        state.status !== 'idle' && (sameTarget || state.status !== 'applied') ? h('div', { style: { ...rowStyle, background: SURFACE, borderRadius: 8, padding: '8px 12px' } }, h('strong', { role: 'status', 'aria-live': 'polite', 'aria-atomic': true }, t(statusKey)),
-          state.busy && state.status !== 'applying' ? button('draftCancel', () => generator.cancel()) : null) : null,
-        state.error && state.error !== t(statusKey) ? note(state.error, { role: 'alert' }) : null,
-        review && state.warnings.length ? disclosure(t('draftWarnings') + ' · ' + state.warnings.length, h('ul', { style: { margin: 0, overflowWrap: 'anywhere' } }, state.warnings.map((warning, index) => h('li', { key: index }, warning)))) : null,
-        review ? disclosure(t('draftInputSettings'), inputs) : inputs,
-        reviewBody);
-    }
-
-    function ConfigSetsPanel({ editor, state, t }) {
-      const [name, setName] = React.useState('');
-      const [deleteId, setDeleteId] = React.useState(undefined);
-      const viewToken = editor.viewToken();
-      const sets = state.configSet, blocked = !state.canManageConfigs;
-      const active = sets.configs.find(row => row.id === sets.activeConfigId);
-      const validNew = editor.availableConfigName(name), validRename = editor.availableConfigName(name, sets.activeConfigId);
-      const button = (key, action, off = blocked) => h('button', { type: 'button', style: buttonStyle, disabled: off, onClick: () => editor.matchesView(viewToken) && action() }, t(key));
-      const act = async operation => { if (!editor.matchesView(viewToken)) return; if (await operation()) { setName(''); setDeleteId(undefined); } };
-      return h('section', { 'data-config-sets': true, style: { ...cardStyle, background: SURFACE }, 'aria-label': t('configSets') },
-        h('label', { style: fieldStyle }, h('span', null, t('activeConfig')),
-          h('select', { style: inputStyle, 'aria-label': t('activeConfig'), value: sets.activeConfigId, disabled: blocked, onChange: event => { setDeleteId(undefined); if (editor.matchesView(viewToken)) void editor.switchConfig(event.target.value); } },
-            sets.configs.map(row => h('option', { key: row.id, value: row.id }, row.name)))),
-        disclosure(t('managePresetOps') + ' · ' + sets.configs.length + '/32', [
-          note(t('configSwitchHelp')),
-          blocked ? note(t('configSetProtected'), { role: 'status' }) : null,
-          h('label', { style: fieldStyle }, h('span', null, t('configName')),
-            h('input', { style: inputStyle, 'aria-label': t('configName'), maxLength: 120, value: name, disabled: blocked, placeholder: t('configNameHint'), onChange: event => setName(event.target.value) })),
-          name && !validRename ? h('p', { role: 'alert' }, t('invalidConfigName')) : null,
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 16 } },
-            button('newConfig', () => act(() => editor.createConfig(name)), blocked || !validNew || sets.configs.length >= 32),
-            button('copyConfig', () => act(() => editor.createConfig(name, true)), blocked || !validNew || sets.configs.length >= 32),
-            button('renameConfig', () => act(() => editor.renameConfig(name)), blocked || !validRename || configName(name) === active?.name)),
-          h('p', { style: paragraphStyle }, t('configSetLimit')),
-          h('ul', { style: { listStyle: 'none', padding: 0, margin: 0 } }, sets.configs.map(row => h('li', { key: row.id, style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, padding: '12px 0', borderBottom: '1px solid var(--dsw-alias-border-secondary, #777)' } },
-            h('span', { style: { flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' } }, row.name),
-            row.id === sets.activeConfigId ? h('span', { 'data-active-preset': true }, t('configActiveBadge')) : h('button', { type: 'button', style: buttonStyle, disabled: blocked, 'aria-label': t('deleteConfig') + ' ' + row.name, onClick: () => { if (editor.matchesView(viewToken)) setDeleteId(row.id); } }, t('deleteConfig'))))),
-          deleteId && sets.configs.some(row => row.id === deleteId && row.id !== sets.activeConfigId) ? h('div', { role: 'group', 'aria-label': t('confirmDeleteConfig'), style: { marginTop: 16 } },
-            h('p', { role: 'alert', style: paragraphStyle }, t('deleteConfigWarning') + ' ' + sets.configs.find(row => row.id === deleteId).name),
-            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 12 } }, button('confirmDeleteConfig', () => act(() => editor.deleteConfig(deleteId, true))), button('cancelDeleteConfig', () => setDeleteId(undefined), false))) : null]));
-    }
-
+    // ── Settings section ──
+    // The plugin UI is a native settings.section page: one nav row, three
+    // sub-pages, and immediate-commit editing on top of RouterEditor. Every
+    // class is scoped to .dr-root and built on host design tokens, so light
+    // and dark follow the host without probing the theme.
+    const SECTION_ID = 'delegation-router';
+    const ICONS = {
+      plus: ['M12 5l0 14', 'M5 12l14 0'],
+      chevron: ['M9 6l6 6l-6 6'],
+      back: ['M5 12l14 0', 'M5 12l6 6', 'M5 12l6 -6'],
+      search: ['M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0', 'M21 21l-6 -6'],
+      trash: ['M4 7l16 0', 'M10 11l0 6', 'M14 11l0 6', 'M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12', 'M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3'],
+      check: ['M5 12l5 5l10 -10'],
+      bulb: ['M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7', 'M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3', 'M9.7 17l4.6 0'],
+      star: ['M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873l-6.158 -3.245'],
+      starFilled: ['M8.243 7.34l-6.38 .925l-.113 .023a1 1 0 0 0 -.44 1.684l4.622 4.499l-1.09 6.355l-.013 .11a1 1 0 0 0 1.464 .944l5.706 -3l5.693 3l.1 .046a1 1 0 0 0 1.352 -1.1l-1.091 -6.355l4.624 -4.5l.078 -.085a1 1 0 0 0 -.633 -1.62l-6.38 -.926l-2.852 -5.78a1 1 0 0 0 -1.794 0l-2.853 5.78z']
+    };
+    const STYLE = [
+      '.dr-root { --dr-text: var(--dsw-alias-label-primary); --dr-text-2: var(--dsw-alias-label-secondary); --dr-text-3: var(--dsw-alias-label-tertiary); --dr-border: var(--dsw-alias-border-l3); --dr-border-soft: var(--dsw-alias-border-l4); --dr-fill: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-2)); --dr-stroke: var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l4)); --dr-accent: var(--dsw-alias-brand-primary-new-colorprimary-new-color); --dr-link: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 80%, var(--dsw-alias-label-primary)); --dr-error: var(--dsw-alias-state-error-primary); --dr-error-fill: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); --dr-hover: var(--dsw-alias-interactive-bg-hover); display: grid; min-width: 0; color: var(--dr-text); font-size: 14px; line-height: 1.6; }',
+      '.dr-root *, .dr-root *::before, .dr-root *::after { box-sizing: border-box; }',
+      '.dr-root h2, .dr-root h3, .dr-root h4, .dr-root p { margin: 0; }',
+      // :where keeps this reset at one class of specificity, so a single-class colour rule such as .dr-btn-primary still wins.
+      '.dr-root :where(button, input, select, textarea) { font: inherit; color: inherit; }',
+      '.dr-i { width: 16px; height: 16px; flex: none; }',
+      '.dr-page { display: grid; gap: 20px; min-width: 0; padding-bottom: 8px; }',
+      '.dr-head, .dr-sec, .dr-sub-head { display: grid; gap: 8px; min-width: 0; }',
+      '.dr-presets { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; min-width: 0; }',
+      '.dr-head-top, .dr-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }',
+      '.dr-sec-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
+      '.dr-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(192px, 100%), 1fr)); align-items: start; gap: 12px; min-width: 0; }',
+      '.dr-sec-head { align-items: baseline; }',
+      '.dr-title { font-size: 18px; line-height: 1.35; font-weight: 600; }',
+      '.dr-sec-title { font-size: 14px; line-height: 1.4; font-weight: 600; }',
+      '.dr-desc { color: var(--dr-text-2); }',
+      '.dr-hint { color: var(--dr-text-2); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }',
+      '.dr-switch-row { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--dr-text-2); font-size: 13px; white-space: nowrap; }',
+      '.dr-switch { position: relative; width: 36px; height: 24px; flex: none; padding: 0; border: 0; border-radius: 999px; background: transparent; cursor: pointer; }',
+      '.dr-switch::before { content: ""; position: absolute; left: 0; right: 0; top: 2px; height: 20px; border-radius: 999px; background: var(--dr-border); transition: background-color .15s ease; }',
+      '.dr-switch::after { content: ""; position: absolute; top: 4px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-bg-base, #fff); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s ease; }',
+      '.dr-switch.on::before { background: var(--dsw-alias-brand-primary); }',
+      '.dr-switch.on::after { transform: translateX(16px); }',
+      '.dr-switch:disabled { opacity: .5; cursor: not-allowed; }',
+      '.dr-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 14px; border: 1px solid var(--dr-border); border-radius: 8px; background: transparent; cursor: pointer; white-space: nowrap; font-weight: 500; transition: background-color .15s ease, opacity .15s ease; }',
+      '.dr-btn:hover:not(:disabled) { background: var(--dr-hover); }',
+      '.dr-btn-primary, .dr-btn-primary:hover:not(:disabled) { border-color: transparent; background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base, #fff); }',
+      '.dr-btn-primary:hover:not(:disabled) { opacity: .88; }',
+      '.dr-btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }',
+      '.dr-btn-danger { border-color: transparent; color: var(--dr-error); }',
+      '.dr-btn:disabled, .dr-link:disabled, .dr-chip:disabled, .dr-star:disabled, .dr-back:disabled { opacity: .45; cursor: not-allowed; }',
+      '.dr-link { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0; border: 0; background: none; color: var(--dr-link); cursor: pointer; font-size: 13px; font-weight: 500; }',
+      '.dr-link:hover:not(:disabled) { text-decoration: underline; }',
+      '.dr-back { display: inline-flex; align-items: center; gap: 4px; justify-self: start; min-height: 28px; padding: 0 8px 0 4px; border: 0; border-radius: 8px; background: none; color: var(--dr-text-2); cursor: pointer; font-size: 13px; }',
+      '.dr-back:hover:not(:disabled) { background: var(--dr-hover); color: var(--dr-text); }',
+      '.dr-status { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); }',
+      '.dr-status.is-error { border-color: color-mix(in srgb, var(--dr-error) 40%, transparent); }',
+      '.dr-status.is-quiet { padding: 0; border: 0; background: transparent; color: var(--dr-text-2); font-size: 12px; }',
+      '.dr-preset-select { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }',
+      '.dr-preset-select > .dr-link { margin-inline-start: auto; }',
+      '.dr-status-row { display: flex; align-items: center; gap: 10px; }',
+      '.dr-status-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }',
+      '.dr-status.is-error .dr-status-text { color: var(--dr-error); }',
+      '.dr-text-error { color: var(--dr-error); }',
+      '.dr-banner { padding: 10px 14px; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); color: var(--dr-text-2); }',
+      '.dr-pre { margin: 0; padding: 10px 12px; max-height: 240px; overflow: auto; border-radius: 8px; background: var(--dr-hover); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }',
+      '.dr-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }',
+      '.dr-chip { min-height: 30px; max-width: 100%; padding: 0 12px; border: 1px solid var(--dr-border); border-radius: 999px; background: transparent; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.dr-chip:hover:not(:disabled) { background: var(--dr-hover); }',
+      '.dr-chip.on { border-color: transparent; background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base, #fff); font-weight: 500; }',
+      '.dr-list { display: grid; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); overflow: hidden; }',
+      '.dr-row { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 6px 8px 6px 4px; border-top: 1px solid var(--dr-border-soft); }',
+      '.dr-row:first-child { border-top: 0; }',
+      '.dr-star { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dr-text-3); cursor: pointer; }',
+      '.dr-star:hover:not(:disabled) { background: var(--dr-hover); color: var(--dr-text); }',
+      '.dr-star.on { color: var(--dr-accent); }',
+      '.dr-row-main { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; padding: 4px 8px; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }',
+      '.dr-row-main:hover { background: var(--dr-hover); }',
+      '.dr-row-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }',
+      '.dr-row-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.dr-row-meta { color: var(--dr-text-2); font: 12px/1.5 var(--ds-font-family-code, monospace); overflow-wrap: anywhere; }',
+      '.dr-row-desc { color: var(--dr-text-2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }',
+      '.dr-row-chevron { margin-right: 4px; color: var(--dr-text-3); pointer-events: none; }',
+      '.dr-tag { display: inline-flex; align-items: center; flex: none; padding: 0 6px; border-radius: 4px; background: var(--dr-hover); color: var(--dr-text-2); font-size: 12px; line-height: 20px; font-weight: 500; }',
+      '.dr-tag-strong { background: color-mix(in srgb, var(--dr-accent) 14%, transparent); color: var(--dr-link); }',
+      '.dr-empty { display: grid; justify-items: center; gap: 6px; padding: 28px 16px; border: 1px dashed var(--dr-border); border-radius: 12px; text-align: center; }',
+      '.dr-empty-title { font-weight: 500; }',
+      '.dr-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }',
+      '.dr-editor { display: grid; gap: 14px; padding: 16px; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); }',
+      '.dr-editor-head { display: grid; gap: 4px; }',
+      '.dr-editor-title { font-size: 14px; font-weight: 600; }',
+      '.dr-field { display: grid; gap: 6px; min-width: 0; }',
+      '.dr-field > span { color: var(--dr-text-2); font-size: 13px; }',
+      '.dr-input { width: 100%; min-width: 0; min-height: 34px; padding: 0 12px; border: 1px solid var(--dr-border); border-radius: 8px; background: var(--dsw-alias-bg-base, transparent); outline: none; }',
+      'select.dr-input { padding-right: 8px; }',
+      '.dr-textarea { min-height: 84px; padding: 8px 12px; resize: vertical; line-height: 1.6; }',
+      '.dr-input:disabled { opacity: .55; cursor: not-allowed; }',
+      '.dr-input:focus-visible, .dr-btn:focus-visible, .dr-link:focus-visible, .dr-back:focus-visible, .dr-chip:focus-visible, .dr-star:focus-visible, .dr-row-main:focus-visible, .dr-switch:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: 2px; }',
+      '.dr-editor-foot { display: flex; align-items: center; gap: 8px; }',
+      '.dr-editor-foot > .dr-hint { flex: 1 1 auto; }',
+      '.dr-box-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: none; }',
+      '.dr-box-wrap input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }',
+      '.dr-box-wrap input:disabled { cursor: not-allowed; }',
+      '.dr-box { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid var(--dr-border); border-radius: 4px; background: var(--dsw-alias-bg-base, transparent); color: transparent; }',
+      '.dr-box .dr-i { width: 12px; height: 12px; stroke-width: 2.5; }',
+      '.dr-box-wrap input:checked + .dr-box { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base, #fff); }',
+      '.dr-box-wrap input:focus-visible + .dr-box { outline: 2px solid var(--dr-accent); outline-offset: 2px; }',
+      '.dr-box-wrap input:disabled + .dr-box { opacity: .45; }',
+      '.dr-check { display: flex; align-items: flex-start; gap: 10px; min-width: 0; cursor: pointer; }',
+      '.dr-check > span:last-child { min-width: 0; overflow-wrap: anywhere; }',
+      '.dr-scope-list { display: grid; max-height: 280px; overflow-y: auto; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); }',
+      '.dr-scope { padding: 6px 12px 6px 8px; border-top: 1px solid var(--dr-border-soft); }',
+      '.dr-scope:first-child { border-top: 0; }',
+      '.dr-scope.is-off { cursor: not-allowed; opacity: .6; }',
+      '.dr-search { position: relative; display: flex; align-items: center; }',
+      '.dr-search .dr-i { position: absolute; left: 12px; color: var(--dr-text-3); pointer-events: none; }',
+      '.dr-search .dr-input { padding-left: 34px; }',
+      '.dr-card { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); }',
+      '.dr-review-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; color: var(--dr-text-2); font-size: 12px; }',
+      '.dr-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }',
+      '.dr-card-title { display: grid; gap: 2px; min-width: 0; }',
+      '.dr-card-title strong { overflow-wrap: anywhere; font-weight: 600; }',
+      '.dr-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(192px, 100%), 1fr)); gap: 12px; min-width: 0; }',
+      '.dr-diff > div { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 8px; background: var(--dr-hover); }',
+      '.dr-diff > div:last-child { background: transparent; padding: 0; }',
+      '.dr-diff-label { color: var(--dr-text-2); font-size: 12px; }',
+      '.dr-diff p { overflow-wrap: anywhere; }',
+      '.dr-details { border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); }',
+      '.dr-details > summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; cursor: pointer; font-weight: 500; list-style: none; overflow-wrap: anywhere; }',
+      '.dr-details > summary::-webkit-details-marker { display: none; }',
+      '.dr-details > summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 6px solid var(--dr-text-3); transition: transform .15s ease; }',
+      '.dr-details[open] > summary::before { transform: rotate(90deg); }',
+      '.dr-details:not([open]) > .dr-details-body { display: none; }',
+      '.dr-details-body { display: grid; gap: 10px; padding: 0 14px 14px; }',
+      '.dr-list-plain { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }',
+      '.dr-list-plain li { overflow-wrap: anywhere; }',
+      '.dr-bar { position: sticky; bottom: -24px; display: flex; align-items: center; gap: 12px; margin: 4px -24px -24px; padding: 12px 24px 16px; border-top: 1px solid var(--dr-stroke); background: var(--dsw-alias-bg-base, #fff); }',
+      '.dr-bar > .dr-check { flex: 1 0 100%; }',
+      '.dr-bar:has(> .dr-check) { flex-wrap: wrap; justify-content: flex-end; }',
+      '.dr-bar > .dr-hint { flex: 1 1 auto; }',
+      '.dr-preset-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 12px 10px 16px; border-top: 1px solid var(--dr-border-soft); }',
+      '.dr-preset-row:first-child { border-top: 0; }',
+      '.dr-preset-info { display: grid; gap: 2px; min-width: 0; }',
+      '.dr-preset-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }',
+      '.dr-preset-meta { color: var(--dr-text-2); font-size: 12px; }',
+      '.dr-preset-actions, .dr-confirm, .dr-rename, .dr-create { display: flex; align-items: center; gap: 8px; }',
+      '.dr-preset-actions, .dr-confirm { flex: none; }',
+      '.dr-confirm-text { color: var(--dr-text-2); font-size: 13px; }',
+      '.dr-rename { flex: 1 1 auto; min-width: 0; }',
+      '.dr-create { flex-wrap: wrap; }',
+      '.dr-create .dr-input { flex: 1 1 200px; }',
+      '.dr-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; }',
+      '.dr-catalog { display: grid; gap: 6px; }',
+      '.dr-catalog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--dr-text-2); font-size: 12px; }',
+      '.dr-footer { display: grid; gap: 6px; padding-top: 4px; border-top: 1px solid var(--dr-border-soft); }',
+      '@media (prefers-reduced-motion: reduce) { .dr-root * { transition: none !important; } }'
+    ].join('\n');
     const noopSubscribe = () => () => {};
-    const noDraftSnapshot = () => null;
-    const noCatalogSnapshot = () => emptyCatalog;
-    function RouterPage({ editor, catalog, generator, t, view }) {
-      const state = React.useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot);
-      const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? noCatalogSnapshot, catalog?.getSnapshot ?? noCatalogSnapshot);
-      const generation = React.useSyncExternalStore(generator?.subscribe ?? noopSubscribe, generator?.getSnapshot ?? noDraftSnapshot, generator?.getSnapshot ?? noDraftSnapshot);
-      const [panel, setPanel] = React.useState('details');
-      if (view === 'summary') return h('span', null, t('summary'));
-      const ui = state.draft ?? emptyDraft();
-      const busy = state.generatedBusy || state.status !== 'ready' || !state.writable || state.saving || state.reloading || state.connectionReset || state.receiptUnverified || state.invalidSource;
-      const disabled = busy || state.conflicted;
-      const viewToken = editor.viewToken();
-      const edit = update => editor.matchesView(viewToken) && editor.edit(update);
-      const button = (key, action, off = false, primary = false) => h('button', { type: 'button', style: primary ? primaryStyle : buttonStyle, disabled: off, onClick: action }, t(key));
-      const input = (key, value, set, type = 'text', off = disabled, maxLength) => h('label', { style: type === 'checkbox' ? { ...checkStyle, flexDirection: 'row-reverse', justifyContent: 'start' } : fieldStyle }, h('span', null, t(key)), h('input', { style: type === 'checkbox' ? checkboxStyle : inputStyle, 'aria-label': t(key), type, disabled: off, maxLength, onCompositionStart: () => editor.matchesView(viewToken) && editor.setComposing(true), onCompositionEnd: () => editor.matchesView(viewToken) && editor.setComposing(false), ...(type === 'checkbox' ? { checked: !!value } : { value: value ?? '' }), onChange: event => set(type === 'checkbox' ? event.target.checked : type === 'number' ? Number(event.target.value) : event.target.value) }));
-      const group = (title, children) => h('fieldset', { style: { minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', border: '1px solid var(--dsw-alias-border-secondary, #777)', borderRadius: 8, padding: 16, margin: '16px 0' } }, h('legend', { style: { maxWidth: '100%', overflowWrap: 'anywhere' } }, title), ...children);
-      const grid = children => h('div', { style: autoGrid(200) }, ...children);
-      const json = value => h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '100%' } }, JSON.stringify(value, null, 2));
-      const defaultOptions = ui.candidates.filter(candidate => candidate.id && ui.candidates.filter(other => other.id === candidate.id).length === 1);
-      const defaultPicker = h('label', { style: fieldStyle }, h('span', null, t('defaultCandidate')),
-        h('select', { style: inputStyle, 'aria-label': t('defaultCandidate'), value: ui.defaultCandidateId ?? '', disabled: disabled || !defaultOptions.length && (ui.enabled || !ui.defaultCandidateId), onChange: event => {
-          const id = event.target.value, draft = editor.getSnapshot().draft;
-          if (id === (draft.defaultCandidateId ?? '')) return;
-          if (id === '' && !draft.enabled) edit(next => { delete next.defaultCandidateId; });
-          else if (id && draft.candidates.filter(candidate => candidate.id === id).length === 1) edit(next => { next.defaultCandidateId = id; });
-        } },
-          h('option', { value: '', disabled: !!ui.enabled }, t(defaultOptions.length ? 'chooseDefault' : 'defaultCandidateEmpty')),
-          ui.defaultCandidateId && !defaultOptions.some(candidate => candidate.id === ui.defaultCandidateId) ? h('option', { value: ui.defaultCandidateId, disabled: true }, ui.defaultCandidateId) : null,
-          defaultOptions.map(candidate => h('option', { key: candidate.id, value: candidate.id },
-            (candidate.name || candidate.id) + (candidate.provider && candidate.model ? ' — ' + candidate.provider + ' / ' + candidate.model + (candidate.effort === undefined || candidate.effort === '' ? '' : ' · ' + (candidate.effort === null ? t('defaultCandidateNoEffort') : candidate.effort)) : '')))),
-        defaultOptions.length ? h('span', { style: mutedStyle }, t('defaultCandidateHelp')) : null);
-      const activeId = state.configSet.activeConfigId;
-      const modelOptions = catalogState.groups.map(provider => h('optgroup', {
-        key: provider.id, label: provider.name + ' (' + provider.id + ')', disabled: catalogState.failures.some(failure => failure.id === provider.id)
-      }, provider.models.map(item => h('option', { key: item.id, value: modelKey({ provider: provider.id, model: item.id }) }, item.name === item.id ? item.id : item.name + ' — ' + item.id))));
-      const profileRows = (rows, target) => rows.map((candidate, index) => {
-        const inPool = target === 'pool';
-        const set = (key, value) => editor.matchesView(viewToken) && editor.candidateRows(target)[index]?.id === candidate.id &&
-          editor.edit(next => { next.candidates[index][key] = value; }, target);
-        const current = catalog?.find(candidate.provider, candidate.model);
-        const options = catalogEfforts(current, t);
-        const known = options.some(option => option.id === candidate.effort);
-        const failed = catalogState.failures.some(failure => failure.id === candidate.provider);
-        const missing = !current && !!candidate.provider && !!candidate.model;
-        const modelPicker = h('label', { style: fieldStyle }, h('span', null, t('chooseModel')),
-          h('select', { style: inputStyle, 'aria-label': t('chooseModel'), disabled: disabled || catalogState.status !== 'ready', value: candidate.provider && candidate.model ? modelKey(candidate) : '', onChange: event => catalog?.select(editor, index, event.target.value, candidate, viewToken, target) },
-            !candidate.provider && !candidate.model ? h('option', { value: '', disabled: true }, t('chooseModel')) : null,
-            missing ? h('option', { value: modelKey(candidate), disabled: true }, candidate.provider + ' / ' + candidate.model) : null,
-            modelOptions),
-          candidate.provider && candidate.model ? h('code', { style: { overflowWrap: 'anywhere', whiteSpace: 'normal' } }, candidate.provider + ' / ' + candidate.model) : null,
-          missing ? h('span', { role: 'status' }, t(catalogState.status === 'ready' && !failed ? 'catalogMissing' : 'catalogUnverified')) : null);
-        const effortPicker = h('label', { style: fieldStyle }, h('span', null, t('effort')),
-          h('select', { style: inputStyle, 'aria-label': t('effort'), value: candidate.effort === '' || candidate.effort === undefined ? '' : effortKey(candidate.effort), disabled: disabled || !current, onChange: event => catalog?.setEffort(editor, index, event.target.value, candidate, viewToken, target) },
-            h('option', { value: '', disabled: true }, t('chooseEffort')),
-            !known && candidate.effort !== '' && candidate.effort !== undefined ? h('option', { value: effortKey(candidate.effort), disabled: true }, String(candidate.effort) + ' — ' + t('unknownEffort')) : null,
-            options.map(option => h('option', { key: effortKey(option.id), value: effortKey(option.id) }, option.name + (option.id === null ? '' : ' (' + option.id + ')')))),
-          candidate.effort === '' || candidate.effort === undefined ? h('span', { role: 'status' }, t('effortRequired')) : null,
-          options.some(option => option.id === null) ? h('span', { role: 'status' }, t('noReasoning')) : null);
-        const isDefault = !inPool && candidate.id === ui.defaultCandidateId;
-        const title = candidate.name || t(inPool ? 'addPoolCandidate' : 'addCandidate');
-        const label = h('span', { style: { overflowWrap: 'anywhere' } }, h('strong', null, title), ' · ', profileLabel(candidate, t) || t('chooseModel'),
-          isDefault ? h('span', { style: { ...badgeStyle, marginInlineStart: 8 } }, t('presetDefaultBadge')) : null);
-        const remove = () => editor.matchesView(viewToken) && editor.removeCandidate(candidate.id, target);
-        return disclosure(label, [
-          grid([modelPicker, effortPicker]),
-          input(inPool ? 'poolName' : 'name', candidate.name, value => set('name', value), 'text', disabled, 120),
-          !inPool ? input('description', candidate.description, value => set('description', value), 'text', disabled, 1000) : null,
-          h('code', { 'aria-label': t('id'), style: { ...mutedStyle, whiteSpace: 'normal' } }, t('id') + ': ' + candidate.id),
-          h('div', null, button('remove', remove, disabled)), isDefault ? note(t('removeDefaultHelp')) : null
-        ], { key: (inPool ? 'pool:' : activeId + ':') + candidate.id, ref: candidate.model ? undefined : openNewProfile,
-          [inPool ? 'data-pool-candidate' : 'data-candidate']: candidate.id });
-      });
-      const pool = state.configSet.candidates;
-      const poolRows = profileRows(pool, 'pool'), presetRows = profileRows(ui.candidates, 'preset');
-      const panelProps = key => ({ 'data-workspace-panel': key, hidden: panel !== key, style: { ...cardStyle, display: panel === key ? undefined : 'none' } });
-      const queuedDraft = generation?.status === 'ready' && generation.target?.id === activeId;
-      const availablePanels = [['details', 'presetDetails'], ['pool', 'availableModels'], ...(generator && catalog ? [['draft', 'draftTab']] : [])];
-      const needsReload = state.dirty && !state.receiptUnverified || state.connectionReset;
-      const saveStatus = state.saving ? 'saving' : state.savedButNotLive ? 'savedButNotLive' : state.error || state.conflicted ? 'autosaveFailed' : state.dirty ? editor.draftComplete() ? 'autosavePending' : 'autosaveIncomplete' : state.saved ? 'saved' : 'autosave';
-      return h('section', { 'data-router-workspace': true, style: { ...stackStyle, gap: 12, color: 'var(--dsw-alias-label-primary, inherit)', padding: '12px 0', maxWidth: '100%', lineHeight: 1.55, fontSize: 14 } },
-        h('style', null, `
-          [data-router-workspace] details:not([open]) > div { display: none; }
-          [data-router-workspace] [data-config-sets] { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
-          [data-router-workspace] [data-config-sets] > label { flex: 1 1 200px; }
-          [data-router-workspace] [data-config-sets] > details[open] { flex: 1 1 100%; }
-          [data-router-workspace] [data-config-sets] :is(button,[data-active-preset]) { white-space: nowrap; }
-          [data-router-workspace] :is(button,a,input,textarea,select,summary):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-          [data-router-workspace] :is(button,input,textarea,select):disabled { opacity: .56; cursor: not-allowed; }
-          [data-router-workspace] :is(button:not(:disabled),a):hover { box-shadow: inset 0 0 0 1px currentColor; }
-          [data-router-workspace] summary:hover { background: color-mix(in srgb,currentColor 4%,transparent); }
-          [data-router-workspace] [data-workspace-nav] { flex: 1 1 140px; }
-        `),
-        h('header', null, h('h2', { style: { ...headingStyle, fontSize: 20, marginBottom: 4 } }, t('title')), note(t('workspaceIntro'))),
-        state.status !== 'ready' ? note(t(state.status === 'loading' ? 'loading' : 'unavailable'), { role: 'status' }) : null,
-        state.status === 'ready' && !state.writable ? note(t('readOnly'), { role: 'status' }) : null,
-        state.invalidSource ? group(t('invalidSourceTitle'), [note(t('invalidSource'), { role: 'alert' }), disclosure(t('originalConfiguration'), json(state.invalidOriginal))]) : null,
-        h(ConfigSetsPanel, { editor, state, t }),
-        h('div', { 'data-autosave': true, style: { ...stackStyle, gap: 4, borderBottom: BORDER, paddingBottom: 8 } },
-          h('div', { style: { ...rowStyle, justifyContent: 'space-between' } },
-            note(t(saveStatus), { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true }),
-            h('div', { style: rowStyle },
-              state.error && state.dirty && !state.receiptUnverified && !state.connectionReset && !state.conflicted ? button('retry', () => editor.matchesView(viewToken) && editor.save(), disabled || !editor.draftComplete()) : null,
-              button(needsReload ? 'cancel' : 'refresh', () => editor.matchesView(viewToken, false) && editor.reload(), state.saving || state.reloading || state.generatedBusy))),
-          (state.receiptUnverified || state.savedButNotLive || state.error && state.dirty) ? note(t('configNotConfirmed'), { role: 'status' }) : null,
-          state.conflicted ? note(t('conflict'), { role: 'alert' }) : null,
-          state.error ? note(state.error, { role: 'alert' }) : null),
-        h('nav', { 'aria-label': t('workspaceNav'), style: { ...rowStyle, alignItems: 'stretch' } }, availablePanels.map(([key, label]) =>
-          h('button', { key, type: 'button', 'data-workspace-nav': key, 'aria-pressed': panel === key, style: {
-            ...buttonStyle, background: panel === key ? ACTIVE : 'transparent', borderColor: panel === key ? 'currentColor' : 'transparent', fontWeight: panel === key ? 650 : 500
-          }, onClick: () => setPanel(key) }, t(label), key === 'pool' && pool.length ? ' · ' + pool.length : null,
-            key === 'draft' && queuedDraft ? h('span', { style: { ...badgeStyle, marginInlineStart: 8 } }, t('draftPendingBadge')) : null))),
-        h('section', { ...panelProps('details'), 'aria-label': t('presetDetails') },
-          h('div', { style: stackStyle, 'data-manual-editor': true }, panelHeading(t('presetDetails'), t('presetScope'), t('presetDetailsHelp')), defaultPicker,
-            h(CatalogPanel, { catalog, blocked: state.generatedBusy, t }),
-            h('div', { style: { ...rowStyle, justifyContent: 'space-between' } }, h('h4', { style: headingStyle }, t('candidates'), ' · ' + presetRows.length),
-              button('addCandidate', () => editor.matchesView(viewToken) && editor.addCandidate(), disabled || presetRows.length >= 128, true)),
-            presetRows.length ? presetRows : note(t('noCandidates')),
-            disclosure(t('advanced'), [input('enabled', ui.enabled, value => edit(next => { next.enabled = value; }), 'checkbox'),
-              group(t('limits'), [grid(['maxPendingStarts','maxActivePerModel','maxCreationsPerParent','metadataTimeoutMs'].map(key => input(key, ui.limits[key], value => edit(next => { next.limits[key] = value; }), 'number')))]),
-              note(t('authority')), note(t('executionEvidence'))]))),
-        h('section', { ...panelProps('pool'), 'data-shared-pool': true, 'aria-label': t('availableModels') },
-          h('div', { style: stackStyle }, panelHeading(t('availableModels'), t('sharedScope'), t('sharedPoolHelp')),
-            h(CatalogPanel, { catalog, blocked: state.generatedBusy, t }),
-            h('div', { style: { ...rowStyle, justifyContent: 'space-between' } }, h('h4', { style: headingStyle }, t('poolProfiles'), ' · ' + poolRows.length),
-              button('addPoolCandidate', () => editor.matchesView(viewToken) && editor.addCandidate('pool'), disabled || poolRows.length >= 128, true)),
-            poolRows.length ? poolRows : note(t('poolEmpty')))),
-        generator && catalog ? h('section', { ...panelProps('draft'), 'aria-label': t('draftTab') }, h(DraftWizard, { generator, editor, catalog, t, goToPool: () => setPanel('pool') })) : null);
+    const emptyValue = () => undefined;
+    const cx = (...names) => names.filter(Boolean).join(' ');
+    // Mirrors the validDraft text rule; the view only explains, never accepts on its own.
+    const validText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+    const rowComplete = row => !!row && validText(row.name, 120) && validText(row.provider, 200) && validText(row.model, 200) &&
+      (row.effort === null || validText(row.effort, 200) && row.effort !== 'default') &&
+      (row.description === undefined || row.description === '' || validText(row.description, 1000));
+    const limitValid = (key, value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= (key === 'metadataTimeoutMs' ? 600000 : 1000000));
+    const routeLabel = (row, t) => [row.provider, row.model, row.effort === null ? t('defaultCandidateNoEffort') : row.effort].filter(Boolean).join(' / ');
+    function icon(name, className, filled) {
+      return h('svg', { className: cx('dr-i', className), viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true, fill: filled ? 'currentColor' : 'none',
+        stroke: filled ? 'none' : 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        ICONS[name].map((d, index) => h('path', { key: index, d })));
     }
-
-    function draftRemoteDescriptors() {
-      // Browser codecs need only parse(); no bundled Zod dependency or raw RPC.
-      // Server codecs perform the complete data-only/range validation again.
-      const codec = name => ({ mode: 'strict', typeSymbol: 'dsh-delegation-router#' + name, create: () => ({ parse(value) {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid configuration draft envelope');
-        return value;
-      } }) });
-      return ['generateDraft', 'validateDraft'].map(method => ({
-        id: 'dsh-delegation-router#delegationRouter/' + method, service: 'delegationRouter', namespace: 'delegationRouter', method,
-        invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec(method + 'Request') }],
-        cancellation: { parameter: 'signal' }, result: codec(method + 'Result')
-      }));
+    function incompleteReason(state) {
+      if (state.draft.candidates.some(row => !rowComplete(row)) || state.draft.candidates.length > 128) return 'incompleteCandidate';
+      const ids = new Set(state.draft.candidates.map(row => row.id));
+      if (state.draft.defaultCandidateId !== undefined && !ids.has(state.draft.defaultCandidateId)) return 'incompleteDefault';
+      if (state.draft.enabled && state.draft.defaultCandidateId === undefined) return 'incompleteDefault';
+      if (LIMIT_KEYS.some(key => !limitValid(key, state.draft.limits?.[key]))) return 'incompleteLimits';
+      return 'invalidDraft';
+    }
+    function statusInfo(editor, state) {
+      if (state.status !== 'ready') return { key: state.status === 'loading' ? 'loading' : 'unavailable' };
+      // An accepted save that a higher layer overrides is the outcome of the user's last action, so it outranks the read-only state the override may also cause.
+      if (state.saving) return { key: 'saving' };
+      if (state.savedButNotLive) return { key: 'savedButNotLive' };
+      if (state.invalidSource || !state.writable) return { key: 'readOnly' };
+      if (state.receiptUnverified) return { key: 'verifyFailed' };
+      if (state.connectionReset) return { key: 'connectionReset' };
+      if (state.conflicted) return { key: 'conflict' };
+      if (state.error) return { key: 'autosaveFailed' };
+      if (state.dirty) return editor.draftComplete() ? { key: 'autosavePending' } : { key: 'autosaveIncomplete', reason: incompleteReason(state) };
+      return { key: state.saved ? 'saved' : 'autosave' };
+    }
+    // View navigation lives outside React state so the same store can drive the
+    // settings page in any React version and in the headless tests.
+    class RouterView {
+      constructor() {
+        this.listeners = new Set();
+        this.snapshot = { view: 'main', editing: undefined, newName: '', renameId: undefined, renameName: '', deleteId: undefined };
+        this.subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
+        this.getSnapshot = () => this.snapshot;
+      }
+      update(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const listener of this.listeners) listener(); }
+      go(view) { this.update({ view, editing: undefined, newName: '', renameId: undefined, renameName: '', deleteId: undefined }); }
+      open(row) { this.update({ view: 'main', editing: { id: row.id, original: clone(row) } }); }
+    }
+    function Button({ label, iconName, variant, disabled, ariaLabel, onClick }) {
+      return h('button', { type: 'button', className: cx('dr-btn', variant && 'dr-btn-' + variant), disabled: !!disabled, 'aria-label': ariaLabel, onClick }, iconName ? icon(iconName) : null, label);
+    }
+    function Switch({ checked, label, disabled, onClick }) {
+      return h('button', { type: 'button', role: 'switch', className: cx('dr-switch', checked && 'on'), 'aria-checked': !!checked, 'aria-label': label, disabled: !!disabled, onClick });
+    }
+    function SubHead({ title, desc, t, onBack }) {
+      return h('header', { className: 'dr-sub-head' },
+        h('button', { type: 'button', className: 'dr-back', onClick: onBack }, icon('back'), t('back')),
+        h('h2', { className: 'dr-title' }, title),
+        desc ? h('p', { className: 'dr-desc' }, desc) : null);
+    }
+    function RouterIcon({ size }) {
+      return h('svg', { viewBox: '0 0 24 24', width: size ?? 16, height: size ?? 16, fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M3 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0' }),
+        h('path', { d: 'M19 7a2 2 0 1 0 0 -4a2 2 0 1 0 0 4z' }),
+        h('path', { d: 'M11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5' }));
+    }
+    function CatalogPanel({ catalog, blocked, t }) {
+      const state = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
+      const count = state.groups.reduce((total, group) => total + group.models.length, 0);
+      const statusText = state.status === 'ready' ? t('catalogReady') + ' · ' + state.groups.length + ' ' + t('providers') + ' / ' + count + ' ' + t('models') : state.status === 'loading' ? t('catalogLoading') : '';
+      return h('section', { className: 'dr-catalog', 'data-model-catalog': true },
+        h('div', { className: 'dr-catalog-head' },
+          h('span', { role: 'status', 'aria-live': 'polite' }, statusText),
+          h(Button, { label: t(state.status === 'loading' ? 'catalogLoading' : 'catalogRefresh'), variant: 'sm', disabled: blocked || !catalog || state.status === 'loading', onClick: () => { if (!blocked) return catalog?.load(); } })),
+        state.status === 'error' ? h('p', { role: 'alert', className: 'dr-hint' }, t('catalogFailed') + ' ' + (state.errorCode === 'catalog/timeout' ? t('catalogTimeout') : state.error)) : null,
+        state.failures.length ? h('div', { role: 'alert', className: 'dr-hint' },
+          h('p', null, t('catalogPartial')),
+          h('ul', { className: 'dr-list-plain' }, state.failures.map(failure => h('li', { key: failure.id }, failure.name + ' (' + failure.id + '): ' + failure.message)))) : null,
+        state.status === 'ready' && count === 0 ? h('p', { role: 'status', className: 'dr-hint' }, t('catalogEmpty')) : null);
+    }
+    function ModelRow({ row, isDefault, disabled, t, onOpen, onDefault }) {
+      return h('div', { className: 'dr-row' },
+        h('button', { type: 'button', className: cx('dr-star', isDefault && 'on'), 'aria-label': t('setDefault') + ' · ' + (row.name || row.id), 'aria-pressed': !!isDefault, disabled: !!disabled, onClick: onDefault }, icon(isDefault ? 'starFilled' : 'star', null, isDefault)),
+        h('button', { type: 'button', className: 'dr-row-main', 'data-candidate': row.id, onClick: onOpen },
+          h('span', { className: 'dr-row-name' }, h('span', null, row.name || row.id), isDefault ? h('span', { className: 'dr-tag' }, t('defaultBadge')) : null),
+          h('span', { className: 'dr-row-meta' }, routeLabel(row, t) || t('chooseModelPlaceholder')),
+          row.description ? h('span', { className: 'dr-row-desc' }, row.description) : null),
+        icon('chevron', 'dr-row-chevron'));
+    }
+    function ModelEditor({ editor, catalog, ui, t, state, editing, row, index, disabled }) {
+      const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
+      const viewToken = editor.viewToken();
+      const isNew = !editing.original.model;
+      const isDefault = row.id === state.draft.defaultCandidateId;
+      const dangling = state.draft.defaultCandidateId !== undefined && !state.draft.candidates.some(item => item.id === state.draft.defaultCandidateId);
+      const writable = () => !disabled && editor.matchesView(viewToken);
+      const patch = values => { if (writable()) return editor.edit(next => { Object.assign(next.candidates[index], values); }); return false; };
+      const composing = value => () => { if (writable()) editor.setComposing(value); };
+      const model = catalog?.find(row.provider, row.model);
+      const efforts = catalogEfforts(model, t);
+      const savedEffort = row.effort === '' || row.effort === undefined ? undefined : row.effort;
+      const name = row.name.trim();
+      const description = (row.description ?? '').trim();
+      const commitReady = validText(name, 120) && (description === '' || validText(description, 1000)) && validText(row.provider, 200) && validText(row.model, 200) &&
+        (row.effort === null || validText(row.effort, 200) && row.effort !== 'default');
+      const commit = () => {
+        if (disabled || !commitReady || !writable()) return;
+        if (name !== row.name) patch({ name, description });
+        if (!editor.draftComplete()) return;
+        ui.update({ editing: undefined });
+        if (editor.getSnapshot().dirty) void editor.save();
+      };
+      // Fields use the same autosave as the rest of the settings. Returning to
+      // the list does not promise to undo an accepted or pending edit.
+      const backToList = () => ui.update({ editing: undefined });
+      const remove = () => { if (writable() && editor.removeCandidate(row.id)) ui.update({ editing: undefined }); };
+      const modelOptions = catalogState.groups.filter(group => group.models.length).map(group => h('optgroup', { key: group.id, label: group.name + ' (' + group.id + ')', disabled: catalogState.failures.some(failure => failure.id === group.id) },
+        group.models.map(item => h('option', { key: item.id, value: modelKey({ provider: group.id, model: item.id }), title: group.id + ' / ' + item.id }, item.name === item.id ? item.id : item.name + ' — ' + item.id))));
+      const unverified = catalogState.status !== 'ready' || catalogState.failures.some(failure => failure.id === row.provider);
+      if (row.model && !model) modelOptions.push(h('optgroup', { key: '__saved__', label: row.provider }, h('option', { value: modelKey(row), disabled: true }, row.model + ' — ' + t(unverified ? 'catalogUnverified' : 'catalogMissing'))));
+      const effortOptions = efforts.map(option => h('option', { key: effortKey(option.id), value: effortKey(option.id) }, option.name + (option.id === null ? '' : ' (' + option.id + ')')));
+      if (savedEffort !== undefined && !efforts.some(option => option.id === savedEffort)) effortOptions.push(h('option', { key: '__saved__', value: effortKey(savedEffort), disabled: true },
+        (savedEffort === null ? t('noEffort') : savedEffort) + ' — ' + t(savedEffort === null || !model ? 'catalogUnverified' : 'unknownEffort')));
+      const nameValid = validText(row.name, 120);
+      const descriptionValid = description === '' || validText(description, 1000);
+      return h('section', { className: 'dr-editor', 'data-model-editor': 'preset' },
+        h('div', { className: 'dr-editor-head' },
+          h('h3', { className: 'dr-editor-title' }, t(isNew ? 'addCandidateTitle' : 'editCandidateTitle')),
+          h('p', { className: 'dr-hint' }, t('editorScope')),
+          h('p', { className: 'dr-hint' }, t('autosave'))),
+        h(CatalogPanel, { catalog, blocked: disabled, t }),
+        h('div', { className: 'dr-field' },
+          h('span', null, t('chooseModel')),
+          h('select', { className: 'dr-input', 'aria-label': t('chooseModel'), disabled: disabled || catalogState.status !== 'ready', value: row.model ? modelKey(row) : '',
+            onChange: event => { if (writable()) catalog?.select(editor, index, event.target.value, row, viewToken); } },
+            row.model ? null : h('option', { value: '', disabled: true }, t('chooseModelPlaceholder')), modelOptions),
+          row.model && !model ? h('p', { role: 'status', className: 'dr-hint' }, t(unverified ? 'catalogUnverified' : 'catalogMissing')) : null),
+        h('div', { className: 'dr-field' },
+          h('span', null, t('effort')),
+          h('select', { className: 'dr-input', 'aria-label': t('effort'), disabled: disabled || !model, value: savedEffort === undefined ? '' : effortKey(savedEffort),
+            onChange: event => { const option = efforts.find(item => effortKey(item.id) === event.target.value); if (option && writable()) catalog?.setEffort(editor, index, event.target.value, { id: row.id, provider: row.provider, model: row.model }, viewToken); } },
+            h('option', { value: '', disabled: true }, t('chooseEffort')), effortOptions),
+          model && savedEffort === undefined ? h('p', { role: 'status', className: 'dr-hint' }, t('effortRequired')) : null,
+          efforts.some(option => option.id === null) ? h('p', { role: 'status', className: 'dr-hint' }, t('noReasoning')) : null),
+        h('div', { className: 'dr-field' },
+          h('span', null, t('name')),
+          h('input', { className: 'dr-input', 'aria-label': t('name'), value: row.name, maxLength: 120, disabled,
+            onCompositionStart: composing(true), onCompositionEnd: composing(false), onChange: event => patch({ name: event.target.value }) }),
+          nameValid ? null : h('p', { role: 'status', className: 'dr-hint' }, t(row.name ? 'nameInvalid' : 'nameRequired'))),
+        h('div', { className: 'dr-field' },
+          h('span', null, t('description')),
+          h('textarea', { className: 'dr-input dr-textarea', 'aria-label': t('description'), value: row.description ?? '', maxLength: 1000, rows: 3, disabled,
+            onCompositionStart: composing(true), onCompositionEnd: composing(false), onChange: event => patch({ description: event.target.value }) }),
+          h('p', { className: cx('dr-hint', !descriptionValid && 'dr-text-error') }, t(descriptionValid ? 'descriptionHelp' : 'descriptionInvalid'))),
+        dangling ? h('div', { className: 'dr-status is-error', role: 'status' },
+          h('div', { className: 'dr-status-row' }, h('span', { className: 'dr-status-text' }, t('incompleteDefault')),
+            h(Button, { label: t('clearDefault'), variant: 'sm', disabled, onClick: () => { if (writable()) editor.edit(next => { next.defaultCandidateId = undefined; }); } }))) : null,
+        h('div', { className: 'dr-editor-foot' },
+          h(Button, { label: t('remove'), iconName: 'trash', variant: 'danger', disabled, onClick: remove }),
+          h('span', { className: 'dr-hint' }, isDefault ? t('editorDefaultNote') : ''),
+          h(Button, { label: t('backToModelList'), variant: 'sm', onClick: backToList }),
+          h(Button, { label: t(isNew ? 'add' : 'save'), variant: 'primary', disabled: disabled || !commitReady, onClick: commit })));
+    }
+    function MainPage({ editor, catalog, ui, t, state }) {
+      const viewToken = editor.viewToken();
+      const ready = state.status === 'ready';
+      const busy = !ready || !state.writable || state.saving || state.reloading || state.connectionReset || state.receiptUnverified || state.invalidSource;
+      const disabled = busy || state.conflicted;
+      const configSet = state.configSet;
+      const rows = state.draft.candidates;
+      const status = statusInfo(editor, state);
+      const needsReload = state.dirty && !state.receiptUnverified || state.connectionReset;
+      const editing = ui.getSnapshot().editing;
+      const editingIndex = editing ? rows.findIndex(row => row.id === editing.id) : -1;
+      const editingRow = editingIndex >= 0 ? rows[editingIndex] : undefined;
+      const add = () => {
+        if (disabled || rows.length >= 128 || !editor.matchesView(viewToken) || !editor.addCandidate()) return;
+        const next = editor.candidateRows();
+        ui.open(next[next.length - 1]);
+      };
+      const switchTo = id => {
+        if (!editor.matchesView(viewToken)) return;
+        Promise.resolve(editor.switchConfig(id)).then(done => { if (done) ui.go('main'); });
+      };
+      const toggle = () => { if (!disabled && editor.matchesView(viewToken)) editor.edit(next => { next.enabled = !next.enabled; }); };
+      const makeDefault = id => () => {
+        if (disabled || !editor.matchesView(viewToken)) return;
+        const current = editor.getSnapshot().draft;
+        if (!id || id === current.defaultCandidateId || current.candidates.filter(row => row.id === id).length !== 1) return;
+        editor.edit(next => { next.defaultCandidateId = id; });
+      };
+      const clearDefault = () => {
+        if (disabled || !editor.matchesView(viewToken)) return;
+        const current = editor.getSnapshot().draft;
+        if (!current.enabled && current.defaultCandidateId !== undefined) editor.edit(next => { delete next.defaultCandidateId; });
+      };
+      const actions = h('div', { className: 'dr-status-row' },
+        state.error && state.dirty && !state.receiptUnverified && !state.connectionReset && !state.conflicted ? h(Button, { label: t('retry'), variant: 'sm', disabled: disabled || !editor.draftComplete(), onClick: () => { if (editor.matchesView(viewToken)) void editor.save(); } }) : null,
+        h(Button, { label: t(needsReload ? 'cancel' : 'refresh'), variant: 'sm', disabled: state.saving || state.reloading, onClick: () => { if (editor.matchesView(viewToken, false)) void editor.reload(); } }));
+      const statusBlock = !ready || state.invalidSource
+        ? h('div', { className: cx('dr-status', state.invalidSource && 'is-error'), 'data-autosave': true },
+            h('div', { className: 'dr-status-row' }, h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' }, t(status.key)), actions),
+            state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, t('invalidSourceTitle') + ' · ' + t('invalidSource')) : null,
+            state.invalidSource ? h('details', { className: 'dr-details' }, h('summary', null, t('originalConfiguration')), h('div', { className: 'dr-details-body' }, h('pre', { className: 'dr-pre' }, JSON.stringify(state.invalidOriginal, null, 2)))) : null)
+        : h('div', { className: cx('dr-status', (state.error || state.conflicted || state.connectionReset) && 'is-error', ['saved', 'autosave'].includes(status.key) && 'is-quiet'), 'data-autosave': true },
+            h('div', { className: 'dr-status-row' },
+              h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' }, t(status.key), status.reason ? h('span', { className: 'dr-status-reason' }, ' ' + t(status.reason)) : null),
+              actions),
+            state.receiptUnverified || state.savedButNotLive || state.error && state.dirty ? h('p', { role: 'status', className: 'dr-hint' }, t('configNotConfirmed')) : null,
+            state.conflicted ? h('p', { role: 'alert', className: 'dr-hint' }, t('conflict')) : null,
+            state.error ? h('p', { role: 'alert', className: 'dr-hint' }, state.error) : null);
+      const models = editingRow
+        ? h(ModelEditor, { editor, catalog, ui, t, state, editing, row: editingRow, index: editingIndex, disabled })
+        : rows.length
+          ? h('div', { className: 'dr-list' }, rows.map(row => h(ModelRow, { key: row.id, row, isDefault: row.id === state.draft.defaultCandidateId, disabled, t, onOpen: () => ui.open(row), onDefault: makeDefault(row.id) })))
+          : h('div', { className: 'dr-empty' },
+              h('p', { className: 'dr-empty-title' }, t('noCandidates')),
+              h('p', { className: 'dr-hint' }, t('noCandidatesHelp')),
+              h('div', { className: 'dr-empty-actions' },
+                h(Button, { label: t('addCandidate'), iconName: 'plus', variant: 'primary', disabled: disabled || rows.length >= 128, onClick: add })));
+      return h('div', { className: 'dr-page', 'data-router-view': 'main' },
+        h('header', { className: 'dr-head' },
+          h('div', { className: 'dr-head-top' },
+            h('h2', { className: 'dr-title' }, t('title')),
+            h('span', { className: 'dr-switch-row' }, t('enabled'), h(Switch, { checked: !!state.draft.enabled, label: t('enabled'), disabled, onClick: toggle }))),
+          h('p', { className: 'dr-desc' }, t('workspaceIntro'))),
+        statusBlock,
+        ready && !state.draft.enabled ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
+        state.invalidSource ? null : h('section', { className: 'dr-sec' },
+          h('div', { className: 'dr-preset-select' },
+            h('h3', { className: 'dr-sec-title' }, t('activeConfig')),
+            h('div', { className: 'dr-chips' }, configSet.configs.map(row => h('button', { key: row.id, type: 'button', className: cx('dr-chip', row.id === configSet.activeConfigId && 'on'), 'aria-pressed': row.id === configSet.activeConfigId,
+              disabled: row.id !== configSet.activeConfigId && !state.canManageConfigs,
+              onClick: () => { if (row.id !== configSet.activeConfigId) switchTo(row.id); } }, row.name))),
+            h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('presets') }, t('managePresetOps'))),
+          h('p', { className: 'dr-hint' }, t('configSwitchHelp'))),
+        state.invalidSource ? null : h('section', { className: 'dr-sec' },
+          h('div', { className: 'dr-sec-head' },
+            h('h3', { className: 'dr-sec-title' }, t('presetModels') + ' · ' + rows.length),
+            !editingRow && rows.length > 0 ? h('div', { className: 'dr-sec-actions' },
+              h(Button, { label: t('addCandidate'), iconName: 'plus', variant: 'primary', disabled: disabled || rows.length >= 128, onClick: add })) : null),
+          h('p', { className: 'dr-hint' }, t('presetModelsHelp')),
+          !editingRow && !state.draft.enabled && state.draft.defaultCandidateId !== undefined ? h('div', null,
+            h(Button, { label: t('clearDefault'), variant: 'sm', disabled, onClick: clearDefault })) : null,
+          models),
+        h('footer', { className: 'dr-footer' },
+          h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('advanced') }, t('advancedLink'), icon('chevron'))),
+          h('p', { className: 'dr-hint' }, t('sessionToolHint')),
+          h('p', { className: 'dr-hint' }, t('authority')),
+          h('p', { className: 'dr-hint' }, t('executionEvidence'))));
+    }
+    function PresetsPage({ editor, ui, t, state, view }) {
+      const viewToken = editor.viewToken();
+      const configSet = state.configSet;
+      const canManage = state.canManageConfigs;
+      const name = view.newName;
+      const createReady = canManage && configSet.configs.length < 32 && editor.availableConfigName(name);
+      const act = done => { if (done) ui.update({ newName: '', renameId: undefined, renameName: '', deleteId: undefined }); };
+      const create = copyCurrent => () => { if (createReady && editor.matchesView(viewToken)) Promise.resolve(editor.createConfig(name, copyCurrent)).then(act); };
+      const rename = () => { if (canManage && editor.matchesView(viewToken) && editor.availableConfigName(view.renameName, configSet.activeConfigId)) Promise.resolve(editor.renameConfig(view.renameName)).then(act); };
+      const remove = id => () => { if (canManage && editor.matchesView(viewToken)) Promise.resolve(editor.deleteConfig(id, true)).then(act); };
+      const switchTo = id => () => { if (editor.matchesView(viewToken)) Promise.resolve(editor.switchConfig(id)).then(done => { if (done) ui.go('main'); }); };
+      const beginRename = row => () => ui.update({ renameId: row.id, renameName: row.name, deleteId: undefined });
+      const rows = configSet.configs.map(row => {
+        const active = row.id === configSet.activeConfigId;
+        const candidates = active ? state.draft.candidates : row.candidates;
+        const defaultId = active ? state.draft.defaultCandidateId : row.defaultCandidateId;
+        const defaultName = candidates.find(candidate => candidate.id === defaultId)?.name;
+        let actions;
+        if (active && view.renameId === row.id) {
+          actions = h('div', { className: 'dr-rename' },
+            h('input', { className: 'dr-input', 'aria-label': t('renameConfig'), value: view.renameName, maxLength: 120, disabled: !canManage,
+              onCompositionStart: () => { if (editor.matchesView(viewToken)) editor.setComposing(true); }, onCompositionEnd: () => { if (editor.matchesView(viewToken)) editor.setComposing(false); },
+              onChange: event => ui.update({ renameName: event.target.value }) }),
+            h(Button, { label: t('save'), variant: 'sm', disabled: !canManage || !editor.availableConfigName(view.renameName, row.id), onClick: rename }),
+            h(Button, { label: t('cancelDeleteConfig'), variant: 'sm', onClick: () => ui.update({ renameId: undefined, renameName: '' }) }));
+        } else if (view.deleteId === row.id) {
+          actions = h('div', { className: 'dr-confirm' },
+            h('span', { className: 'dr-confirm-text' }, t('deleteConfigWarning')),
+            h(Button, { label: t('confirmDeleteConfig'), variant: 'sm', disabled: !canManage, onClick: remove(row.id) }),
+            h(Button, { label: t('cancelDeleteConfig'), variant: 'sm', onClick: () => ui.update({ deleteId: undefined }) }));
+        } else {
+          actions = h('div', { className: 'dr-preset-actions' },
+            active ? null : h(Button, { label: t('switchConfig'), variant: 'sm', disabled: !canManage, onClick: switchTo(row.id) }),
+            active ? h(Button, { label: t('renameConfig'), variant: 'sm', disabled: !canManage, onClick: beginRename(row) }) : null,
+            active || configSet.configs.length <= 1 ? null : h(Button, { label: t('deleteConfig'), ariaLabel: t('deleteConfig') + ' ' + row.name, variant: 'sm', disabled: !canManage, onClick: () => ui.update({ deleteId: row.id, renameId: undefined }) }));
+        }
+        return h('div', { key: row.id, className: 'dr-preset-row', 'data-preset-row': row.id },
+          h('div', { className: 'dr-preset-info' },
+            h('span', { className: 'dr-preset-name' }, row.name, active ? h('span', { className: 'dr-tag dr-tag-strong' }, t('configActiveBadge')) : null),
+            h('span', { className: 'dr-preset-meta' }, candidates.length + ' ' + t('modelsUnit') + ' · ' + (defaultName ? t('defaultBadge') + ' ' + defaultName : t('noDefault')))),
+          actions);
+      });
+      return h('div', { className: 'dr-page', 'data-router-view': 'presets', 'data-config-sets': true },
+        h(SubHead, { title: t('managePresetOps'), desc: t('configSetsHelp'), t, onBack: () => ui.go('main') }),
+        state.error ? h('p', { role: 'alert', className: 'dr-status is-error' }, state.error) : null,
+        canManage ? null : h('p', { role: 'status', className: 'dr-banner' }, t('configSetProtected')),
+        h('section', { className: 'dr-card' },
+          h('h3', { className: 'dr-sec-title' }, t('configName')),
+          h('div', { className: 'dr-create' },
+            h('input', { className: 'dr-input', 'aria-label': t('configName'), placeholder: t('configNameHint'), value: name, maxLength: 120, disabled: !canManage,
+              onCompositionStart: () => { if (editor.matchesView(viewToken)) editor.setComposing(true); }, onCompositionEnd: () => { if (editor.matchesView(viewToken)) editor.setComposing(false); },
+              onChange: event => ui.update({ newName: event.target.value }) }),
+            h(Button, { label: t('newConfig'), disabled: !createReady, onClick: create(false) }),
+            h(Button, { label: t('copyConfig'), disabled: !createReady, onClick: create(true) })),
+          h('p', { className: 'dr-hint' }, t('configSetLimit')),
+          name && !editor.availableConfigName(name) ? h('p', { role: 'status', className: 'dr-hint' }, t('invalidConfigName')) : null),
+        h('div', { className: 'dr-list' }, rows));
+    }
+    function AdvancedPage({ editor, ui, t, state }) {
+      const viewToken = editor.viewToken();
+      const ready = state.status === 'ready';
+      const busy = !ready || !state.writable || state.saving || state.reloading || state.connectionReset || state.receiptUnverified || state.invalidSource;
+      const disabled = busy || state.conflicted;
+      const limits = state.draft.limits ?? {};
+      return h('div', { className: 'dr-page', 'data-router-view': 'advanced' },
+        h(SubHead, { title: t('advanced'), desc: t('advancedHelp'), t, onBack: () => ui.go('main') }),
+        state.error ? h('p', { role: 'alert', className: 'dr-status is-error' }, state.error) : null,
+        h('section', { className: 'dr-sec' },
+          h('h3', { className: 'dr-sec-title' }, t('limits')),
+          h('div', { className: 'dr-limits' }, LIMIT_KEYS.map(key => h('div', { key, className: 'dr-field' },
+            h('span', null, t(key)),
+            h('input', { className: 'dr-input', type: 'number', min: 1, max: key === 'metadataTimeoutMs' ? 600000 : 1000000, step: 1, inputMode: 'numeric', 'aria-label': t(key), value: limits[key] ?? '', disabled,
+              onChange: event => { if (!disabled && editor.matchesView(viewToken)) editor.edit(next => { next.limits = { ...next.limits, [key]: Number(event.target.value) }; }); } })))),
+          h('p', { className: 'dr-hint' }, t('authority'))));
+    }
+    function RouterSettings({ editor, catalog, ui, t }) {
+      const state = React.useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot);
+      const view = React.useSyncExternalStore(ui.subscribe, ui.getSnapshot, ui.getSnapshot);
+      const root = React.useRef(null);
+      React.useEffect(() => { root.current?.scrollIntoView?.({ block: 'start' }); }, [view.view]);
+      const shared = { editor, catalog, ui, t, state, view };
+      const page = view.view === 'presets' ? h(PresetsPage, shared)
+        : view.view === 'advanced' ? h(AdvancedPage, shared)
+        : h(MainPage, shared);
+      return h('div', { className: 'dr-root', 'data-router-workspace': true, ref: root }, h('style', null, STYLE), page);
     }
     function catalogRemoteDescriptors() {
       return [{ id: 'dsh-delegation-router#delegationRouter/modelCatalog', service: 'delegationRouter', namespace: 'delegationRouter', method: 'modelCatalog',
@@ -1450,14 +1239,19 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'delegation-router: locale');
       const editor = new RouterEditor(ctx, t);
       const catalog = new ModelCatalog(ctx);
-      const generator = new DraftGenerator(ctx, editor, catalog, t);
+      const ui = new RouterView();
+      const section = props => h(RouterSettings, { ...props, editor, catalog, ui, t });
+      const summary = () => h('span', null, t('summary'));
+      // The host mounts only the active settings.section; the icon id must match its section id.
+      ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: SECTION_ID, order: 30, label: () => t('nav') }, section)), 'delegation-router: settings.section');
+      ctx.effect(() => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({ name: 'settings.section.icon', id: SECTION_ID }, RouterIcon)), 'delegation-router: settings.section.icon');
       if (typeof ctx.remote.$mount === 'function') ctx.effect(() => {
         let disposed = false, release;
-        const pending = ctx.remote.$mount({ package: 'dsh-delegation-router', descriptors: [...draftRemoteDescriptors(), ...catalogRemoteDescriptors()] }).then(async off => {
-          if (disposed) await off(); else { release = off; generator.publish(); catalog.resetConnection(); }
-        }).catch(() => { if (!disposed) { generator.error = t('draftUnavailable'); generator.publish(); } });
+        const pending = ctx.remote.$mount({ package: 'dsh-delegation-router', descriptors: catalogRemoteDescriptors() }).then(async off => {
+          if (disposed) await off(); else { release = off; catalog.resetConnection(); }
+        }).catch(() => { if (!disposed) catalog.resetConnection(); });
         return async () => { disposed = true; await pending; await release?.(); };
-      }, 'delegation-router: configuration draft remote');
+      }, 'delegation-router: model catalog remote');
       ctx.effect(() => {
         const warnUnsaved = event => {
           const state = editor.getSnapshot();
@@ -1468,14 +1262,13 @@ window.__ModuleLoader__.load({
       }, 'delegation-router: unsaved changes warning');
       ctx.effect(() => () => editor.dispose(), 'delegation-router: editor subscription');
       ctx.effect(() => () => catalog.dispose(), 'delegation-router: native catalog subscriptions');
-      ctx.effect(() => () => generator.dispose(), 'delegation-router: draft generator');
-      ctx.on('connection/reset', () => { generator.resetConnection(); editor.resetConnection(); catalog.resetConnection(); });
+      ctx.on('connection/reset', () => { editor.resetConnection(); catalog.resetConnection(); });
       if (typeof ctx.remote.$mount !== 'function') void catalog.load();
-      const component = props => h(RouterPage, { ...props, editor, catalog, generator, t });
+      // The plugin rows keep a short pointer; all management lives in the settings section.
       for (const [name, key] of [['plugins.bundle.config', 'dsh-delegation-router'], ['plugins.row.config', 'dsh-delegation-router#delegation-router']]) {
-        ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, key }, component)), 'delegation-router: ' + name);
+        ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, key }, summary)), 'delegation-router: ' + name);
       }
     }
-    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.session'], apply, draftRemoteDescriptors, catalogRemoteDescriptors, CatalogPanel, RouterEditor, RouterPage, DraftGenerator, DraftWizard, routeKey, ModelCatalog, normalizeCatalog, modelKey, catalogEfforts, effortKey, CATALOG_EVENTS, emptyDraft, projectConfigSet, validConfigSets, ConfigSetsPanel, configSetFrom, normalizeAckUi, validDraft, dictionaries: { zh, en } };
+    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.session'], apply, catalogRemoteDescriptors, CatalogPanel, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, catalogEfforts, effortKey, CATALOG_EVENTS, emptyDraft, projectConfigSet, validConfigSets, configSetFrom, normalizeAckUi, validDraft, RouterView, RouterSettings, MainPage, PresetsPage, AdvancedPage, ModelEditor, ModelRow, RouterIcon, dictionaries: { zh, en } };
   }
 });

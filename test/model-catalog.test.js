@@ -67,7 +67,19 @@ function flatten(node) {
   if (typeof node.type === 'function') return flatten(node.type(node.props));
   return [node, ...flatten(node.props?.children)];
 }
-const page = (editor, catalog) => flatten(plugin.RouterPage({ editor, catalog, t, view: 'page' }));
+// The host mounts one settings.section page at a time; RouterView keeps the active page and the open row between renders.
+const views = new WeakMap();
+const viewOf = editor => { let ui = views.get(editor); if (!ui) views.set(editor, ui = new plugin.RouterView()); return ui; };
+const settings = (editor, catalog, ui = viewOf(editor)) => flatten(plugin.RouterSettings({ editor, catalog, ui, t }));
+// Editors are no longer inline for every row: only the row opened with ui.open shows the catalog panel, the two
+// pickers and their hints, so the first preset row (the one these tests drive) is opened before rendering.
+const page = (editor, catalog, ui = viewOf(editor)) => {
+  const row = editor.candidateRows('preset')[0];
+  if (row && ui.getSnapshot().editing?.id !== row.id) ui.open(row);
+  return settings(editor, catalog, ui);
+};
+// Closed rows replace the old collapsed <details data-candidate>: the manual list only exists while no row is open.
+const closed = (editor, catalog) => { const ui = viewOf(editor); ui.go('main'); return settings(editor, catalog, ui); };
 const field = (nodes, type, label) => nodes.find(node => node?.type === type && node.props['aria-label'] === t(label));
 function configured() { return { ...copy(plugin.emptyDraft()), candidates: [{ id: 'keep-alias', name: 'Keep name', provider: 'alpha', model: 'actual-model', effort: 'thorough', description: 'Keep description' }], defaultCandidateId: 'keep-alias' }; }
 
@@ -124,11 +136,14 @@ test('catalog refresh control shows loading, successful counts and adjacent fail
   const pending = button().props.onClick();
   assert.ok(page(editor, catalog).includes(t('catalogLoading'))); await pending;
   assert.ok(page(editor, catalog).some(node => typeof node === 'string' && node.startsWith(t('catalogReady')) && node.includes('3')));
-  const root = plugin.RouterPage({editor,catalog,t,view:'page'});
-  assert.ok(flatten(root).find(node => node?.props?.['data-model-catalog']));
-  const manual = flatten(root).find(node => node?.props?.['data-manual-editor']);
+  // The catalog panel now lives inside the opened row; the manual list replaces the old <details data-candidate>
+  // rows, so every candidate stays closed (no editor rendered) until it is opened.
+  assert.ok(page(editor, catalog).find(node => node?.props?.['data-model-catalog']));
+  const nodes = closed(editor, catalog);
+  const manual = nodes.find(node => node?.type === 'div' && node.props.className === 'dr-list' && flatten(node).some(row => row?.props?.['data-candidate']));
   assert.equal(manual.type, 'div');
-  assert.ok(flatten(manual).some(node => node?.type === 'details' && node.props['data-candidate'] && !node.props.open));
+  assert.ok(flatten(manual).some(node => node?.type === 'button' && node.props['data-candidate'] === 'keep-alias' && !node.props.open));
+  assert.equal(nodes.some(node => node?.props?.['data-model-editor']), false);
   assert.equal(h.mutations.length, 0); editor.dispose(); catalog.dispose();
 });
 
@@ -228,7 +243,9 @@ test('unknown persistent candidate fields stay read-only: original viewable, no 
   assert.equal(state.invalidSource, true);
   assert.deepEqual(copy(state.invalidOriginal), ui);
   const nodes = page(editor, catalog);
-  assert.ok(nodes.includes(t('invalidSource')));
+  // The alert is one sentence (title + reason) next to the untouched original document.
+  assert.ok(nodes.some(node => typeof node === 'string' && node.includes(t('invalidSource'))), t('invalidSource'));
+  assert.ok(nodes.some(node => node?.props?.role === 'alert'), 'role=alert');
   assert.ok(nodes.includes(JSON.stringify(ui, null, 2)));
   assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), false);
   assert.equal(catalog.setEffort(editor, 0, JSON.stringify('brief')), false);
@@ -347,12 +364,13 @@ test('successful saves remain saved and nonconflicted across independent catalog
 
 test('actual plugin lifecycle wires initial load, connection reset, new model events and scope cleanup', async () => {
   const h = harness(configured()); plugin.apply(h.ctx);
-  const component = h.slots[0].component({ view: 'page' }); const { catalog, editor } = component.props;
+  const component = h.slots[0].component({ view: 'page' }); const { catalog, editor, ui } = component.props;
+  assert.ok(ui instanceof plugin.RouterView);
   await catalog.inFlight.promise; assert.deepEqual(h.rpcArgs, [[]]); assert.equal(h.subscriptions.size, 5);
   editor.edit(next => { next.candidates[0].description = 'Detached draft'; }); const draft = copy(editor.getSnapshot().draft);
   const value = nativeCatalog(); value.groups[0].models.push({ id: 'added-after-settings', name: 'Newly added' });
   h.setResponse(async () => ok(value)); h.subscriptions.get('llm/models-updated')(); await catalog.inFlight.promise;
-  assert.ok(page(editor, catalog).includes('Newly added — added-after-settings')); assert.deepEqual(copy(editor.getSnapshot().draft), draft); assert.equal(editor.getSnapshot().conflicted, false);
+  assert.ok(page(editor, catalog, ui).includes('Newly added — added-after-settings')); assert.deepEqual(copy(editor.getSnapshot().draft), draft); assert.equal(editor.getSnapshot().conflicted, false);
   const resetReply = deferred(); h.setResponse(() => resetReply.promise); h.events.get('connection/reset')();
   assert.equal(catalog.getSnapshot().groups.length, 0); assert.equal(editor.getSnapshot().connectionReset, true); assert.deepEqual(copy(editor.getSnapshot().draft), draft);
   const resetPending = catalog.inFlight.promise; await Promise.resolve(); h.dispose(); resetReply.resolve(ok(nativeCatalog())); await resetPending;
