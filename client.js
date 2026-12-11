@@ -26,7 +26,8 @@ window.__ModuleLoader__.load({
   "incompleteCandidate": "有委派模型还没填完（模型、思考档位或名称）。",
   "incompleteDefault": "启用创建路由时必须指定默认委派模型（点星标）。",
   "incompleteLimits": "配额必须是范围内的整数。",
-  "autosaveFailed": "未能自动保存，更改尚未生效。",
+  "autosaveFailed": "未能自动保存。输入已保留，下次修改时会再次尝试保存。",
+  "saveBusy": "仍有委派尚未结清，暂时不能保存此设置。",
   "operationFailed": "操作未保存。",
   "saving": "正在保存…",
   "saved": "已保存；下一次创建使用新配置。",
@@ -38,7 +39,7 @@ window.__ModuleLoader__.load({
   "connectionChangesNotConfirmed": "连接已恢复，之前的修改未获确认；当前显示宿主配置。",
   "conflict": "配置已在其他页面更新，本次修改未保存。",
   "switchBusy": "未能切换预设：仍有委派尚未结清。当前预设不变。",
-  "closeRename": "关闭重命名",
+  "closeRename": "结束编辑",
   "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。",
   "invalidSourceTitle": "无效配置",
   "invalidSource": "配置结构无效（支持 v3、v4 和 v5）。为避免覆盖原始配置，请在原生设置中核对修复。",
@@ -138,7 +139,8 @@ window.__ModuleLoader__.load({
   "incompleteCandidate": "A delegation model is unfinished (model, reasoning effort or name).",
   "incompleteDefault": "Creation routing needs a default delegation model (use the star).",
   "incompleteLimits": "Quotas must be whole numbers within range.",
-  "autosaveFailed": "Could not save automatically. Your changes are not active.",
+  "autosaveFailed": "Could not save automatically. Your input is kept; saving will be attempted on your next edit.",
+  "saveBusy": "Previous delegations have not settled. This setting cannot be saved yet.",
   "operationFailed": "The operation was not saved.",
   "saving": "Saving…",
   "saved": "Saved; new creations use the updated configuration.",
@@ -150,7 +152,7 @@ window.__ModuleLoader__.load({
   "connectionChangesNotConfirmed": "Reconnected. Previous changes were not confirmed; showing the host settings.",
   "conflict": "Settings changed in another page. Your changes were not saved.",
   "switchBusy": "Could not switch presets: previous delegations have not settled. The current preset did not change.",
-  "closeRename": "Close rename",
+  "closeRename": "Finish editing",
   "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration.",
   "invalidSourceTitle": "Invalid configuration",
   "invalidSource": "Invalid configuration structure (supported: v3, v4 and v5). Review and repair it in native settings; this form will not overwrite the original.",
@@ -793,7 +795,7 @@ window.__ModuleLoader__.load({
             this.autosavePaused = operation === 'edit';
             this.conflicted = failure.code === 'settings/conflict';
             const busy = failure.message === 'CONFIG_BUSY' || failure.message === 'Wait for existing preparation and child work to settle before changing an enabled policy';
-            this.error = this.conflicted ? this.t('conflict') : busy && operation === 'switch' ? this.t('switchBusy') : failure.message || this.t('saveFailed');
+            this.error = this.conflicted ? this.t('conflict') : busy ? this.t(operation === 'switch' ? 'switchBusy' : 'saveBusy') : failure.message || this.t('saveFailed');
           } else if (!accepted) this.error = failure?.message || this.t('writeUncertain');
 
           const beforeRead = this.mirror.getSnapshot?.();
@@ -1012,10 +1014,10 @@ window.__ModuleLoader__.load({
         className: cx('dr-status', (state.error || state.invalidSource || state.conflicted) && 'is-error', ['saved', 'autosave'].includes(status.key) && 'is-quiet'),
         'data-autosave': true
       }, h('div', { className: 'dr-status-row' },
-        h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' }, message),
-        status.reason ? h('span', { className: 'dr-status-reason' }, ' ' + t(status.reason)) : null),
+        h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' },
+          message, status.reason ? ' ' + t(status.reason) : null)),
         state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, t('invalidSourceTitle') + ' · ' + t('invalidSource')) : null,
-        state.invalidSource ? h('details', { className: 'dr-details' }, h('summary', null, t('originalConfiguration')), h('pre', { className: 'dr-hint' }, JSON.stringify(state.invalidOriginal, null, 2))) : null,
+        state.invalidSource ? h('details', { className: 'dr-details' }, h('summary', null, t('originalConfiguration')), h('pre', { className: 'dr-pre' }, JSON.stringify(state.invalidOriginal, null, 2))) : null,
         state.receiptUnverified || state.savedButNotLive || state.error && state.dirty ? h('p', { role: 'status', className: 'dr-hint' }, t('configNotConfirmed')) : null,
         showError ? h('p', { role: 'alert', className: 'dr-hint' }, state.error) : null);
     }
