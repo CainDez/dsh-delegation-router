@@ -1,5 +1,36 @@
 import { randomUUID } from 'node:crypto';
 
+// Resolve through the selected root, never through an inclusion, unscoped
+// catalog, a fresh step or a PTC registry's private program bindings.
+export function admitted(tools, name, agent, step) {
+  if (!agent || step?.agent !== agent || typeof step.declares !== 'function') return undefined;
+  const entry = tools.get(name, agent);
+  return entry?.name === name && step.declares(entry) ? entry : undefined;
+}
+
+export function nativeSource(tools, registry) {
+  const get = (name, agent, step) => {
+    const native = admitted(tools, name, agent, step);
+    if (!native || !registry) return native;
+    // RC1 asks again at the actual body boundary, after around-hooks.
+    const wrapper = admitted(tools, 'routed_' + name, agent, step);
+    return wrapper && wrapper === registry.get(wrapper.name,agent) ? native : undefined;
+  };
+  return {get, reject: exec => get(exec.name,exec.agent,exec.toolStep) ? undefined : new Error('Native tool not admitted in this step')};
+}
+
+export function supportsRoute(entry, fork=false) {
+  const params=entry?.parameters?.properties;
+  return params?.name?.type==='string' && (fork
+    ? params.candidate_id?.type==='string' && typeof entry.prepareArguments==='function'
+    : ['provider','model','reasoning_effort'].every(key=>params[key]?.type==='string'));
+}
+
+export function creationAvailable(entry, fork=false) {
+  if (!supportsRoute(entry,fork)) return false;
+  try { assertActivationOutput(entry); return true; } catch { return false; }
+}
+
 function rejectBeforeStart(code, message) {
   throw Object.assign(new Error(message), { code, definitelyNotStarted: true });
 }
@@ -25,7 +56,9 @@ async function childCatalog(ctx, exec) {
   try {
     source = await ctx.sessionQuery.observeSession(exec.agent.id, {signal:exec.signal});
     if (source.header?.id !== exec.agent.id) unknown('Parent catalog Session identity mismatch');
-    const entries = source.projections?.values?.subagentCatalog;
+    const snapshot=source.projections, meta=snapshot?.meta?.subagentCatalog;
+    if (meta?.registered!==true || meta.error!==false || meta.seq===undefined || meta.seq!==snapshot.asOfSeq) unknown('Parent catalog is stale, stopped or unregistered');
+    const entries = snapshot.values?.subagentCatalog;
     if (!Array.isArray(entries)) unknown('Host subagentCatalog projection is unavailable');
     // Detach rows before releasing the host observation lease.
     return entries.map(({id,name}) => ({id,name}));
@@ -54,29 +87,31 @@ async function activationIdentity(ctx, exec, value, previous, requestedName) {
 export function createNativeInvoker(ctx, pipeline, logNested = async () => {}) {
   return async (args, exec, beforeDispatch, {fork=false}={}) => {
     const toolName = fork ? 'subagent_fork' : 'subagent';
-    if (!exec.agent || !exec.token || !exec.toolSet || !exec.signal || !exec.callId) rejectBeforeStart('HOST_EXECUTION_REQUIRED', 'A prepared parent tool execution is required');
-    const native = ctx.tools.executable(toolName, exec.agent, exec.toolSet);
+    if (!exec.agent || typeof exec.token!=='symbol' || exec.toolStep?.agent!==exec.agent || !exec.signal || !exec.callId) rejectBeforeStart('HOST_EXECUTION_REQUIRED', 'A prepared parent tool execution is required');
+    if (Object.hasOwn(args,'cwd')) rejectBeforeStart('INVALID_REQUEST','Delegation cwd is unsupported');
+    let native;
+    try { native=admitted(ctx.tools,toolName,exec.agent,exec.toolStep); }
+    catch { rejectBeforeStart('NATIVE_TOOL_UNAVAILABLE','Cannot resolve the current root tool registry'); }
     if (!native) rejectBeforeStart('NATIVE_TOOL_UNAVAILABLE', 'Native ' + toolName + ' is not admitted; do not bypass Team or scope restrictions');
-    const schema = ctx.tools.schemas(exec.agent, exec.toolSet).find(value => value.name === toolName);
-    const params = schema?.parameters?.properties;
+    const params = native.parameters?.properties;
+    if (params?.name?.type !== 'string' && params?.provider) rejectBeforeStart('NATIVE_IDENTITY_UNAVAILABLE', 'Native tool must admit an exact requested child name');
     if (fork) {
-      if (params?.candidate_id?.type !== 'string' || typeof native.prepareArguments !== 'function' || !beforeDispatch) {
+      if (!supportsRoute(native,true) || !beforeDispatch) {
         rejectBeforeStart('NATIVE_FORK_ROUTING_UNAVAILABLE', 'Native fork cannot apply a candidate before approval; no child was created');
       }
-    } else if (!params?.provider || !params?.model || !params?.reasoning_effort) {
+    } else if (!supportsRoute(native)) {
       rejectBeforeStart('NATIVE_MODEL_SELECTION_DISABLED', 'Native subagent does not expose explicit child routing');
     }
     assertActivationOutput(native);
     if (typeof ctx.sessionQuery?.observeSession !== 'function') rejectBeforeStart('NATIVE_IDENTITY_UNAVAILABLE', 'Host Session observation is required to audit a native child');
-    if (params.name?.type !== 'string') rejectBeforeStart('NATIVE_IDENTITY_UNAVAILABLE', 'Native tool must admit an exact requested child name');
     const requestedName = 'router-' + randomUUID().replaceAll('-', '').slice(0,24);
     let previous;
     try { previous = await childCatalog(ctx, exec); }
     catch { rejectBeforeStart('NATIVE_IDENTITY_UNAVAILABLE', 'Host parent subagentCatalog cannot be read before dispatch'); }
     const input = {
       callId: String(exec.callId) + ':router', rootCallId: exec.rootCallId ?? exec.callId,
-      name: toolName, schema, arguments: {...args,name:requestedName}, agent: exec.agent, toolSet: exec.toolSet,
-      parent: exec.token, signal: exec.signal
+      name: toolName, arguments: {...args,name:requestedName}, agent: exec.agent, toolStep: exec.toolStep,
+      parent: {token:exec.token,host:exec.host}, signal: exec.signal
     };
     let dispatched = false;
     let result, admissionError;
@@ -85,8 +120,8 @@ export function createNativeInvoker(ctx, pipeline, logNested = async () => {}) {
       let outcome = prepared;
       if (prepared.kind === 'dispatch') {
         try {
-          const current = ctx.tools.executable(toolName, exec.agent, exec.toolSet);
-          if (current !== native) rejectBeforeStart('NATIVE_TOOL_CHANGED', 'Native subagent definition changed during preparation; no child was created');
+          const current = admitted(ctx.tools,toolName,exec.agent,exec.toolStep);
+          if (current !== native || prepared.exec.definition!==native || !supportsRoute(current,fork)) rejectBeforeStart('NATIVE_TOOL_CHANGED', 'Native subagent definition changed during preparation; no child was created');
           assertActivationOutput(current);
           if (prepared.exec.arguments?.name !== requestedName) rejectBeforeStart('NATIVE_TOOL_CHANGED', 'Native preparation changed the bound child name');
           for (const key of fork ? ['candidate_id'] : ['provider','model','reasoning_effort']) {
@@ -123,6 +158,7 @@ export function createNativeInvoker(ctx, pipeline, logNested = async () => {}) {
       throw failure;
     }
     if (admissionError) { admissionError.definitelyNotStarted = true; throw admissionError; }
+    if (!dispatched && !result.isError) rejectBeforeStart('NATIVE_DELEGATION_FAILED','Native policy returned without dispatch; no creation receipt can be accepted');
     if (result.isError) {
       const error = Object.assign(new Error(result.error?.message ?? 'Native delegation rejected'), { code: 'NATIVE_DELEGATION_FAILED' });
       // Only pre-dispatch denial proves no child could have been published.

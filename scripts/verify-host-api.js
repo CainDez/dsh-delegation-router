@@ -49,14 +49,15 @@ try {
  const base=JSON.parse(await readFile(join(root,'examples/candidates.json'),'utf8'));
  const emptyEntry=compilePluginConfig(unwrap(RouterConfig({})));
  assert.equal(emptyEntry.policy.schemaVersion,3);assert.equal(emptyEntry.policy.enabled,false);assert.deepEqual(emptyEntry.policy.candidates,[]);
- const parent=Object.freeze({id:'detached-root',options:Object.freeze({provider:'unchanged-parent',model:'unchanged-model'}),session:{header:{origin:'user'},requestHeader:()=>({config:{provider:'unchanged-parent',model:'unchanged-model',reasoningEffort:'high'}})}});
+  const parent=Object.freeze({id:'detached-root',options:Object.freeze({provider:'unchanged-parent',model:'unchanged-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'unchanged-parent',model:'unchanged-model',reasoningEffort:'high'})}});
  const {createLifecycleEmitter}=await import(new URL('./types/lifecycle.js',pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-subagent'))).href);
  const results=[];
  {
   const compiled=compilePluginConfig(unwrap(RouterConfig({...base,ui:{...base.ui,enabled:true},auditFile:join(tmp,'ordinary.jsonl')})));
   const registered=[];const handlers=new Map();const fiber={};
   const childSession={id:'detached-child',header:{id:'detached-child',origin:'subagent',parentSession:parent.id},requestHeader:()=>undefined};
-  const ctx={sessionProjections:{register:async()=>({stateOf:()=>compiled.policy.candidates.map(({provider,model})=>({provider,model}))})},tools:{register:tool=>registered.push(tool),executable:()=>undefined,schemas:()=>[]},agents:{get:id=>id===parent.id?parent:undefined},llm:{resolveModelInfo(){assert.fail('No live metadata');},resolveCallConfig(){assert.fail('No live preflight');}},sessionQuery:{observeSession(){assert.fail('No live session');}},get:name=>name==='sessions'?{get:id=>id===childSession.id?childSession:undefined}:undefined,fiber,on:(name,fn)=>handlers.set(name,fn),effect:fn=>cleanup.push(fn()),logger:{error(){}}};
+  const ctx={agents:{get:id=>id===parent.id?parent:undefined},llm:{resolveModelInfo(){assert.fail('No live metadata');},resolveCallConfig(){assert.fail('No live preflight');}},sessionQuery:{observeSession(){assert.fail('No live session');}},get:name=>name==='sessions'?{get:id=>id===childSession.id?childSession:undefined}:undefined,fiber,on:(name,fn)=>handlers.set(name,fn),effect:fn=>cleanup.push(fn()),logger:{error(){}}};
+  attachRegistry(ctx,parent,registered);
   const instance=Object.create(Router.prototype);
   Object.defineProperties(instance,{ctx:{value:ctx},policy:{value:compiled.policy},auditFile:{value:compiled.auditFile},configSource:{value:{ui:createVolatile({...base.ui,enabled:true}),auditFile:compiled.auditFile}}});
   await instance[Service.init]();
@@ -91,12 +92,13 @@ try {
  }
  // Fixed-candidate planning block: with no native model-selection policy the only authorized
  // route is the captured parent request route, so this candidate is deliberately equal to it.
- const rootParent={id:'detached-fixed-root',options:Object.freeze({provider:'stale-created',model:'stale-model'}),session:{header:{origin:'user'},requestHeader:()=>({config:{provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'max'}})}};
+ const rootParent={id:'detached-fixed-root',options:Object.freeze({provider:'stale-created',model:'stale-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'max'})}};
  const fixedCandidate={id:'candidate-main',name:'Main analysis',provider:'openai-codex',model:'gpt-6.1-sol',effort:'high',description:'Exact fixed route checked against current host metadata'};
  const fixedConfig={ui:{schemaVersion:3,enabled:true,candidates:[fixedCandidate],defaultCandidateId:'candidate-main'},auditFile:join(tmp,'fixed-candidate.jsonl')};
  const fixedTools=[];const resolved=[];const preflights=[];
- const fixedCtx={sessionProjections:{register:async()=>({stateOf:()=>null})},tools:{register:tool=>fixedTools.push(tool),executable:()=>undefined,schemas:()=>[]},sessionQuery:{observeSession(){assert.fail('No live session');}},agents:{get:id=>id===rootParent.id?rootParent:undefined},llm:{async resolveModelInfo(provider,model){resolved.push({provider,model});return {provider,model,inputModalities:['text'],contextWindow:200000,reasoning:{efforts:[{id:'low'},{id:'high'},{id:'max'}]}};},async resolveCallConfig(options){preflights.push(options);return options;}},get:()=>undefined,on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}}};
- const fixedInstance=Object.create(Router.prototype);Object.defineProperties(fixedInstance,{ctx:{value:fixedCtx},configSource:{value:fixedConfig},policy:{value:compilePluginConfig(fixedConfig).policy},auditFile:{value:fixedConfig.auditFile}});await fixedInstance[Service.init]();
+ const fixedCtx={sessionQuery:{observeSession(){assert.fail('No live session');}},agents:{get:id=>id===rootParent.id?rootParent:undefined},llm:{async resolveModelInfo(provider,model){resolved.push({provider,model});return {provider,model,inputModalities:['text'],contextWindow:200000,reasoning:{efforts:[{id:'low'},{id:'high'},{id:'max'}]}};},async resolveCallConfig(options){preflights.push(options);return options;}},get:()=>undefined,on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}}};
+  attachRegistry(fixedCtx,rootParent,fixedTools);
+  const fixedInstance=Object.create(Router.prototype);Object.defineProperties(fixedInstance,{ctx:{value:fixedCtx},configSource:{value:fixedConfig},policy:{value:compilePluginConfig(fixedConfig).policy},auditFile:{value:fixedConfig.auditFile}});await fixedInstance[Service.init]();
  const listing=await fixedTools.find(t=>t.name==='delegation_routes').execute({}, {agent:rootParent,signal:new AbortController().signal});
  assert.equal(listing.defaultCandidateId,'candidate-main');assert.equal(listing.candidates.length,1);
  assert.equal(listing.candidates[0].id,'candidate-main');assert.equal(listing.candidates[0].provider,'openai-codex');assert.equal(listing.candidates[0].model,'gpt-6.1-sol');assert.equal(listing.candidates[0].effort,'high');
@@ -126,8 +128,8 @@ try {
  assert.deepEqual(nativeOutput.properties.name,{type:'string'});
  // Run the shipped staged pipeline with a definition carrying the shipped output
  // schema, but a detached body. Never execute the real native creation body.
- const {ToolExecutionPipeline}=await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-tools/pipeline')).href);
- const {createNativeInvoker}=await import('../src/native-adapter.js');
+  const {ToolExecutionPipeline,ToolStep}=await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-tools/pipeline')).href);
+  const {createNativeInvoker,nativeSource}=await import('../src/native-adapter.js');
  const pipelineCalls={prepare:0,dispatch:0,complete:0};const catalog=[];let observationCloses=0,detachedBodies=0;
  const childId='detached-receipt-session-id';
  const detachedDefinition={...nativeDefinition,execute:async args=>{
@@ -135,18 +137,18 @@ try {
   return {kind:'activation',name:args.name};
  }};
  const detachedCtx={
-  tools:{executable:()=>detachedDefinition,schemas:()=>[{name:'subagent',parameters:nativeDefinition.parameters}],checkGuards:()=>undefined},
+  tools:{get:()=>detachedDefinition,getAll:()=>[detachedDefinition],checkGuards:()=>undefined},
   sessionQuery:{async observeSession(id){return {
    header:id===rootParent.id?{id}:{id,origin:'subagent',parentSession:rootParent.id},
-   projections:{values:{subagentCatalog:catalog}},[Symbol.dispose](){observationCloses++;}
+   projections:{asOfSeq:1,meta:{subagentCatalog:{registered:true,error:false,seq:1}},values:{subagentCatalog:catalog}},[Symbol.dispose](){observationCloses++;}
   };}},
   async waterfall(...args){return args.at(-1)();},events:{dispatch:()=>[]},logger:{warn:message=>{throw Error(message);}}
  };
- const realPipeline=new ToolExecutionPipeline(detachedCtx);
+ const realPipeline=new ToolExecutionPipeline(detachedCtx,nativeSource(detachedCtx.tools));
  const pipeline=Object.fromEntries(Object.keys(pipelineCalls).map(stage=>[stage,async(...args)=>{pipelineCalls[stage]++;return realPipeline[stage](...args);} ]));
  const invoke=createNativeInvoker(detachedCtx,pipeline);
  const receipt=await invoke({prompt:'Detached receipt contract only',description:'No child creation',provider:'p',model:'m',reasoning_effort:'high'},
-  {agent:rootParent,token:{},toolSet:{},signal:new AbortController().signal,callId:'detached-output-contract'});
+  {agent:rootParent,token:Symbol(),toolStep:ToolStep.capture(detachedCtx.tools,rootParent),signal:new AbortController().signal,callId:'detached-output-contract'});
  assert.deepEqual(receipt,{kind:'activation',name:catalog[0].name,childId});
  assert.match(receipt.name,/^router-[a-f0-9]{24}$/);assert.notEqual(receipt.name,receipt.childId);
  assert.deepEqual(pipelineCalls,{prepare:1,dispatch:1,complete:1});assert.equal(observationCloses,3);assert.equal(detachedBodies,1);
@@ -166,4 +168,11 @@ try {
  await rm(tmp,{recursive:true,force:true});
  for(const restore of restores.reverse())restore();
  syncBuiltinESMExports();
+}
+
+function attachRegistry(ctx,parent,registered){
+ ctx.agents.list=()=>[parent];
+ ctx.sessionProjections={getProjections(){}};
+ ctx.tools={include(source){this.source=source;registered.push(...source.getAll());},guard(){},checkGuards(){},
+  get(name,agent){return this.source?.get(name,agent);},getAll(agent){return this.source.getAll(agent);}};
 }

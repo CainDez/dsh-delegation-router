@@ -73,7 +73,7 @@ const settings = (h, ui = new plugin.RouterView()) => flatten(plugin.RouterSetti
 
 test('actual module registers the settings section, its icon and both exact configuration slots, then cleans all contributions', () => {
   const h = host();
-  assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.session']);
+  assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.models']);
   plugin.apply(h.ctx);
   assert.deepEqual(h.registrations.map(row => copy(row.meta)), [
     { name: 'settings.section', id: 'delegation-router', order: 30 },

@@ -4,7 +4,7 @@
 
 **原版 DSH 不用打补丁也能按预设做普通委派。** 开启「启用创建路由」后，插件在主 Agent 的提示词里引导它优先用 `routed_subagent` 处理不要求继承历史的委派，包括新建普通 Team 成员。此入口最终仍由 DSH 创建原生子智能体。提示词不拦截原生调用：直接调用 `subagent` 或 `subagent_fork` 时，原版仍按 DSH 规则选模。
 
-支持创建前选模接口的宿主，才会让原生 `subagent`、`subagent_fork`（包括 Agent Teams 新成员）和 `routed_subagent` 共用当前预设。`router_status.nativeRouteResolverAvailable` 报告是否具备该能力。参见[宿主接入和验证说明](<docs/unified-native-routing.md>)。
+**本版仅面向 DSH `0.3.0-rc.2`。** 官方 RC2 没有创建前路由解析器。开关只控制插件选模，不禁止委派。`router_status` 的 `routedSubagentAvailable` 表示本步骤具备普通委派入口，不代表某档案已获授权或已启动。`nativePresetRouting`、`nativeForkPresetRouting`、`routedForkAvailable` 在原版均为 false；不要把 `nativeRouteResolverAvailable` 单个接口探测结果当作接管证明。参见[宿主接入和验证说明](<docs/unified-native-routing.md>)。
 
 ## 配置
 
@@ -76,11 +76,13 @@ v5 中各预设内的 `candidates` 是运行时委派模型。启用创建路由
 | `delegation_config` | 在主会话查完整目录、检查精确预设、预览变更，经 DSH 一次性审批后校验保存 |
 | `delegation_routes` | 列出授权范围内的候选、默认项及配置代际，不进行模型预检 |
 | `routed_subagent` | 按 `candidate_id` 创建不自动继承历史的子会话；省略时使用默认项，携带 `policy_revision` 防止过期选择 |
-| `routed_subagent_fork` | 在支持创建前选模的宿主上，按相同预设创建原生 fork；继承已完成的父轮次，不含当前在途轮次 |
+| `routed_subagent_fork` | 原版 RC2 不提供。需要真实继承时用原生 fork 并接受宿主选模，不能把新建当作继承 |
 | `router_status` | 只读当前父作用域的配置状态、创建回执及真实请求证据 |
 | `router_reconcile` | 用宿主持久证据结清已接受的子会话，不创建或恢复 Agent |
 
 明确的用户选择优先；否则主 Agent 按任务和适用说明选择，没有明确理由时使用默认项。插件只校验被选中的候选，不自动换模型、降档或绕过宿主 guard/审批。
+
+RC2 要求同一 Agent、同一步骤、仍然可见的原生定义。只公开 `run_code` 的 PTC 根不提供可证明的原生准入；插件不穿透它。委派不接受 `cwd`，工作目录由宿主决定。直接调用原生工具不要传插件字段；无法支持的路由字段会被拒绝，而不是悄悄忽略。
 
 ## 安全边界
 
@@ -92,33 +94,34 @@ v5 中各预设内的 `candidates` 是运行时委派模型。启用创建路由
 
 ## 安装与开发
 
-运行环境：Node.js ≥22.15，DSH 准入范围见[包清单](<package.json#L23-L26>)。插件使用宿主已有模型目录与账号，由所选提供方决定模型调用费用。
+运行环境：Node.js `^24.22.3 || >=26.13.1`，DSH 准入范围见[包清单](<package.json#L23-L26>)。插件使用宿主已有模型目录与账号，由所选提供方决定模型调用费用。
 
 ```sh
 npm test
 npm run check
 npm pack --ignore-scripts
-node scripts/verify-pack.js ./dsh-delegation-router-0.15.0.tgz
+node scripts/verify-pack.js ./dsh-delegation-router-0.16.1.tgz
 ```
 
-安装本地构建的 `v0.15.0` 时，在 DSH 的插件管理页面选择上面验证过的本地安装包。下面的 GitHub Release 命令仍固定到已发布的 `v0.14.0`，不包含本页所述的会话配置功能：
+安装本地构建的 `v0.16.1` 时，选择已校验的本地归档，不表示该版本已发布。部署前先在独立测试 Profile 核对安装、启用、设置页和当前步骤工具，再安排真实切换。先检查未结委派、备份匹配的宿主版本、旧包、配置和审计；不得用兼容性豁免、删除锁或换路径绕过未决状态。回退时先停用新插件，确认无写入者和未结项，恢复匹配的宿主与插件组合及配置，保留新增审计；不要把旧包强装到 RC2。
+
+历史发布记录（仅供旧版匹配环境核对，**不是 RC2 安装命令**）：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/CainDez/dsh-delegation-router/releases/download/v0.14.0/dsh-delegation-router-0.14.0.tgz
+# dsh plugin --profile desktop add https://github.com/CainDez/dsh-delegation-router/releases/download/v0.14.0/dsh-delegation-router-0.14.0.tgz
 ```
-
-安装前检查未结委派并备份配置。
 
 ### DSH 兼容策略
 
-- **准入范围以源码包清单为准**：`engines.dsh` 当前允许 `0.2.2-rc.3`，以及从 `0.2.2-rc.5` 起、低于 `0.2.2` 正式版的预发布；不包含 `rc.4`。范围内未来版本可以尝试加载，不代表已经逐版验证。安装包直接从相同源码打包，打包检查核对整个清单；不在打包时注入或改写版本范围。
+- **精确准入**：`engines.dsh` 与 DSH 相关 peer 均为 `0.3.0-rc.2`。旧版工具执行接口已移除，不再声明支持 `0.2.2` 系列；也不外推到后续 RC 或正式版。打包时不改写版本范围。
 - **加载后按能力检查**：缺少核心模块或关键委派能力时，不启用路由；设置 RPC 不可用不会阻止路由；会话保存需要宿主的原生 Settings 和一次性审批。每次派发仍走原生守卫并检查回执契约，不自动回退到其他模型，也不改写配置。
-- **CI 仅验证，不授予兼容性**：默认对官方 npm 运行时 `rc.3` 和 `rc.5` 跑隔离契约；可手动传入一个新候选版本验证，包括尚未纳入范围的版本。通过测试不会自动加入范围、修改清单或发布；需要调整范围时，先在源码中审查并提交变更，再从该提交打包。
+- **CI 仅验证，不授予兼容性**：默认对官方 npm 运行时 `0.3.0-rc.2` 跑隔离契约；可手动传入新候选版本。通过测试不会自动加入范围、修改清单或发布。
+- **0.3.0-rc.2 复验**：2026-12-15 在本机 DSH 0.3.0-rc.2 安装包上运行宿主契约矩阵，五项全部通过；0.3.0-rc.1 → 0.3.0-rc.2 的官方升级指南只涉及自动电脑操作内置化。
 
-本地也可运行以下命令（第二个参数可省略；提供时要求与宿主实际版本一致）。桌面 ASAR 请用对应 Electron 可执行文件加 `ELECTRON_RUN_AS_NODE=1` 替代 `node`。检查不连接运行中的 Profile、不创建 Agent、不发起推理。
+本地也可运行以下命令（第二个参数可省略；提供时要求与宿主实际版本一致）。桌面 ASAR 请用对应 Electron 可执行文件加 `ELECTRON_RUN_AS_NODE=1` 替代 `node`。矩阵在临时目录中运行，最后一项创建真实的隔离 Agent 和子会话，唯一的模型适配器在进程内返回固定文本，不连接运行中的 Profile 或外部模型。
 
 ```sh
-node scripts/verify-host-matrix.js /path/to/dsh/package.json 0.2.2-rc.5
+node scripts/verify-host-matrix.js /path/to/dsh/package.json 0.3.0-rc.2
 ```
 
 采用 [MIT 许可证](<LICENSE>)。[包清单](<package.json>)的 `private: true` 防止误发 npm，不影响归档安装。

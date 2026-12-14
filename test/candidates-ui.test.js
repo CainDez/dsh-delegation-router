@@ -34,7 +34,7 @@ function harness(value = { ui: { ...copy(plugin.emptyDraft()), candidates: candi
       describe: () => ({ async load() {} })
     },
     remote: {
-      session: { modelCatalog(...args) { catalogCalls.push(args); return Promise.resolve({ ok: true, value: response }); } },
+      models: { catalog(...args) { catalogCalls.push(args); return Promise.resolve({ ok: true, value: response }); } },
       settings: { async mutate(ns, ops, revision) {
         mutations.push({ ns, ops: copy(ops), revision });
         const user = { ...copy(snapshot.user), ui: copy(ops[0].value) };

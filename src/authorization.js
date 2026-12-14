@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { parentAgentOptionsForDelegation } from '@deepseek-ai/dsh-subagent';
 import { fail } from './errors.js';
 
@@ -16,28 +15,19 @@ function validatedRoutes(routes) {
   });
 }
 
-// Independent reader: never writes or changes the native policy projection/events.
-export const authorizationProjection = {
-  key: 'delegationRouterAuthorization',
-  stateVersion: 1,
-  stateSchema: z.array(z.object({ provider: z.string().min(1), model: z.string().min(1) }).strict()).min(1).nullable(),
-  init: () => null,
-  apply: (state, event) => {
-    if (state !== null || event.type !== 'subagent/model-selection-policy') return state;
-    return validatedRoutes(event.data.allowedModels);
-  }
-};
-
 /** Read only the effective request route, never credentials or other Agent options. */
 export function parentRouteSnapshot(parent) {
   const options=parentAgentOptionsForDelegation(parent);
   return { provider:options.provider ?? null,model:options.model ?? null,effort:options.reasoningEffort ?? null };
 }
-export function createAuthorizationReader(handle) {
+// RC1 keeps old policy events for replay only. Match tool-subagent's live
+// setting, including its distinction between disabled and malformed settings.
+export function createAuthorizationReader(ctx) {
   return parent => {
-    const state = handle.stateOf(parent.session);
-    if (state === undefined) fail('AUTHORIZATION_UNAVAILABLE', 'Authorization projection is not ready');
-    if (state !== null) return validatedRoutes(state);
+    const selection = ctx.get('subagentModelSelection');
+    if (selection !== undefined && typeof selection?.allowedRoutes !== 'function') fail('AUTHORIZATION_UNAVAILABLE', 'Host model selection is unreadable');
+    const routes = selection?.allowedRoutes();
+    if (routes !== undefined) return validatedRoutes(routes);
     // Uses captured request config, not stale Agent creation defaults.
     const options = parentAgentOptionsForDelegation(parent);
     if (typeof options.provider !== 'string' || !options.provider || typeof options.model !== 'string' || !options.model) {

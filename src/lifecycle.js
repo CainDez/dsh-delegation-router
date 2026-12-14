@@ -36,6 +36,7 @@ export function createChildReaders({observeSession}) {
     } finally { source?.[Symbol.dispose]?.(); }
   }
   const readChildRoute=async (parent,childId,signal) => withChild(childId,assertDecisionParent(parent),signal,source=>{
+    if (!Number.isSafeInteger(source.inheritedEventCount) || source.inheritedEventCount<0 || source.inheritedEventCount>source.events.length) fail('CHILD_EVIDENCE_UNAVAILABLE','Unknown child history boundary');
     const events=source.events.slice(source.inheritedEventCount);
     // Initial child-owned request, not a later resumed request or an inherited parent request.
     const request=events.find(event=>event.type==='request/header');
@@ -46,7 +47,7 @@ export function createChildReaders({observeSession}) {
     // A live snapshot or merely idle status is not proof an activation ended.
     // The host synthesizes interrupted closers for crashed logs: only a real completed
     // turn is admitted for manual recovery; all other outcomes remain fail-closed.
-    if (source.source!=='prepared') fail('CHILD_NOT_SETTLED','Child Session is still resident; wait for the host lifecycle end');
+    if (source.source!=='prepared' || source.persistedEventCount!==source.events.length || !Number.isSafeInteger(source.inheritedEventCount) || source.inheritedEventCount<0) fail('CHILD_NOT_SETTLED','A complete persisted child log without synthetic repairs is required');
     const events=source.events.slice(source.inheritedEventCount);
     const end=events.at(-1), start=events.findLast(event=>event.type==='turn/start');
     if (!start || end?.type!=='turn/end' || start.data?.turn!==end.data?.turn || start.seq>=end.seq || end.data?.reason?.kind!=='completed') fail('CHILD_NOT_SETTLED','Persisted child does not end with an authoritative completed turn');
@@ -65,6 +66,7 @@ export function createLifecycleHandlers({getAgent,getSession,readChildOwner,sett
       const session=getAgent?.(childId)?.session ?? getSession?.(childId);
       if (!session) return;
       const pid=childHeader(session.header,childId);
+      if (own(info,'parentSessionId')!==undefined && own(info,'parentSessionId')!==pid) return;
       if (owners.size>=10000 && !owners.has(childId)) fail('LIFECYCLE_CAPACITY','Too many unclosed host activations');
       owners.set(childId,{pid,runId});
     } catch(error) { report(error,undefined,childId); }
@@ -76,11 +78,14 @@ export function createLifecycleHandlers({getAgent,getSession,readChildOwner,sett
       const captured=owners.get(childId);
       if (captured) {
         if (captured.runId!==runId) return; // A stale epoch must not consume a newer start.
-        pid=captured.pid; owners.delete(childId);
+        pid=captured.pid;
       } else {
         if (typeof readChildOwner!=='function') return;
         pid=await readChildOwner(childId);
       }
+      if (own(info,'parentSessionId')!==undefined && own(info,'parentSessionId')!==pid) return;
+      if (captured) owners.delete(childId);
+      else if (owners.has(childId)) return; // A new activation appeared during the read.
       await settle(pid,childId,{source:'subagent/end',runId});
     } catch(error) { report(error,pid,childId); }
   }

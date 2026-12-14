@@ -35,8 +35,8 @@ function harness(initialUi) {
   let response = async () => ok(nativeCatalog());
   const ctx = {
     remote: {
-      session: {
-        modelCatalog(...args) { rpcArgs.push(args); return response(); },
+      models: {
+        catalog(...args) { rpcArgs.push(args); return response(); },
         selectModel() { assert.fail('Catalog picker must never change the parent model'); }
       },
       $on(event, fn) { assert.equal(subscriptions.has(event), false); subscriptions.set(event, fn); return () => subscriptions.delete(event); },

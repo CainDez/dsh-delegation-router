@@ -45,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         # A manual candidate is tested independently; nothing updates the support declaration.
-        dsh: ${{ fromJSON(inputs.dsh_version && format('[{0}]', toJSON(inputs.dsh_version)) || '["0.2.2-rc.3", "0.2.2-rc.5"]') }}
+        dsh: ${{ fromJSON(inputs.dsh_version && format('[{0}]', toJSON(inputs.dsh_version)) || '["0.3.0-rc.2"]') }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

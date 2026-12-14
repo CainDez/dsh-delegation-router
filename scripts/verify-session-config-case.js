@@ -28,15 +28,14 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
     config:{policy:'ask'},approvalProjectionHandle:{stateOf:()=>({turnOpen:true,policy:state.canApprove ? null : 'never'})},
   });
   const parent = { id:'config-parent', session:{header:{origin:'user'},append:(event,data)=>state.audit.push([event,data])} };
-  const tools = [];
   const ctx = {
     fiber:{entry}, get:key=>({settings,approval})[key],
     llm:{listProviders:()=>[{id:'local'}], listModels:()=>[{id:'configured-model'}],
       async resolveModelInfo(provider,id){return {provider,id};}, resolveCallConfig(){assert.fail('No inference preflight');}},
-    agents:{get:id=>id===parent.id?parent:undefined},
-    tools:{register:tool=>tools.push(tool),executable:name=>tools.find(tool=>tool.name===name),schemas:()=>[],checkGuards:()=>undefined},
+    agents:{get:id=>id===parent.id?parent:undefined,list:()=>[parent]},
+    tools:{include(source){this.source=source;},get(name,agent){return this.source.get(name,agent);},getAll(agent){return this.source.getAll(agent);},guard(){},checkGuards:()=>undefined},
     sessionQuery:{observeSession(){assert.fail('Unexpected Session lookup');}},
-    sessionProjections:{register:async()=>({stateOf:()=>null})},
+    sessionProjections:{getProjections(){}},
     on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}},
     events:{dispatch:()=>[]}, async waterfall(_target,event,...args){
       if(event==='approval/request'){assert.equal(args[0].agent,parent);assert.match(args[0].reason,/configured-model/);return 'allowed-once';}
@@ -47,7 +46,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   const instance = Object.create(Router.prototype);
   Object.defineProperties(instance,{ctx:{value:ctx},configSource:{value:state.source},policy:{value:compilePluginConfig({}).policy}});
   await instance[Service.init]();
-  const pipeline = new ToolExecutionPipeline(ctx);
+  const pipeline = new ToolExecutionPipeline(ctx,ctx.tools);
   let sequence = 0;
   async function run(args) {
     const prepared = await pipeline.prepare({name:'delegation_config',arguments:args,agent:parent,callId:`config-${++sequence}`,signal:new AbortController().signal});

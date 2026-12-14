@@ -1,4 +1,5 @@
 import { authorized } from './policy.js';
+import { admitted, creationAvailable } from './native-adapter.js';
 
 /** Bounded selection instructions; user candidate descriptions remain untrusted preference data. */
 const MAX_CHARS=10000;
@@ -50,26 +51,19 @@ export function mountGuidance(ctx,{readConfig,readAuthorization,nativeRouting=fa
   try {
     const dispose=service.section({name:'delegation-router:guidance',order:10400,interpolate:false,text(context){
       try {
-        const agent=context?.agent;
+        const agent=context?.scope ?? context?.agent;
         if(!agent || ctx.agents.get(agent.id)!==agent || agent.session.header.origin==='subagent' || agent.session.header.parentSession!==undefined)return '';
         const policy=readConfig().policy;
         if(!policy.enabled)return '';
         // Use this model step's admission, not globally registered tools. A stock
         // wrapper can only delegate through a subagent admitted in the same step.
-        let routeListing=true, routedFork=false;
-        if(!nativeRouting) {
-          if(!context.toolSet)return '';
-          const schemas=ctx.tools.schemas(agent,context.toolSet);
-          const params=schemas.find(tool=>tool.name==='subagent')?.parameters?.properties;
-          if(!schemas.some(tool=>tool.name==='routed_subagent')||!params?.provider||!params?.model||!params?.reasoning_effort||params.name?.type!=='string')return '';
-          routeListing=schemas.some(tool=>tool.name==='delegation_routes');
-        } else if(context.toolSet) {
-          const schemas=ctx.tools.schemas(agent,context.toolSet);
-          const params=schemas.find(tool=>tool.name==='subagent_fork')?.parameters?.properties;
-          routedFork=params?.candidate_id?.type==='string'&&schemas.some(tool=>tool.name==='routed_subagent_fork')
-            &&typeof ctx.tools.executable('subagent_fork',agent,context.toolSet)?.prepareArguments==='function';
-        }
-        return renderGuidance({policy,authorizedRoutes:readAuthorization(agent),nativeRouting,routeListing,routedFork});
+        const entry=name=>admitted(ctx.tools,name,agent,context.toolStep);
+        const spawn=entry('subagent'),fork=entry('subagent_fork');
+        const routeListing=!!entry('delegation_routes');
+        const unified=nativeRouting && creationAvailable(spawn,true) && creationAvailable(fork,true);
+        const routedFork=unified && !!entry('routed_subagent_fork');
+        if(!unified && (!entry('routed_subagent') || !creationAvailable(spawn)))return '';
+        return renderGuidance({policy,authorizedRoutes:readAuthorization(agent),nativeRouting:unified,routeListing,routedFork});
       } catch {return '';}
     }});
     return typeof dispose==='function'?dispose:()=>{};

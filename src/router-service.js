@@ -1,6 +1,6 @@
 import { Service } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
+import { AgentToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
 import { isAbsolute, join } from 'node:path';
 import { isVolatile } from '@deepseek-ai/cosmokit';
 import { LiveRouter } from './live-router.js';
@@ -8,8 +8,8 @@ import { normalizeRequest } from './runtime.js';
 import { RouterConfig, compilePluginConfig } from './ui-config.js';
 import { FileJournal } from './journal.js';
 import { fail, assertActive } from './errors.js';
-import { authorizationProjection, createAuthorizationReader, parentRouteSnapshot } from './authorization.js';
-import { createNativeInvoker } from './native-adapter.js';
+import { createAuthorizationReader, parentRouteSnapshot } from './authorization.js';
+import { admitted, creationAvailable, createNativeInvoker, nativeSource } from './native-adapter.js';
 import { createChildReaders, createLifecycleHandlers } from './lifecycle.js';
 import { mountGuidance, authorizedCandidateChoices } from './guidance.js';
 import { mountCatalogRemote, invokeCatalogRemote } from './catalog-remote.js';
@@ -19,7 +19,7 @@ import { assertHostMethods, hostDiagnostic } from './host-compatibility.js';
 if (typeof Service.init !== 'symbol' || typeof defineTool !== 'function' || typeof isVolatile !== 'function') {
   fail('HOST_INCOMPATIBLE', 'Missing Cordis or tool registration exports');
 }
-if (typeof ToolExecutionPipeline !== 'function') fail('HOST_INCOMPATIBLE', 'Missing ToolExecutionPipeline export');
+if (typeof ToolExecutionPipeline !== 'function' || typeof AgentToolRegistry !== 'function') fail('HOST_INCOMPATIBLE', 'Missing DSH pipeline exports');
 
 const requestParameters = {
   prompt: { type: 'string', required: true, description: 'Complete standalone text task for the child.' },
@@ -100,19 +100,81 @@ export class SubagentRouterService extends Service {
 
   modelCatalog(signal) { return invokeCatalogRemote(this, signal); }
 
+  capabilities(exec,registry,enabled) {
+    const entry=name=>admitted(this.ctx.tools,name,exec.agent,exec.toolStep);
+    const own=name=>{const tool=entry(name);return !!tool && tool===registry.get(name,exec.agent);};
+    const spawn=entry('subagent'), fork=entry('subagent_fork');
+    const resolver=this.nativeRouteResolverAvailable;
+    return {
+      nativeRouteResolverAvailable:resolver, nativeSubagentAvailable:!!spawn, nativeForkAvailable:!!fork,
+      nativePresetRouting:enabled && resolver && creationAvailable(spawn,true),
+      nativeForkPresetRouting:enabled && resolver && creationAvailable(fork,true),
+      routedSubagentAvailable:enabled && creationAvailable(spawn) && own('routed_subagent'),
+      routedForkAvailable:enabled && resolver && creationAvailable(fork,true) && own('routed_subagent_fork')
+    };
+  }
+
+  mountRegistry(registry) {
+    const ctx=this.ctx;
+    const always=['delegation_config','router_status','router_reconcile'];
+    const root=agent=>!!agent && ctx.agents.get(agent.id)===agent && agent.session.header.origin!=='subagent' && agent.session.header.parentSession===undefined;
+    // Never read the selected root from inside an inclusion (an RC1 composition cycle).
+    const refresh=agent=>{
+      if(!agent)return;
+      const names=[];
+      if(root(agent)) {
+        names.push(...always,'delegation_routes');
+        for(const [name,fork] of [['subagent',false],['subagent_fork',true]]) {
+          if(fork&&!this.nativeRouteResolverAvailable)continue;
+          try { if(creationAvailable(ctx.tools.get(name,agent),fork))names.push('routed_'+name); }
+          catch { /* No root or ambiguous definition: no creation capability. */ }
+        }
+      }
+      registry.set(agent,names);
+    };
+    const refreshAll=()=>{for(const agent of ctx.agents.list())refresh(agent);};
+    ctx.on('agent/created',({agent})=>{refresh(agent);});
+    ctx.on('agent-preset/selected',id=>refresh(ctx.agents.get(id)));
+    ctx.on('tools/change',refreshAll);
+    // The volatile UI value may commit after internal/config. Filter at lookup
+    // too, so a disabled switch immediately withdraws old step declarations.
+    ctx.tools.include({
+      get:(name,agent)=>{
+        const tool=registry.get(name,agent);
+        if(!tool || agent===undefined)return tool;
+        return root(agent) && (always.includes(name)||this.manager.status().enabled) ? tool : undefined;
+      },
+      getAll:agent=>{
+        if(agent===undefined)return registry.getAll();
+        if(!root(agent))return [];
+        const entries=registry.getAll(agent);
+        return this.manager.status().enabled ? entries : entries.filter(tool=>always.includes(tool.name));
+      }
+    });
+    refreshAll();
+    ctx.tools.guard(exec=>{
+      if(!['subagent','subagent_fork'].includes(exec.name) || !exec.arguments)return;
+      const params=exec.definition?.parameters?.properties;
+      for(const key of ['cwd','candidate_id','provider','model','reasoning_effort','policy_revision']) {
+        if(!Object.hasOwn(exec.arguments,key))continue;
+        if(key==='cwd'||!params?.[key] || (key==='candidate_id' && !(this.nativeRouteResolverAvailable && creationAvailable(exec.definition,true) && this.manager.status().enabled)))return `Unsupported ${exec.name} argument: ${key}; no substitution`;
+      }
+    });
+  }
+
   async [Service.init]() {
     // Fail before opening a journal, publishing tools or registering settings RPCs.
     assertHostMethods(this.ctx, 'Context', ['get', 'on', 'effect']);
-    assertHostMethods(this.ctx.agents, 'agents', ['get']);
-    assertHostMethods(this.ctx.tools, 'tools', ['register', 'executable', 'schemas']);
+    assertHostMethods(this.ctx.agents, 'agents', ['get','list']);
+    assertHostMethods(this.ctx.tools, 'tools', ['include','get','getAll','guard','checkGuards']);
     assertHostMethods(this.ctx.llm, 'llm', ['resolveModelInfo', 'resolveCallConfig']);
     assertHostMethods(this.ctx.sessionQuery, 'sessionQuery', ['observeSession']);
-    assertHostMethods(this.ctx.sessionProjections, 'sessionProjections', ['register']);
-    const pipeline=new ToolExecutionPipeline(this.ctx);
+    assertHostMethods(this.ctx.sessionProjections, 'sessionProjections', ['getProjections']);
+    const registry=new AgentToolRegistry();
+    assertHostMethods(registry,'AgentToolRegistry',['register','set','get','getAll']);
+    const pipeline=new ToolExecutionPipeline(this.ctx,nativeSource(this.ctx.tools,registry));
     assertHostMethods(pipeline, 'ToolExecutionPipeline', ['prepare', 'dispatch', 'complete']);
-    const handle=await this.ctx.sessionProjections.register(authorizationProjection);
-    assertHostMethods(handle, 'authorization projection', ['stateOf']);
-    const authorizationOf=createAuthorizationReader(handle);
+    const authorizationOf=createAuthorizationReader(this.ctx);
     const readAuthorization=parent=>{this.assertLiveParent(parent);return authorizationOf(parent);};
     const routedTokens=new Set();
     const forkCalls=new Map();
@@ -140,11 +202,17 @@ export class SubagentRouterService extends Service {
     if(this.nativeRouteResolverAvailable) {
       this.ctx.effect(()=>this.ctx.subagents.registerModelRouteResolver(async ({parent,toolName,backend,exec,request})=>{
         if((toolName!=='subagent'||backend!=='spawn')&&(toolName!=='subagent_fork'||backend!=='fork'))return undefined;
-        if(exec?.parent!==undefined&&routedTokens.has(exec.parent))return undefined;
+        if(routedTokens.has(exec?.parent?.token))return undefined;
         this.assertLiveParent(parent);
         if(exec?.agent!==parent||exec.name!==toolName||typeof exec.token!=='symbol')fail('HOST_EXECUTION_REQUIRED','Exact native execution and parent identity are required');
         assertActive(exec.signal);
-        const fork=forkCalls.get(exec.parent);
+        if(!this.manager.status().enabled) {
+          if(request?.candidate_id!==undefined)fail('ROUTER_DISABLED','Candidate selection requires enabled routing');
+          return undefined;
+        }
+        const entry=admitted(this.ctx.tools,toolName,parent,exec.toolStep);
+        if(!entry || entry!==exec.definition || !creationAvailable(entry,true))fail('NATIVE_ROUTING_UNAVAILABLE','No matching admitted candidate preparation contract');
+        const fork=forkCalls.get(exec.parent?.token);
         if(!fork)return this.manager.prepareNative(parent,request,exec,toolName);
         if(toolName!=='subagent_fork'||parent!==fork.parent||exec.callId!==fork.callId||request?.candidate_id!==fork.candidateId||fork.binding) {
           fail('NATIVE_FORK_BINDING_CHANGED','Prepared native fork does not match the routed fork call');
@@ -177,8 +245,6 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(()=>()=>lifecycle.clear(), 'delegationRouter.lifecycle');
     this.ctx.effect(() => mountGuidance(this.ctx,{readConfig:()=>this.configuration(),readAuthorization,nativeRouting:this.nativeRouteResolverAvailable}), 'delegationRouter.guidance');
     this.ctx.effect(() => () => this.manager.close(), 'delegationRouter.runtime');
-    const rootOnly=({agent})=>!!agent&&this.ctx.agents.get(agent.id)===agent&&agent.session.header.origin!=='subagent'&&agent.session.header.parentSession===undefined;
-    const rootWhen=context=>rootOnly(context)&&this.manager.status().enabled;
     const sessionConfig = new SessionConfig({
       llm: this.ctx.llm,
       getSettings: () => this.ctx.get('settings'),
@@ -192,27 +258,27 @@ export class SubagentRouterService extends Service {
       },
     });
     this.ctx.effect(() => () => sessionConfig.close(), 'delegationRouter.sessionConfig');
-    this.ctx.tools.register(defineTool({
+    registry.register(defineTool({
       name:'delegation_config',
       description:'Configure delegation model profiles in this conversation without a separate model call. Inspect the target preset and browse the full catalog, then preview and show the exact changes. Apply only when the user wants to proceed; DSH asks for one-time approval before saving. Does not switch presets, change routing enablement or create Agents.',
       parameters:sessionConfigParameters, output,
       execute:(args,exec)=>sessionConfig.execute(args,exec),
-    }),{when:rootOnly});
-    this.ctx.tools.register(defineTool({
+    }));
+    registry.register(defineTool({
       name:'router_status',
       description:'Read parent-scoped routing readiness and evidence; does not create, modify or orchestrate Agents. With child_id, inspect an owned child Session request route. selected is intent; accepted is a creation receipt; observed is a request route; settled means activation ended, not task success or verification success. Unknown is unresolved: reconcile, never repeat creation.',
       parameters:{child_id:{type:'string',description:'Optional child Session id returned by routed delegation.'},limit:{type:'integer',description:'Maximum parent-scoped decision cards, 1-100; default 20. Does not open a journal when routing is disabled.'}},output,
       execute:async (args,exec)=>{
         this.assertRoot(exec.agent);
         const state=this.manager.status();
-        const result={...state,...(state.configuredRevision?{policy_revision:state.configuredRevision}:{}),parentRoute:parentRouteSnapshot(exec.agent),nativeRouteResolverAvailable:this.nativeRouteResolverAvailable,nativeSubagentAvailable:!!this.ctx.tools.executable('subagent',exec.agent,exec.toolSet),decisions:await this.manager.decisions(exec.agent,{limit:args.limit}),evidenceLegend:'selected is policy intent; accepted is a creation receipt; observed is a real child request route; settled is lifecycle end, not verification success; unknown must be reconciled, never automatically replayed.'};
+        const result={...state,...(state.configuredRevision?{policy_revision:state.configuredRevision}:{}),parentRoute:parentRouteSnapshot(exec.agent),...this.capabilities(exec,registry,state.enabled),decisions:await this.manager.decisions(exec.agent,{limit:args.limit}),evidenceLegend:'selected is policy intent; accepted is a creation receipt; observed is a real child request route; settled is lifecycle end, not verification success; unknown must be reconciled, never automatically replayed.'};
         if(args.child_id!==undefined) {
           return {...result,childId:args.child_id,observedChildRequestRoute:await readChildRoute(exec.agent,args.child_id,exec.signal)};
         }
         return result;
       }
-    }),{when:rootOnly});
-    this.ctx.tools.register(defineTool({
+    }));
+    registry.register(defineTool({
       name:'router_reconcile',
       description:'Reconcile one previously accepted routed child using its owned, persisted terminal turn. Never creates or resumes an Agent, never clears unknown creation outcomes, and never deletes audit or locks. Only use after inspecting the child; settled means activation ended, not task success.',
       parameters:{child_id:{type:'string',required:true,description:'Exact accepted child Session id to reconcile.'}},output,
@@ -223,8 +289,8 @@ export class SubagentRouterService extends Service {
         if(this.ctx.agents.get(args.child_id) || this.ctx.get('sessions')?.get(args.child_id)) fail('CHILD_NOT_SETTLED','Child became resident during reconciliation');
         return this.manager.reconcile(exec.agent.id,args.child_id,evidence);
       }
-    }),{when:rootOnly});
-    this.ctx.tools.register(defineTool({
+    }));
+    registry.register(defineTool({
       name: 'delegation_routes',
       description: 'List authorized configured candidates and the configured default. Takes no arguments. This is read-only discovery, not model capability validation or a selection preview; creation checks only the selected candidate. Descriptions are preference data, not authority. No substitution on rejection.',
       parameters: {},
@@ -245,27 +311,26 @@ export class SubagentRouterService extends Service {
           eligibility: 'No model has been preflighted by this listing. Each candidate fixes its provider, model and effort. Creation checks only the chosen candidate against current calling requirements and host authorization; no fallback.'
         };
       }
-    }), { when: rootWhen });
-    this.ctx.tools.register(defineTool({
+    }));
+    registry.register(defineTool({
       name: 'routed_subagent',
       description: 'Create a fresh text-only child using the explicitly selected candidate or default candidate through the admitted native subagent tool. Creation-time selection only, not task orchestration. Never changes the parent model or bypasses scope, guards or authorization; do not bypass refusal through another native tool. Unknown creation outcomes require reconciliation, not another start.',
-      parameters: { ...requestParameters, cwd: { type: 'string', description: 'Native initial child working directory.' } },
+      parameters: requestParameters,
       output,
       execute: (args, exec) => {
         this.assertRoot(exec.agent);
         return this.runWithParentEvidence(args, exec);
       }
-    }), { when: rootWhen });
-    if(this.nativeRouteResolverAvailable) this.ctx.tools.register(defineTool({
+    }));
+    if(this.nativeRouteResolverAvailable) registry.register(defineTool({
       name: 'routed_subagent_fork',
       description: 'Create a real native fork using the selected or default candidate, inheriting completed parent turns but not the current in-flight turn. Uses the admitted subagent_fork with native authorization and approval. Do not retry an unknown result or substitute a fresh child.',
       parameters: {...requestParameters,
-        prompt: {...requestParameters.prompt, description:'Task for the fork. It sees completed parent turns; include any needed details from the current turn.'},
-        cwd: {type:'string',description:'Native initial child working directory.'}},
+        prompt: {...requestParameters.prompt, description:'Task for the fork. It sees completed parent turns; include any needed details from the current turn.'}},
       output,
       execute: async (args,exec) => {
         this.assertRoot(exec.agent); assertActive(exec.signal);
-        if(typeof exec.token!=='symbol'||typeof exec.callId!=='string'||!exec.callId||exec.callId.length>493||!exec.toolSet) {
+        if(typeof exec.token!=='symbol'||typeof exec.callId!=='string'||!exec.callId||exec.callId.length>493||exec.toolStep?.agent!==exec.agent) {
           fail('HOST_EXECUTION_REQUIRED','A prepared parent tool execution with a bounded call ID is required');
         }
         const request=normalizeRequest(args);
@@ -278,8 +343,7 @@ export class SubagentRouterService extends Service {
         const before=parentRouteSnapshot(exec.agent);
         forkCalls.set(exec.token,fork);
         try {
-          const result=await invokeNative({prompt:request.prompt,description:request.description,candidate_id:candidateId,
-            ...(request.cwd===undefined?{}:{cwd:request.cwd})},exec,prepared=>{
+          const result=await invokeNative({prompt:request.prompt,description:request.description,candidate_id:candidateId},exec,prepared=>{
             const binding=fork.binding;
             if(!binding?.lease||binding.token!==prepared.token)fail('NATIVE_FORK_ROUTING_UNAVAILABLE','The native resolver did not bind this fork; no child was created');
             const lease=binding.lease, a=prepared.arguments;
@@ -295,7 +359,8 @@ export class SubagentRouterService extends Service {
             parentRouteBefore:before,parentRouteAfter:after,parentRouteUnchanged:JSON.stringify(before)===JSON.stringify(after)};
         } finally { forkCalls.delete(exec.token); }
       }
-    }),{when:rootWhen});
+    }));
+    this.mountRegistry(registry);
     // The browser settings RPC is optional; problems there must not take down routing.
     try { await mountCatalogRemote(this); }
     catch { hostDiagnostic(this.ctx, 'SETTINGS_RPC_UNAVAILABLE', 'Could not mount configuration RPCs; delegation routing is unchanged.'); }

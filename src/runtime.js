@@ -8,10 +8,11 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const text = (v,n,max) => { if (typeof v !== 'string' || !v.trim() || v.length > max) fail('INVALID_REQUEST', n + ' must be non-empty bounded text'); return v; };
 export function normalizeRequest(raw) {
   if (!raw || Object.getPrototypeOf(raw) !== Object.prototype) fail('INVALID_REQUEST','Request must be a plain JSON object');
-  const allowed = new Set(['prompt','description','candidate_id','policy_revision','cwd']);
+  if (Object.hasOwn(raw,'cwd')) fail('INVALID_REQUEST','DSH delegation does not support cwd; the host owns the child working directory');
+  const allowed = new Set(['prompt','description','candidate_id','policy_revision']);
   for (const k of Reflect.ownKeys(raw)) if (!allowed.has(k) || !Object.hasOwn(Object.getOwnPropertyDescriptor(raw,k),'value')) fail('INVALID_REQUEST','Unknown or unsafe request field');
   const r = { prompt: text(raw.prompt,'prompt',100000), description: text(raw.description,'description',200) };
-  for (const k of ['candidate_id','cwd']) if (raw[k] !== undefined) r[k] = text(raw[k],k,k === 'cwd' ? 4096 : 120);
+  if (raw.candidate_id !== undefined) r.candidate_id = text(raw.candidate_id,'candidate_id',120);
   if (raw.policy_revision !== undefined) r.policy_revision = text(raw.policy_revision,'policy_revision',128);
   return Object.freeze(r);
 }
@@ -169,7 +170,7 @@ export class SubagentRouter {
     try {
       lease.beforeStart();
       const args = { prompt:request.prompt,description:request.description,provider:options.provider,model:options.model,
-        ...(options.reasoningEffort === undefined ? {} : {reasoning_effort:options.reasoningEffort}),...(request.cwd ? {cwd:request.cwd} : {}) };
+        ...(options.reasoningEffort === undefined ? {} : {reasoning_effort:options.reasoningEffort}) };
       lease.assertCurrent();
       invoked = true;
       const result = await this.invokeNative(args,exec,lease.assertCurrent);

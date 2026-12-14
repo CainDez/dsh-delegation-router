@@ -432,9 +432,9 @@ window.__ModuleLoader__.load({
           if (this.disposed || generation !== this.generation) return;
           const remote = routerRemote(this.ctx);
           const isolated = typeof remote?.modelCatalog === 'function';
-          if (!isolated && typeof this.ctx.remote?.session?.modelCatalog !== 'function') throw Error('Native model catalog is unavailable');
+          if (!isolated && typeof this.ctx.remote?.models?.catalog !== 'function') throw Error('Native model catalog is unavailable');
           flight.controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : undefined;
-          const request = isolated ? remote.modelCatalog(flight.controller?.signal) : this.ctx.remote.session.modelCatalog();
+          const request = isolated ? remote.modelCatalog(flight.controller?.signal) : this.ctx.remote.models.catalog();
           if (typeof this.timers.setTimeout !== 'function') return request;
           return Promise.race([request, new Promise((_resolve, reject) => {
             flight.timer = this.timers.setTimeout(() => {
@@ -1352,6 +1352,6 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, key }, summary)), 'delegation-router: ' + name);
       }
     }
-    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.session'], apply, catalogRemoteDescriptors, CatalogPanel, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, catalogEfforts, effortKey, CATALOG_EVENTS, emptyDraft, projectConfigSet, validConfigSets, configSetFrom, normalizeAckUi, validDraft, RouterView, RouterSettings, MainPage, PresetsPage, AdvancedPage, ModelEditor, ModelRow, RouterIcon, dictionaries: { zh, en } };
+    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.models'], apply, catalogRemoteDescriptors, CatalogPanel, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, catalogEfforts, effortKey, CATALOG_EVENTS, emptyDraft, projectConfigSet, validConfigSets, configSetFrom, normalizeAckUi, validDraft, RouterView, RouterSettings, MainPage, PresetsPage, AdvancedPage, ModelEditor, ModelRow, RouterIcon, dictionaries: { zh, en } };
   }
 });

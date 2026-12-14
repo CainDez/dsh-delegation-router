@@ -40,7 +40,7 @@ async function harness(testContext, overrides = {}) {
     async flushTimers() { const fns = [...pendingTimers.values()]; pendingTimers.clear(); for (const fn of fns) fn(); for (let i = 0; i < 15; i++) await Promise.resolve(); }
   };
   h.ctx = { configForms: { get: () => form, describe: () => ({ async load() { h.loads++; } }) }, remote: {
-    session: { modelCatalog: async () => ({ ok: true, value: h.catalogResponse }) },
+    models: { catalog: async () => ({ ok: true, value: h.catalogResponse }) },
     settings: { async mutate(ns, ops, revision) { const row = { ns, ops: copy(ops), revision }; h.mutations.push(row); return h.mutate(row); } }
   } };
   h.editor = new plugin.RouterEditor(h.ctx, t, clock);

@@ -35,21 +35,25 @@ const load=name=>import(pathToFileURL(requireHost.resolve(name)).href);
 let ctx;
 try {
 const {Context}=await load('@deepseek-ai/cordis');
-const {Session,SESSION_FORMAT_VERSION}=await load('@deepseek-ai/dsh-session');
+const {SESSION_FORMAT_VERSION}=await load('@deepseek-ai/dsh-session');
+const {Session}=await load('@deepseek-ai/dsh-session-store');
+const {PersistedSessionDataService}=await load('@deepseek-ai/dsh-session-data-persisted');
 const {SessionQueryEngine,readColdSessionLog}=await load('@deepseek-ai/dsh-session-query');
 const {resolveChildAgentOptions}=await load('@deepseek-ai/dsh-subagent');
 const {createLifecycleEmitter}=await import(new URL('./types/lifecycle.js',pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-subagent'))).href);
-const parent={id:'detached-root',options:{},session:{header:{id:'detached-root'},requestHeader:()=>({config:{provider:'p',model:'m',reasoningEffort:'high'}})}};
+const parent={id:'detached-root',options:{},session:{header:{id:'detached-root'}},model:{current:()=>({provider:'p',model:'m',reasoningEffort:'high'})}};
 const header={version:SESSION_FORMAT_VERSION,id:'detached-child',createdAt:1,isSeeded:false,origin:'subagent',parentSession:parent.id};
 const events=[{type:'turn/start',seq:0,time:1,data:{turn:1}},{type:'request/header',seq:1,time:2,data:{header:{config:{provider:'p',model:'m',reasoningEffort:'low'}},reason:'initial'}},{type:'turn/end',seq:2,time:3,data:{turn:1,reason:{kind:'completed'}}}];
 const live=new Map(),stored=new Map([[header.id,{header,events}]]);let closes=0;
 const persistence={identity:{},async stat(id){const value=stored.get(id);return value?{header:value.header,revision:JSON.stringify(value.events)}:undefined;},async open(id,mode){assert.equal(mode,'read');const value=stored.get(id);return {header:value.header,inheritedEventCount:0,async read(){return {events:structuredClone(value.events),eventState:'owned'};},async close(){closes++;}};}};
 ctx=new Context();
-ctx.provide('sessions',{get:id=>live.get(id),prepare:(id,options)=>Session.create(id,options.seed,options.meta,options.inheritedEventCount)});
+ctx.provide('sessions',{get:id=>live.get(id)});
+await ctx.plugin(PersistedSessionDataService);
+const data=await ctx.sessionData.create(header,{seed:events,inheritedEventCount:0});
+const child=Session.fromData(data,{mode:'create'});live.set(child.id,child);
 ctx.provide('sessionPersistence',persistence);
 const query=new SessionQueryEngine(ctx);
 const readers=createChildReaders({observeSession:(id,options)=>query.observeSession(id,options)});
-const child=Session.create(header.id,events,header,0);live.set(child.id,child);
 assert.deepEqual(await readers.readChildRoute(parent,child.id),{provider:'p',model:'m',effort:'low'});
 await assert.rejects(readers.readCompletion(parent,child.id),{code:'CHILD_NOT_SETTLED'});
 const settled=[],handlers=createLifecycleHandlers({getSession:id=>live.get(id),...readers,settle:(...args)=>settled.push(args)});
@@ -68,6 +72,7 @@ const emit=createLifecycleEmitter(dispatch,root=>{assert.equal(root,parent);retu
 emit('subagent/start',info,parent);
 // Mirror end-after-release ordering only by removing the detached Session from our fake registry.
 live.delete(child.id);
+await data.close();
 emit('subagent/end',Object.freeze({...info,stopReason:'completed'}),parent);
 await Promise.all(pending);assert.deepEqual(warnings,[]);
 assert.deepEqual(dispatched,[{name:'subagent/start',info},{name:'subagent/end',info:{...info,stopReason:'completed'}}]);

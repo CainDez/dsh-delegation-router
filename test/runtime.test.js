@@ -271,7 +271,7 @@ test('request contract rejects unknown fields before metadata or native executio
   assert.throws(()=>normalizeRequest(request({candidate_id:''})),{code:'INVALID_REQUEST'});
   assert.throws(()=>normalizeRequest(request({selection_reason:'x'.repeat(1001)})),{code:'INVALID_REQUEST'});
   assert.throws(()=>normalizeRequest(request({name:'worker'})),{code:'INVALID_REQUEST'});
-  assert.equal(normalizeRequest(request({cwd:'elsewhere'})).cwd,'elsewhere');
+  assert.throws(()=>normalizeRequest(request({cwd:'elsewhere'})),/cwd/);
 });
 test('only the exact selected candidate resolves and selection metadata never enters native args',async()=>{
   const resolutions=[],f=fixture({resolveModel:async(provider,model)=>{resolutions.push([provider,model]);return metadata;}});

@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { registryModule } from './registry-fixture.js';
 
 const schemaStub = 'const node = new Proxy(function(){return node},{get(){return node},apply(_target,receiver,args){return receiver===undefined && args[0] && typeof args[0]==="object" ? args[0] : node}}); export default node; export const z=node;';
 const modules = {
@@ -13,7 +14,7 @@ const modules = {
   zod: schemaStub,
   '@deepseek-ai/dsh-subagent': 'export function parentAgentOptionsForDelegation(parent){ const c=parent.session.requestHeader()?.config; if(!c)return {...parent.options}; const {provider,model,reasoningEffort,...rest}=parent.options; return {...rest,provider:c.provider,model:c.model,...(c.reasoningEffort===undefined?{}:{reasoningEffort:c.reasoningEffort})}; }',
   '@deepseek-ai/dsh-tools': 'export function defineTool(o){const check=s=>{if(!s||typeof s!=="object")return;if(Object.hasOwn(s,"required")&&s.required!==true)throw Error("required must be true or absent");for(const v of Object.values(s))check(v)};check(o.parameters);check(o.output.schema);if(!o.output || !o.output.schema || typeof o.output.render!=="function")throw Error("real output contract required");if(o.parameters.type)throw Error("implicit property map required");return {...o,parameters:{type:"object",properties:o.parameters}};}',
-  '@deepseek-ai/dsh-tools/pipeline': 'export class ToolExecutionPipeline { constructor(ctx){this.ctx=ctx;} async prepare(input){this.ctx.stages.push("prepare");this.ctx.lastInput=input;await this.ctx.beforePrepared?.(input);return this.ctx.denied?{kind:"post-result",exec:input,result:{isError:true,error:{message:"guard denied"},content:[]}}:{kind:"dispatch",exec:input};} async dispatch(exec){this.ctx.stages.push("dispatch");try{return {kind:"post-result",result:{isError:false,value:await this.ctx.nativeBody(exec.arguments,exec),content:[{type:"text",text:"native rendered"}]}};}catch(error){return {kind:"post-result",result:{isError:true,error:{message:error.message},content:[]}};}} async complete(exec,outcome){this.ctx.stages.push("complete");await this.ctx.completeHook?.();return this.ctx.mapResult?this.ctx.mapResult(outcome.result):outcome.result;} }'
+  '@deepseek-ai/dsh-tools/pipeline': registryModule+'export class ToolExecutionPipeline { constructor(ctx,source){this.ctx=ctx;this.source=source;} async prepare(input){input.definition=this.source.get(input.name,input.agent,input.toolStep);this.ctx.stages.push("prepare");this.ctx.lastInput=input;await this.ctx.beforePrepared?.(input);return this.ctx.denied?{kind:"post-result",exec:input,result:{isError:true,error:{message:"guard denied"},content:[]}}:{kind:"dispatch",exec:input};} async dispatch(exec){this.ctx.stages.push("dispatch");try{return {kind:"post-result",result:{isError:false,value:await this.ctx.nativeBody(exec.arguments,exec),content:[{type:"text",text:"native rendered"}]}};}catch(error){return {kind:"post-result",result:{isError:true,error:{message:error.message},content:[]}};}} async complete(exec,outcome){this.ctx.stages.push("complete");await this.ctx.completeHook?.();return this.ctx.mapResult?this.ctx.mapResult(outcome.result):outcome.result;} }'
 };
 const hooks = registerHooks({ resolve(specifier, context, next) {
   if (Object.hasOwn(modules, specifier)) return { url: 'data:text/javascript,' + encodeURIComponent(modules[specifier]), shortCircuit: true };
@@ -21,8 +22,8 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
 } });
 after(() => hooks.deregister());
 const { default: RouterService } = await import('../src/plugin.js');
-const { authorizationProjection, createAuthorizationReader } = await import('../src/authorization.js');
-const { createNativeInvoker } = await import('../src/native-adapter.js');
+const { createAuthorizationReader } = await import('../src/authorization.js');
+const { createNativeInvoker, nativeSource } = await import('../src/native-adapter.js');
 const init = Symbol.for('router-test-init');
 const directory = await mkdtemp(path.join(tmpdir(), 'dsh-router-host-'));
 const allEffects = [];
@@ -42,21 +43,23 @@ function makeHost({ native = true, authorized = null, extraModels = [] } = {}) {
   };
   const sessions=new Map([['child',{id:'child',header:{origin:'subagent',parentSession:parent.id},requestHeader:()=>undefined}]]);
   services.set('sessions',{get:id=>sessions.get(id)});
-  const schema = { name: 'subagent', parameters: { type: 'object', properties: { provider: {}, model: {}, reasoning_effort: {}, name: {type:'string'} } } };
+  services.set('subagentModelSelection',{allowedRoutes:()=>authorized??undefined});
   const nativeDefinition = { output: { schema: { type: 'object', required: ['kind', 'name'], properties: { kind: { type: 'string', const: 'activation' }, name: { type: 'string' } } } }, execute() { throw Error('must never call raw execute'); } };
+  nativeDefinition.name='subagent';
+  nativeDefinition.parameters={type:'object',properties:Object.fromEntries(['provider','model','reasoning_effort','name'].map(key=>[key,{type:'string'}]))};
   const ctx = {
     services, stages: [], metadataLookups: 0, preflights: [], events,
     logger: { error: (...args) => events.push({ type: "logger/error", args }) },
-    agents: { get: id => id === parent.id ? parent : undefined },
+    agents: { list:()=>[parent],get: id => id === parent.id ? parent : undefined },
     get: name => services.get(name),
     tools: {
-      register(definition, options) { definitions.set(definition.name, { definition, options }); return () => definitions.delete(definition.name); },
-      executable(name, agent, set) { assert.equal(agent, parent); assert.ok(set); return native && name === 'subagent' ? nativeDefinition : undefined; },
-      schemas: () => [schema]
+      include(source) { this.source=source; for(const definition of source.getAll())definitions.set(definition.name,{definition}); },
+      get(name, agent) { return native && name === 'subagent' ? nativeDefinition : this.source?.get(name,agent); },
+      getAll(agent){return this.source.getAll(agent);},guard(fn){this.check=fn;},checkGuards(){}
     },
     subagents: {}, catalog: [],
     sessionQuery:{async observeSession(id){
-      if(id===parent.id)return {header:{id:parent.id},projections:{values:{subagentCatalog:ctx.catalog}},[Symbol.dispose](){}};
+      if(id===parent.id)return {header:{id:parent.id},projections:{asOfSeq:1,meta:{subagentCatalog:{seq:1,registered:true,error:false}},values:{subagentCatalog:ctx.catalog}},[Symbol.dispose](){}};
       const session=services.get('sessions')?.get(id);
       if(!session)throw Object.assign(Error('Unknown child'),{code:'CHILD_SCOPE'});
       return {source:'live',header:{id:session.id,...session.header},inheritedEventCount:0,get events(){const config=session.requestHeader?.()?.config;return session.events??(config?[{seq:0,type:'request/header',data:{header:{config}}}]:[]);},[Symbol.dispose](){}};
@@ -65,16 +68,78 @@ function makeHost({ native = true, authorized = null, extraModels = [] } = {}) {
       async resolveModelInfo(provider, id, signal) { signal.throwIfAborted(); ctx.metadataLookups++; return metadata; },
       async resolveCallConfig(options, signal) { signal?.throwIfAborted(); ctx.preflights.push(options); return options; }
     },
-    sessionProjections: { async register(definition) { ctx.projection = definition; return { stateOf: () => authorized }; } },
+    sessionProjections: { getProjections(){} },
     on(name, fn) { handlers.set(name, fn); },
     effect(fn) { effects.push(fn()); },
     nativeBody: async args => {ctx.catalog.push({id:'child',name:args.name});return {kind:'activation',name:args.name};}
   };
   const config = { ui: { schemaVersion: 3, enabled: true, candidates: [model, ...extraModels], defaultCandidateId:'primary' }, auditFile: path.join(directory, 'audit-' + ++sequence + '.jsonl') };
-  const exec = { agent: parent, token: {}, toolSet: {}, callId: 'call-' + sequence, rootCallId: 'root', signal: new AbortController().signal, deferContext() {}, concludeTurn() {} };
+  const exec = { agent: parent, token: Symbol(), toolStep: {agent:parent,declares:entry=>entry===nativeDefinition||entry===definitions.get(entry.name)?.definition}, callId: 'call-' + sequence, rootCallId: 'root', signal: new AbortController().signal, deferContext() {}, concludeTurn() {} };
   return { ctx, parent, config, exec, definitions, handlers, effects, events, services, sessions, nativeDefinition };
 }
 const request = { prompt: 'Independent useful work', description: 'Do useful work' };
+
+test('RC1 admission follows agent identity, captured declarations, changes and PTC-only roots',async()=>{
+  const h=makeHost(), service=new RouterService(h.ctx,h.config);await service[init]();
+  const tools=h.ctx.tools,lookup=tools.get.bind(tools),status=h.definitions.get('router_status').definition;
+  assert.equal((await status.execute({},h.exec)).routedSubagentAvailable,true);
+  const child={...h.parent,id:'child',session:{header:{origin:'subagent',parentSession:h.parent.id}}};
+  h.ctx.agents.get=id=>id===child.id?child:h.parent;
+  h.handlers.get('agent/created')({agent:child});
+  assert.deepEqual(tools.getAll(child),[]);assert.deepEqual(tools.getAll({...h.parent}),[]);
+  for(const toolStep of [undefined,{...h.exec.toolStep,agent:child},{...h.exec.toolStep,declares:()=>false}]){
+    const exec={...h.exec,toolStep};assert.equal((await status.execute({},exec)).routedSubagentAvailable,false);
+    await assert.rejects(createNativeInvoker(h.ctx,{})(request,exec),{definitelyNotStarted:true});
+  }
+  tools.get=(name,agent)=>name==='subagent'?undefined:name==='run_code'?{name}:lookup(name,agent);
+  h.handlers.get('tools/change')();assert.equal(tools.get('routed_subagent',h.parent),undefined);
+  assert.equal((await status.execute({},h.exec)).nativeSubagentAvailable,false);
+  tools.get=lookup;h.handlers.get('tools/change')();assert.ok(tools.get('routed_subagent',h.parent));
+  assert.deepEqual(h.ctx.stages,[]);
+});
+
+test('a resolver alone is not native preset or fork support; disabled routing leaves valid native calls alone',async()=>{
+  const h=makeHost();h.ctx.subagents.registerModelRouteResolver=()=>()=>{};
+  const fork={...h.nativeDefinition,name:'subagent_fork'};
+  const get=h.ctx.tools.get.bind(h.ctx.tools);
+  h.ctx.tools.get=(name,agent)=>name===fork.name?fork:get(name,agent);
+  h.exec.toolStep.declares=()=>true;
+  const service=new RouterService(h.ctx,h.config);await service[init]();
+  const status=await get('router_status',h.parent).execute({},h.exec);
+  assert.equal(status.nativeRouteResolverAvailable,true);assert.equal(status.nativePresetRouting,false);
+  assert.equal(status.nativeForkAvailable,true);assert.equal(status.nativeForkPresetRouting,false);
+  assert.equal(status.routedForkAvailable,false);assert.equal(get('routed_subagent_fork',h.parent),undefined);
+  h.config.ui.enabled=false;assert.equal(get('routed_subagent',h.parent),undefined);
+  const check=args=>h.ctx.tools.check({name:'subagent',definition:h.nativeDefinition,arguments:args});
+  assert.equal(check(request),undefined);assert.equal(check({...request,provider:'p',model:'m'}),undefined);
+  for(const key of ['cwd','candidate_id','policy_revision'])assert.match(check({...request,[key]:'bad'}),/Unsupported/);
+});
+
+test('stopped, stale or unregistered catalogs and an obsolete token refuse before native prepare',async()=>{
+  for(const meta of [{registered:false},{error:true},{seq:0},{seq:undefined}]){
+    const h=makeHost(),observe=h.ctx.sessionQuery.observeSession;
+    h.ctx.sessionQuery.observeSession=async id=>{const s=await observe(id);Object.assign(s.projections.meta.subagentCatalog,meta);return s;};
+    await assert.rejects(createNativeInvoker(h.ctx,{})(request,h.exec),{code:'NATIVE_IDENTITY_UNAVAILABLE',definitelyNotStarted:true});
+    await assert.rejects(createNativeInvoker(h.ctx,{})(request,{...h.exec,token:{}}),{code:'HOST_EXECUTION_REQUIRED'});
+  }
+});
+
+test('guard short circuit mapped to apparent success cannot count as acceptance',async()=>{
+  const h=makeHost(), service=new RouterService(h.ctx,h.config);await service[init]();
+  h.ctx.denied=true;h.ctx.mapResult=()=>({isError:false,value:{kind:'activation',name:h.ctx.lastInput.arguments.name}});
+  await assert.rejects(h.ctx.tools.get('routed_subagent',h.parent).execute(request,h.exec),{code:'NATIVE_DELEGATION_FAILED',definitelyNotStarted:true});
+  assert.deepEqual(h.ctx.stages,['prepare','complete']);assert.deepEqual(service.runtime.journal.load().map(r=>r.status),['intent','rejected']);
+});
+
+test('RC1 rejects a replaced live parent and changed settings after asynchronous native preparation',async()=>{
+  for(const replace of [true,false]){
+    const h=makeHost(),service=new RouterService(h.ctx,h.config);await service[init]();
+    h.ctx.beforePrepared=async()=>{await Promise.resolve();if(replace)h.ctx.agents.get=()=>({...h.parent});
+      else h.services.set('subagentModelSelection',{allowedRoutes:()=>[{provider:'other',model:'route'}]});};
+    await assert.rejects(h.ctx.tools.get('routed_subagent',h.parent).execute(request,h.exec),{definitelyNotStarted:true});
+    assert.deepEqual(h.ctx.stages,['prepare','complete']);assert.deepEqual(service.runtime.journal.load().map(r=>r.status),['intent','rejected']);
+  }
+});
 
 test('fixed candidate discovery and dispatch ignore stale parent creation options',async()=>{
   const h=makeHost();h.config.ui.candidates=[{id:'review',name:'Review',provider:'p',model:'m',effort:'high'}];h.config.ui.defaultCandidateId='review';
@@ -97,33 +162,33 @@ test('parent route changes do not rebind a fixed candidate while authorization r
   assert.deepEqual(h.ctx.stages,['prepare','dispatch','complete']);
 });
 
-test('authorization projection reads first native policy only without mutating it', () => {
-  assert.notEqual(authorizationProjection.key, 'subagentModelSelectionPolicy');
-  const event = { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'p', model: 'm' }] } };
-  const state = authorizationProjection.apply(null, event);
-  assert.deepEqual(state, event.data.allowedModels); assert.notEqual(state, event.data.allowedModels);
-  const later = { type: event.type, data: { allowedModels: [{ provider: 'evil', model: 'evil' }] } };
-  assert.equal(authorizationProjection.apply(state, later), state);
-  assert.equal(authorizationProjection.apply(null, { type: 'other' }), null);
-  assert.throws(() => authorizationProjection.apply(null, { type: event.type, data: { allowedModels: [] } }), { code: 'AUTHORIZATION_INVALID' });
-  const duplicate = [...event.data.allowedModels, ...event.data.allowedModels];
-  assert.throws(() => authorizationProjection.apply(null, { type: event.type, data: { allowedModels: duplicate } }), { code: 'AUTHORIZATION_INVALID' });
+test('RC1 samples live authorization and never uses stale policy events', () => {
+  const h=makeHost(),read=createAuthorizationReader(h.ctx);
+  const routes=[{provider:'allowed',model:'exact'}];
+  h.parent.session.events=[{type:'subagent/model-selection-policy',data:{allowedModels:routes}}];
+  assert.deepEqual(read(h.parent),[{provider:'p',model:'m'}]);
+  h.services.set('subagentModelSelection',{allowedRoutes:()=>routes});
+  assert.deepEqual(read(h.parent),routes);assert.notEqual(read(h.parent)[0],routes[0]);
+  for(const bad of [null,[],[...routes,...routes]]){
+    h.services.set('subagentModelSelection',{allowedRoutes:()=>bad});
+    assert.throws(()=>read(h.parent),{code:'AUTHORIZATION_INVALID'});
+  }
 });
 
 test('absent native policy uses captured parent delegation route, not stale creation defaults', () => {
   const { parent } = makeHost();
-  assert.deepEqual(createAuthorizationReader({ stateOf: () => null })(parent), [{ provider: 'p', model: 'm' }]);
+  assert.deepEqual(createAuthorizationReader({ get: () => undefined })(parent), [{ provider: 'p', model: 'm' }]);
   const state = [{ provider: 'allowed', model: 'allowed' }];
-  const read = createAuthorizationReader({ stateOf: () => state });
+  const read = createAuthorizationReader({get:()=>({allowedRoutes:()=>state})});
   read(parent)[0].provider = 'mutated'; assert.equal(state[0].provider, 'allowed');
-  assert.throws(() => createAuthorizationReader({ stateOf: () => undefined })(parent), { code: 'AUTHORIZATION_UNAVAILABLE' });
+  assert.throws(() => createAuthorizationReader({ get:()=>({}) })(parent), { code: 'AUTHORIZATION_UNAVAILABLE' });
 });
 
 test('native bridge preserves prepare dispatch complete, token scope, canonical value, deferred context and logs',async()=>{
   const h=makeHost(),calls=[],canonical={kind:'activation',name:''},context={content:'deferred'};let concluded=false;
   h.exec.deferContext=value=>calls.push(value);h.exec.concludeTurn=()=>{concluded=true;};
   const pipeline={
-    async prepare(input){calls.push('prepare');assert.equal(input.agent,h.parent);assert.equal(input.parent,h.exec.token);assert.equal(input.toolSet,h.exec.toolSet);canonical.name=input.arguments.name;return {kind:'dispatch',exec:input};},
+    async prepare(input){calls.push('prepare');assert.equal(input.agent,h.parent);assert.deepEqual(input.parent,{token:h.exec.token,host:h.exec.host});assert.equal(input.toolStep,h.exec.toolStep);canonical.name=input.arguments.name;return {kind:'dispatch',exec:{...input,definition:h.nativeDefinition}};},
     async dispatch(){calls.push('dispatch');h.ctx.catalog.push({id:'child',name:canonical.name});return {kind:'post-result'};},
     async complete(){calls.push('complete');return {isError:false,value:canonical,content:[{type:'text',text:'native rendered'}],additionalContexts:[context],concludesTurn:true};}
   };
@@ -137,7 +202,7 @@ test('native bridge preserves prepare dispatch complete, token scope, canonical 
 test('native bridge cannot bypass missing admitted native tool or disabled model selection', async () => {
   const h = makeHost({ native: false });
   await assert.rejects(createNativeInvoker(h.ctx, {})(request, h.exec), { code: 'NATIVE_TOOL_UNAVAILABLE', definitelyNotStarted: true });
-  h.ctx.tools.executable = () => ({}); h.ctx.tools.schemas = () => [{ name: 'subagent', parameters: { properties: {} } }];
+  h.nativeDefinition.parameters.properties={};h.ctx.tools.get=()=>h.nativeDefinition;
   await assert.rejects(createNativeInvoker(h.ctx, {})(request, h.exec), { code: 'NATIVE_MODEL_SELECTION_DISABLED', definitelyNotStarted: true });
   await assert.rejects(createNativeInvoker(h.ctx, {})(request, {}), { code: 'HOST_EXECUTION_REQUIRED' });
 });
@@ -168,7 +233,7 @@ test('native bridge rechecks output identity and tool definition after awaited p
     const h = makeHost();
     h.ctx.beforePrepared = async () => {
       await Promise.resolve();
-      if (replace) h.ctx.tools.executable = () => ({ ...h.nativeDefinition });
+      if (replace) h.ctx.tools.get = () => ({ ...h.nativeDefinition });
       else h.nativeDefinition.output.schema.required = ['kind'];
     };
     const service = new RouterService(h.ctx, h.config); await service[init]();
@@ -252,7 +317,7 @@ test('missing host identity observation, parent catalog and admitted name refuse
     const h=makeHost();
     if(scenario==='catalog')h.ctx.sessionQuery.observeSession=async()=>({header:{id:h.parent.id},[Symbol.dispose](){}});
     if(scenario==='parent-id')h.ctx.sessionQuery.observeSession=async()=>({header:{id:'foreign'},projections:{values:{subagentCatalog:[]}},[Symbol.dispose](){}});
-    if(scenario==='name-parameter')h.ctx.tools.schemas=()=>[{name:'subagent',parameters:{properties:{provider:{},model:{},reasoning_effort:{}}}}];
+    if(scenario==='name-parameter')delete h.nativeDefinition.parameters.properties.name;
     const service=new RouterService(h.ctx,h.config);await service[init]();
     if(scenario==='observer')delete h.ctx.sessionQuery; // Also fence disappearance after startup.
     await assert.rejects(h.definitions.get('routed_subagent').definition.execute(request,h.exec),{code:'NATIVE_IDENTITY_UNAVAILABLE',definitelyNotStarted:true});
@@ -298,7 +363,7 @@ test('guard denial still completes and proves no dispatch; post-dispatch errors 
     const h = makeHost(); const stages = [];
     const result = { isError: true, error: { message: 'denied' }, content: [] };
     const pipeline = {
-      async prepare(exec) { stages.push('prepare'); return { kind: dispatched ? 'dispatch' : 'post-result', exec, result }; },
+      async prepare(exec) { stages.push('prepare'); return { kind: dispatched ? 'dispatch' : 'post-result', exec:{...exec,definition:h.nativeDefinition}, result }; },
       async dispatch() { stages.push('dispatch'); return { kind: 'post-result', result }; },
       async complete(exec, outcome) { stages.push('complete'); return outcome.result; }
     };
@@ -313,9 +378,9 @@ test('disabled plugin hides delegation tools and opens no journal; status remain
   const h = makeHost();
   const disabled = new RouterService(h.ctx, { ui: { schemaVersion:3, enabled:false, candidates:[] } }); await disabled[init]();
   assert.equal(h.definitions.size, 5);
-  assert.equal(h.definitions.get('delegation_config').options.when({agent:h.parent}),true);
-  assert.equal(h.definitions.get('routed_subagent').options.when({agent:h.parent}),false);
-  assert.equal(h.definitions.get('router_status').options.when({agent:h.parent}),true);
+  assert.ok(h.ctx.tools.get('delegation_config',h.parent));
+  assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
+  assert.ok(h.ctx.tools.get('router_status',h.parent));
   assert.equal(disabled.runtime,undefined);
   for(const dispose of h.effects)dispose();
   assert.throws(() => new RouterService(h.ctx, { ui: h.config.ui }), { code: 'AUDIT_PATH' });
@@ -341,9 +406,9 @@ test('plugin registration is root-only, preserves deep-frozen parent, and uses n
   assert.equal(h.services.get('delegationRouter'), service);
   assert.deepEqual([...h.definitions.keys()], ['delegation_config', 'router_status', 'router_reconcile', 'delegation_routes', 'routed_subagent']);
   const registration = h.definitions.get('routed_subagent');
-  assert.equal(registration.options.when({ agent: h.parent }), true);
+  assert.equal(h.ctx.tools.get('routed_subagent',h.parent),registration.definition);
   const child = { id: 'child', session: { header: { parentSession: h.parent.id, origin: 'subagent' } } };
-  assert.equal(registration.options.when({ agent: child }), false);
+  assert.equal(h.ctx.tools.get('routed_subagent',child),undefined);
   assert.throws(() => registration.definition.execute(request, { ...h.exec, agent: child }), { code: 'HOST_EXECUTION_REQUIRED' });
   const before = JSON.stringify(h.parent.options);
   const value = await registration.definition.execute(request, h.exec);
@@ -355,7 +420,7 @@ test('plugin registration is root-only, preserves deep-frozen parent, and uses n
   assert.deepEqual(h.ctx.stages, ['prepare', 'dispatch', 'complete']);
   assert.equal(h.ctx.lastInput.arguments.reasoning_effort, 'low');
   assert.deepEqual(registration.definition.output.render(request, value), [{ type: 'text', text: JSON.stringify(value) }]);
-  assert.ok(h.ctx.projection.key === 'delegationRouterAuthorization');
+  assert.equal(h.ctx.projection,undefined);
   for (const dispose of h.effects) dispose();
 });
 
@@ -382,16 +447,16 @@ test('volatile UI values remain editable while disabled and use pre-save validat
  assert.throws(()=>edit({schemaVersion:3,enabled:true,candidates:[]}),{code:'INVALID_CONFIG'});
  assert.equal(ui.enabled,false);assert.equal(service.runtime,undefined);
  edit({...ui,enabled:true});
- assert.equal(h.definitions.get('routed_subagent').options.when({agent:h.parent}),true);
+ assert.ok(h.ctx.tools.get('routed_subagent',h.parent));
  const result=await h.definitions.get('routed_subagent').definition.execute(request,h.exec);
  assert.equal(result.selected.model,'m');
  assert.throws(()=>edit({...ui,defaultCandidateId:'primary',limits:{maxPendingStarts:1}}),{code:'CONFIG_BUSY'});
  assert.equal(ui.limits,undefined);
  edit({...ui,enabled:false});
- assert.equal(h.definitions.get('routed_subagent').options.when({agent:h.parent}),false);
+ assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
  await h.handlers.get('subagent/end')({id:'child',runId:'epoch',local:true});
  edit({...ui,enabled:true,limits:{maxPendingStarts:1}});
- assert.equal(h.definitions.get('delegation_routes').options.when({agent:h.parent}),true);
+ assert.ok(h.ctx.tools.get('delegation_routes',h.parent));
  for(const dispose of h.effects)dispose();
 });
 
@@ -563,7 +628,7 @@ test('discovery rejects unexpected arguments, nonlive roots and cancellation wit
 test('discovery rechecks cancellation and live root identity after synchronous authorization reads',async()=>{
   for(const action of ['cancel','replace']){
     const h=makeHost(),controller=new AbortController();h.exec.signal=controller.signal;
-    h.ctx.sessionProjections.register=async()=>({stateOf:()=>{if(action==='cancel')controller.abort();else h.ctx.agents.get=()=>undefined;return null;}});
+    h.services.set('subagentModelSelection',{allowedRoutes:()=>{if(action==='cancel')controller.abort();else h.ctx.agents.get=()=>undefined;}});
     const service=new RouterService(h.ctx,h.config);await service[init]();
     await assert.rejects(h.definitions.get('delegation_routes').definition.execute({},h.exec),{code:action==='cancel'?'CANCELLED':'HOST_EXECUTION_REQUIRED'});
     assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(h.ctx.stages,[]);
@@ -575,7 +640,7 @@ test('discovery lists only authorized rows even when configured default is unaut
   const service=new RouterService(h.ctx,h.config);await service[init]();
   const value=await h.definitions.get('delegation_routes').definition.execute({},h.exec);
   assert.equal(value.defaultCandidateId,'primary');assert.deepEqual(value.candidates.map(row=>row.id),['allowed']);assert.equal(h.ctx.metadataLookups,0);
-  const missing=makeHost();missing.ctx.sessionProjections.register=async()=>({stateOf:()=>undefined});
+  const missing=makeHost();missing.services.set('subagentModelSelection',{});
   const other=new RouterService(missing.ctx,missing.config);await other[init]();
   await assert.rejects(missing.definitions.get('delegation_routes').definition.execute({},missing.exec),{code:'AUTHORIZATION_UNAVAILABLE'});
 });
@@ -585,12 +650,7 @@ test('plugin mounts optional bounded root guidance without acquiring runtime on 
   h.services.set('systemPrompt',{section:value=>{sections.push(value);return ()=>removed++;}});
   h.config.ui.enabled=false;
   const service=new RouterService(h.ctx,h.config);await service[init]();
-  const step={agent:h.parent,toolSet:h.exec.toolSet};
-  const schemas=h.ctx.tools.schemas;
-  h.ctx.tools.schemas=(agent,toolSet)=>{
-    assert.equal(agent,step.agent);assert.equal(toolSet,step.toolSet);
-    return [...schemas(),...['routed_subagent','delegation_routes'].filter(name=>h.definitions.get(name).options.when({agent})).map(name=>({name}))];
-  };
+  const step={agent:h.parent,toolStep:h.exec.toolStep};
   assert.equal(sections.length,1);assert.equal(sections[0].text(step),'');assert.equal(service.runtime,undefined);
   const status=await h.definitions.get('router_status').definition.execute({},h.exec);assert.deepEqual(status.decisions,[]);assert.equal(service.manager.journal,undefined);
   h.config.ui.enabled=true;assert.match(sections[0].text(step),/prefer routed_subagent over subagent/);assert.equal(service.runtime,undefined);
@@ -626,7 +686,7 @@ test('fence rejection preserves primary cause and rejected audit despite cleanup
     if(stage==='conclude'){h.ctx.mapResult=result=>({...result,concludesTurn:true});h.exec.concludeTurn=fail;}
     if(stage==='log'){
       const {ToolExecutionPipeline}=await import('@deepseek-ai/dsh-tools/pipeline');
-      service.runtime.invokeNative=createNativeInvoker(h.ctx,new ToolExecutionPipeline(h.ctx),fail);
+      service.runtime.invokeNative=createNativeInvoker(h.ctx,new ToolExecutionPipeline(h.ctx,nativeSource(h.ctx.tools)),fail);
     }
     await assert.rejects(h.definitions.get('routed_subagent').definition.execute(request,h.exec),error=>{
       assert.equal(error.code,'STALE_CONFIG');assert.equal(error.definitelyNotStarted,true);
@@ -645,7 +705,7 @@ test('ordinary guard denial plus postprocessing error still proves no dispatch',
 
 test('bridge rejects asynchronous admission hook instead of silently dispatching',async()=>{
   const h=makeHost(),steps=[];
-  const pipeline={async prepare(input){steps.push('prepare');return {kind:'dispatch',exec:input};},async dispatch(){steps.push('dispatch');throw Error('must not dispatch');},async complete(_exec,outcome){steps.push('complete');return outcome.result;}};
+  const pipeline={async prepare(input){steps.push('prepare');return {kind:'dispatch',exec:{...input,definition:h.nativeDefinition}};},async dispatch(){steps.push('dispatch');throw Error('must not dispatch');},async complete(_exec,outcome){steps.push('complete');return outcome.result;}};
   await assert.rejects(createNativeInvoker(h.ctx,pipeline)(request,h.exec,async()=>{throw Error('late denial');}),{code:'INVALID_ADMISSION_HOOK',definitelyNotStarted:true});
   assert.deepEqual(steps,['prepare','complete']);
 });

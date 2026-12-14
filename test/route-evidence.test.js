@@ -7,7 +7,7 @@ const modules={
  '@deepseek-ai/schemastery':node,
  '@deepseek-ai/cosmokit':'export const isVolatile=()=>false;',
  '@deepseek-ai/dsh-tools':'export const defineTool=x=>x;',
- '@deepseek-ai/dsh-tools/pipeline':'export class ToolExecutionPipeline{}',
+ '@deepseek-ai/dsh-tools/pipeline':'export class AgentToolRegistry{};export class ToolExecutionPipeline{}',
  '@deepseek-ai/dsh-subagent':'export function parentAgentOptionsForDelegation(parent){return parent.session.requestHeader()?.config ?? parent.options}',
  zod:node
 };

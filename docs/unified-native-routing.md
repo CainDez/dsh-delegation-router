@@ -1,6 +1,30 @@
-# 统一原生子智能体与 Agent Teams 选模
+# DSH 0.3.0-rc.2 委派入口与验证边界
 
-状态：插件和隔离宿主实现已通过下述验收。在尚未接入此接口的官方桌面安装版上，原生行为保持不变。宿主基线：DSH `0.2.2-rc.5`（`9c2670d3`）。
+## 当前支持矩阵
+
+| 入口 | 官方 RC2 的行为 |
+| --- | --- |
+| `routed_subagent` | 开启路由，当前主 Agent 的步骤同时准入插件和显式选模的原生 `subagent` 时，精确选档，走原生准备、守卫、派发和完成。仅新建文本子会话。 |
+| 原生 `subagent`、`subagent_fork` | 合法调用继续由宿主选模。当前运行包没有 `registerModelRouteResolver`；即使 fork 的配置能展示更多字段，也不等于会执行插件预设。拒绝不支持的 `candidate_id`、`cwd` 等参数。 |
+| `routed_subagent_fork` | 原版不注册。既要求继承又要求插件指定模型时报告不支持，不静默改用新建。 |
+| Team | 看实际使用的创建入口，不接管任务分配、消息、复用和成员管理。本次没有做完整 Team 工作流验收。 |
+| PTC、受限步骤、其他 Agent | 不从 `run_code` 推断隐藏绑定。缺少同一步的原生定义、定义已替换或当前 Agent 已失效时不派发。 |
+
+关闭开关只停用插件选模，配置、状态、结清仍可用。`nativeSubagentAvailable` / `nativeForkAvailable` 是当前步骤的原生可见性；`nativeRouteResolverAvailable` 只检查可选接口；另看 `nativePresetRouting` / `nativeForkPresetRouting` 和 `routedSubagentAvailable` / `routedForkAvailable`，它们是结构和开关检查，不是实际创建证明。授权以 `subagentModelSelection.allowedRoutes()` 为准；未启用或缺失时仅使用父 Agent 当前路由，非法或读取失败不回退。模型目录和旧回放事件都不授予权限。
+
+## 升级依据及复验
+
+- 按随包升级指南自 `0.2.2-rc.5` 至 RC1 对照实际发行代码，并在 `0.3.0-rc.2` 上复验：`list_agents` 增加容量信息，插件不从列表推断身份；SessionQuery 使用 `observeSession`，核对继承边界、持久化数量和投影 `meta` 的注册、停转与游标状态。测试用 `session-data-persisted`、`session-store` 和 `ctx.agents.create()` 取代已删除的构造入口。
+- 对照工具注册根、工具父调用、模型远程服务及 React 19 变更：用 `AgentToolRegistry`、`ToolStep` 和带 source 的 `ToolExecutionPipeline`；嵌套父调用以实际 RC2 的 `{token, host}` 为准。设置页优先用插件目录 RPC，原生后备走 `remote.models.catalog()`。不捆绑 React，不改配方或桌面安装；Office、CUA、Forge、自建 PTC 运行时等不属于插件调用面。
+- `scripts/verify-host-matrix.js` 的前四项覆盖库/配置、一次性审批与修订保护、目录 RPC、生命周期与冷读、生成的 `models/catalog` 客户端合同。第五项 `scripts/verify-rc1.js` 在独立 Cordis 上挂载发行版服务、原生工具和插件，用宿主选模设置服务的临时授权和离线 LLM 适配器运行，不提供真实账号或远程推理。
+- 第五项对照两个同 ID 档案所在的不同预设，验证限制撤销、授权拒绝、原生 guard 拒绝、成功创建、重复 callId、子作用域隔离和 PTC 根切换。分别核对选中档案、activation 名称与新增 catalog 行、Session 归属、首条适配器请求与首个自有 `request/header`、`subagent/end` 和审计结清。结清不等于任务质量；未知结果不重试。不是桌面插件管理器安装、真实界面或付费模型验收。
+- 2026-12-15 在 DSH `0.3.0-rc.2` 安装包上重跑整矩阵：5/5 通过（hostVersion 0.3.0-rc.2），包含真实 Cordis 激活和首次请求路由。`0.3.0-rc.1 → 0.3.0-rc.2` 的升级指南只列 CUA 内置化，不涉及本插件接口；本版准入声明更新为精确 `0.3.0-rc.2`。
+
+---
+
+## 历史档案：0.2.2-rc.5 统一原生选模实验（以下不适用于 RC2）
+
+以下为旧版配套宿主 `0.2.2-rc.5`（`9c2670d3`）的设计与历史测试记录。仅配合当时的插件源码复现；旧补丁没有移植或验证，禁止用于 RC2 或直接套用到安装目录。
 
 ## 开关与范围
 

@@ -1,5 +1,7 @@
 # Unified delegation — isolated DSH host fixture
 
+**Historical only:** these worktree instructions are for the matching pre-RC1 plugin and 0.2.2-rc.5 sources. Do not apply their patches to RC2. For the current plugin use `node scripts/verify-host-matrix.js /path/to/dsh/package.json 0.3.0-rc.2` as described in the root README.
+
 Run from the plugin checkout with Node 24.9+ and a separate DSH **source worktree**
 whose frozen dependencies are already installed. The default (patched) mode
 requires the native model-route resolver and its in-process fork integration.

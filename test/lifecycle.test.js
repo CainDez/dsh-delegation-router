@@ -6,7 +6,7 @@ const header={id:'child',origin:'subagent',parentSession:'root'};
 const events=[{seq:0,type:'request/header',data:{header:{config:{provider:'p',model:'m',reasoningEffort:'low'}}}},{seq:1,type:'turn/start',data:{turn:1}},{seq:2,type:'turn/end',data:{turn:1,reason:{kind:'completed'}}}];
 function fixture(patch={}) {
  let disposed=0,options;
- const source={source:'prepared',header,inheritedEventCount:0,events,...patch,[Symbol.dispose](){disposed++;}};
+ const source={source:'prepared',header,inheritedEventCount:0,events,persistedEventCount:events.length,...patch,[Symbol.dispose](){disposed++;}};
  const readers=createChildReaders({observeSession:async(id,opt)=>{assert.equal(id,'child');options=opt;return source;}});
  return {readers,source,get disposed(){return disposed;},get options(){return options;}};
 }
@@ -22,7 +22,20 @@ test('cross-parent, wrong id and non-subagent observations reject and release le
  }
 });
 test('missing actual request never falls back to selected or Agent creation options',async()=>{
- const f=fixture({events:[]});assert.equal(await f.readers.readChildRoute(parent,'child'),null);
+  const f=fixture({events:[]});assert.equal(await f.readers.readChildRoute(parent,'child'),null);
+});
+test('RC1 never treats an unknown inherited boundary as the first child request',async()=>{
+  for(const inheritedEventCount of [undefined,-1,0.5,events.length+1]){
+    const f=fixture({inheritedEventCount});
+    await assert.rejects(f.readers.readChildRoute(parent,'child'),{code:'CHILD_EVIDENCE_UNAVAILABLE'});
+    assert.equal(f.disposed,1);
+  }
+});
+test('an inconsistent RC1 parent id cannot settle or consume the matching activation',async()=>{
+  const settled=[],info={id:'child',local:true,runId:'r',parentSessionId:'root'};
+  const handlers=createLifecycleHandlers({getSession:()=>({header}),settle:(...args)=>settled.push(args)});
+  handlers.start(info);await handlers.end({...info,parentSessionId:'foreign'});assert.equal(settled.length,0);
+  await handlers.end(info);assert.equal(settled.length,1);
 });
 test('only root can inspect and evidence reader failures remain explicit',async()=>{
  const f=fixture();await assert.rejects(f.readers.readChildRoute({id:'child',session:{header}},'child'),{code:'ROOT_ONLY'});
@@ -57,6 +70,7 @@ test('lookup/settlement/logger errors are contained without fabricating a parent
  await h.end({id:'child',runId:'e',local:true});assert.equal(errors[0][1],undefined);assert.equal(errors[0][2],'child');
 });
 test('reconciliation proof requires persisted nonresident closed own turn',async()=>{
+ await assert.rejects(fixture({persistedEventCount:2}).readers.readCompletion(parent,'child'),{code:'CHILD_NOT_SETTLED'});
  const f=fixture();assert.deepEqual(await f.readers.readCompletion(parent,'child'),{source:'persisted-turn-end',parentId:'root',childId:'child',startSeq:1,endSeq:2,reason:'completed'});
  for(const patch of [{events:[events[0],events[1],{...events[2],data:{turn:1,reason:{kind:'interrupted'}}}]},{events:[events[0],events[1],{...events[2],data:{turn:1,reason:{kind:'unknown'}}}]},{source:'live'},{events:events.slice(0,-1)},{events:[...events,{seq:3,type:'inbox/enqueue',data:{}}]},{inheritedEventCount:events.length},{events:[events[0],events[1],{...events[2],data:{turn:2,reason:{kind:'completed'}}}]}]){
   const invalid=fixture(patch);await assert.rejects(invalid.readers.readCompletion(parent,'child'),{code:'CHILD_NOT_SETTLED'});assert.equal(invalid.disposed,1);

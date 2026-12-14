@@ -5,6 +5,7 @@ import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import {registryModule} from './registry-fixture.js';
 // Isolated Host API stubs: this suite never loads an installed plugin, edits a
 // profile, creates an audit file, or creates a child. Production code is imported.
 const schema = 'const node=new Proxy(function(){return node},{get(){return node},apply(_target,receiver,args){return receiver===undefined&&args[0]&&typeof args[0]==="object"?args[0]:node}});export default node;export const z=node;';
@@ -14,7 +15,7 @@ const modules = {
   '@deepseek-ai/cosmokit': 'export const isVolatile=()=>false;',
   zod: schema,
   '@deepseek-ai/dsh-tools': 'export const defineTool=value=>value;',
-  '@deepseek-ai/dsh-tools/pipeline': 'export class ToolExecutionPipeline { prepare(){} dispatch(){} complete(){} }',
+  '@deepseek-ai/dsh-tools/pipeline': registryModule+'export class ToolExecutionPipeline { prepare(){} dispatch(){} complete(){} }',
   '@deepseek-ai/dsh-subagent': 'export const parentAgentOptionsForDelegation=parent=>({...parent.session.requestHeader().config});'
 };
 const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -23,7 +24,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
 } });
 after(() => hooks.deregister());
 const { default: RouterService } = await import('../src/plugin.js');
-const { authorizationProjection, createAuthorizationReader } = await import('../src/authorization.js');
+const { createAuthorizationReader } = await import('../src/authorization.js');
 const { compilePluginConfig } = await import('../src/ui-config.js');
 const read = relative => readFile(new URL('../' + relative, import.meta.url), 'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -38,9 +39,9 @@ function host(config = {}) {
   const services = new Map(), tools = new Map(), effects = [];
   const ctx = {
     services, get: name => name === 'profileContext' ? { dir: profileDir } : services.get(name),
-    agents: { get() {} }, tools: { register: (tool, options) => tools.set(tool.name, { tool, options }), executable() {}, schemas() {} },
+    agents: { get() {},list:()=>[] }, tools: { include: source => source.getAll().forEach(tool=>tools.set(tool.name,{tool})),get(){},getAll(){},guard(){},checkGuards(){} },
     llm: { resolveModelInfo() {}, resolveCallConfig() {} }, sessionQuery: { observeSession() {} }, on() {}, effect: fn => effects.push(fn()),
-    sessionProjections: { async register(projection) { ctx.projection = projection; return { stateOf: () => null }; } }
+    sessionProjections: { getProjections(){} }
   };
   const service = new RouterService(ctx, config);
   return { ctx, service, services, tools, dispose() { for (const off of effects.reverse()) off(); } };
@@ -52,7 +53,7 @@ function browserHost() {
   const ctx = {
     configForms: { get: name => { namespaces.push(['form', name]); return form; }, describe: () => ({ async load() {} }) },
     locale: { bind: name => { namespaces.push(['bind', name]); return key => key; }, register: name => { namespaces.push(['locale', name]); return () => {}; } },
-    remote: { $on: () => () => {}, session: { async modelCatalog() { return { ok: true, value: { groups: [], failures: [] } }; } }, settings: { async mutate(name, ops, revision) {
+    remote: { $on: () => () => {}, models: { async catalog() { return { ok: true, value: { groups: [], failures: [] } }; } }, settings: { async mutate(name, ops, revision) {
       mutations.push({ name, ops: copy(ops), revision });
       snapshot = { ...snapshot, revision: revision + 1, value: { ui: copy(ops[0].value) }, user: { ui: copy(ops[0].value) } };
       return { ok: true };
@@ -102,10 +103,10 @@ test('browser saves only the new entry with an single revision-protected UI muta
   editor.dispose(); h.dispose();
 });
 
-test('Cordis service, independent authorization projection and all five baseline public tool names remain aligned', async () => {
+test('Cordis service preserves five public tool names without registering a legacy policy', async () => {
   const h = host(); await h.service[Symbol.for('identity-test-init')]();
   assert.equal(h.services.get('delegationRouter'), h.service); assert.equal(h.services.has('subagentRouter'), false);
-  assert.equal(h.ctx.projection.key, 'delegationRouterAuthorization');
+  assert.equal(h.ctx.projection,undefined);
   assert.deepEqual([...h.tools.keys()].sort(), ['delegation_config', 'delegation_routes', 'routed_subagent', 'router_status', 'router_reconcile'].sort());
   assert.equal(h.service.configuration().policy.enabled, false); assert.equal(Object.hasOwn(h.service.configuration().policy,'teams'), false);
   assert.equal(h.service.manager.status().enabled, false); assert.equal(h.service.manager.journal, undefined);
@@ -123,16 +124,14 @@ test('default audit directory is profile-local while explicit custom audit paths
   assert.equal(explicit.service.manager, undefined); assert.equal(h.service.manager, undefined);
 });
 
-test('authorization uses the first policy event and current parent route', () => {
-  assert.equal(authorizationProjection.key, 'delegationRouterAuthorization');
-  assert.notEqual(authorizationProjection.key, 'subagentModelSelectionPolicy');
+test('authorization uses current host settings or the current parent route', () => {
   const first = { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'authorized', model: 'exact' }] } };
-  const original = copy(first); const state = authorizationProjection.apply(null, first);
-  assert.deepEqual(state, first.data.allowedModels); assert.deepEqual(first, original);
-  assert.equal(authorizationProjection.apply(state, { type: first.type, data: { allowedModels: [{ provider: 'other', model: 'other' }] } }), state);
+  const original = copy(first);
   const parent = { options: Object.freeze({ provider: 'stale', model: 'stale' }), session: { requestHeader: () => ({ config: { provider: 'current', model: 'current' } }) } };
-  assert.deepEqual(createAuthorizationReader({ stateOf: () => null })(parent), [{ provider: 'current', model: 'current' }]);
-  assert.throws(() => createAuthorizationReader({ stateOf: () => undefined })(parent), { code: 'AUTHORIZATION_UNAVAILABLE' });
+  parent.session.events=[first];
+  assert.deepEqual(createAuthorizationReader({get:()=>undefined})(parent), [{ provider: 'current', model: 'current' }]);
+  assert.deepEqual(first,original);
+  assert.throws(() => createAuthorizationReader({get:()=>({})})(parent), { code: 'AUTHORIZATION_UNAVAILABLE' });
 });
 
 

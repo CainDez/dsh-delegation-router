@@ -6,13 +6,14 @@ import { normalizeConfig } from '../src/config.js';
 const candidate=(id,extra={})=>({id,name:'Candidate '+id,provider:'p',model:'m',effort:'low',description:'For bounded text tasks',...extra});
 const policy=()=>normalizeConfig({schemaVersion:3,enabled:true,candidates:[candidate('fast')],defaultCandidateId:'fast'});
 const auth=[{provider:'p',model:'m'}];
-const spawn={name:'subagent',parameters:{properties:{provider:{type:'string'},model:{type:'string'},reasoning_effort:{type:'string'},name:{type:'string'}}}};
+const output={schema:{type:'object',required:['kind','name'],properties:{kind:{type:'string',const:'activation'},name:{type:'string'}}}};
+const spawn={name:'subagent',output,parameters:{properties:{provider:{type:'string'},model:{type:'string'},reasoning_effort:{type:'string'},name:{type:'string'}}}};
 const routed={name:'routed_subagent'},listing={name:'delegation_routes'};
 function fixture(){
   let current={policy:policy()},authorization=auth,disposed=0,admitted=[spawn,routed,listing];const registered=[];
   const agent={id:'root',session:{header:{origin:'root'}}};
-  const step={agent,toolSet:{}};
-  const ctx={get(name){return name==='systemPrompt'?{section(section){registered.push(section);return ()=>disposed++;}}:undefined;},agents:{get:id=>id==='root'?agent:undefined},tools:{schemas:(scope,toolSet)=>scope===agent&&toolSet===step.toolSet?admitted:[]}};
+  const step={scope:agent,toolStep:{agent,declares:entry=>admitted.includes(entry)}};
+  const ctx={get(name){return name==='systemPrompt'?{section(section){registered.push(section);return ()=>disposed++;}}:undefined;},agents:{get:id=>id==='root'?agent:undefined},tools:{get:(name,scope)=>scope===agent?admitted.find(entry=>entry.name===name):undefined}};
   const stop=mountGuidance(ctx,{readConfig:()=>current,readAuthorization:()=>authorization});
   return {ctx,agent,step,registered,stop,setConfig:value=>current=value,setAuth:value=>authorization=value,setTools:value=>admitted=value,disposed:()=>disposed};
 }
@@ -103,7 +104,7 @@ test('stock guidance prefers the routed tool without claiming it can fork',()=>{
 test('stock guidance only offers admitted tools and needs the native explicit route schema',()=>{
   const f=fixture(),text=f.registered[0].text;
   assert.equal(text({agent:f.agent}), '');
-  for(const tools of [[],[routed,listing],[spawn,listing],[routed,{name:'subagent',parameters:{properties:{name:{type:'string'}}}}]]) {
+  for(const tools of [[],[routed,listing],[spawn,listing],[routed,{...spawn,output:undefined}],[routed,{name:'subagent',parameters:{properties:{name:{type:'string'}}}}]]) {
     f.setTools(tools);assert.equal(text(f.step), '');
   }
   f.setTools([spawn,routed]);assert.match(text(f.step),/prefer routed_subagent/);assert.doesNotMatch(text(f.step),/delegation_routes/);
@@ -111,15 +112,14 @@ test('stock guidance only offers admitted tools and needs the native explicit ro
 
 test('fork guidance requires the admitted plugin wrapper and a native preparable fork',()=>{
   const f=fixture(),routedFork={name:'routed_subagent_fork'};
-  const fork={name:'subagent_fork',parameters:{properties:{candidate_id:{type:'string'}}}};
-  f.ctx.tools.executable=()=>({prepareArguments(){}});
+  const fork={name:'subagent_fork',output,parameters:{properties:{name:{type:'string'},candidate_id:{type:'string'}}},prepareArguments(){}};
   mountGuidance(f.ctx,{readConfig:()=>({policy:policy()}),readAuthorization:()=>auth,nativeRouting:true});
   const text=f.registered[1].text;
   for(const tools of [[],[fork],[routedFork],[routedFork,{name:'subagent_fork'}]]) {
     f.setTools(tools);assert.doesNotMatch(text(f.step),/prefer routed_subagent_fork/);
   }
-  f.setTools([routedFork,fork]);
+  f.setTools([routedFork,fork,{...fork,name:'subagent'}]);
   assert.match(text(f.step),/prefer routed_subagent_fork.*does not see the current in-flight turn/);
-  f.ctx.tools.executable=()=>({});
+  delete fork.prepareArguments;
   assert.doesNotMatch(text(f.step),/prefer routed_subagent_fork/);
 });

@@ -60,20 +60,20 @@ function guarded(values, label) {
 const detached = value => JSON.parse(JSON.stringify(value));
 
 try {
-  const mainPath = hostRequire.resolve('@deepseek-ai/dsh-api-session-controller');
-  const {SessionController} = await import(pathToFileURL(mainPath).href);
+  const mainPath = hostRequire.resolve('@deepseek-ai/dsh-api-settings-controller');
+  const {ModelController} = await import(pathToFileURL(mainPath).href);
   const {default: remoteInfo} = await import(pathToFileURL(join(dirname(mainPath), 'typert.remote-client.js')).href);
-  const endpoint = remoteInfo.methods['session/modelCatalog'];
+  const endpoint = remoteInfo.methods['models/catalog'];
   assert.ok(endpoint, 'actual generated public modelCatalog declaration is required');
-  assert.equal(endpoint.service, 'sessionController');
+  assert.equal(endpoint.service, 'modelController');
   assert.deepEqual(endpoint.invocation, {kind: 'direct'});
   assert.deepEqual(endpoint.parameters, []);
   assert.equal(endpoint.result.mode, 'strict');
-  assert.equal(endpoint.result.typeSymbol, '@deepseek-ai/dsh-api-session-controller/types#ModelCatalog');
+  assert.equal(endpoint.result.typeSymbol, '@deepseek-ai/dsh-api-settings-controller/types#ModelCatalog');
   assert.equal(typeof endpoint.result.create, 'function');
   const schema = endpoint.result.create();
   assert.equal(typeof schema.parse, 'function');
-  assert.equal(typeof SessionController.prototype.modelCatalog, 'function');
+  assert.equal(typeof ModelController.prototype.catalog, 'function');
 
   // Capture the existing browser module without apply(), React rendering, any
   // remote service, settings, subscriptions, DOM, or injected live context.
@@ -129,7 +129,7 @@ try {
     const {ctx, calls} = contextFor(providers);
     // Execute the imported, public actual-host method. No constructor/init,
     // extracted function, copied algorithm, app import, Gateway, or liveMount.
-    const value = await SessionController.prototype.modelCatalog.call({ctx});
+    const value = await ModelController.prototype.catalog.call({ctx});
     assert.deepEqual(schema.parse(value), value, 'actual generated schema accepts actual public handler output');
     assert.deepEqual(value.default, selection);
     assert.notEqual(value.default, selection, 'default selection must be detached');
@@ -194,8 +194,8 @@ try {
   assert.deepEqual(selection, {provider: 'deployment-default', model: 'unlisted-default', reasoningEffort: 'unchanged'});
   assert.ok(Object.values(counters).every(value => value === 0), 'no forbidden service or network access');
   console.log(JSON.stringify({
-    actualHostPublicMethod: 'SessionController.prototype.modelCatalog',
-    actualGeneratedEndpoint: 'session/modelCatalog', actualGeneratedResultSchema: true,
+    actualHostPublicMethod: 'ModelController.prototype.catalog',
+    actualGeneratedEndpoint: 'models/catalog', actualGeneratedResultSchema: true,
     actualClientNormalizeCatalog: true, detachedLlmOnly: true, cases: observed,
     malformedReasoningRejected: true, liveCordisMount: false,
     liveRpcResultEnvelopeExecuted: false, profileChanged: false, filesWritten: 0,

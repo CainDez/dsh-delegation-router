@@ -13,6 +13,11 @@ for (const file of sources) {
   assert.equal(result.status, 0, 'Invalid JavaScript: ' + file);
 }
 const pkg = JSON.parse(read('package.json'));
+assert.equal(pkg.engines.dsh,'0.3.0-rc.2');
+assert.equal(pkg.engines.node,'^24.22.3 || >=26.13.1');
+for (const name of ['tools','subagent','typert-protocol']) {
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-'+name],pkg.engines.dsh);
+}
 for (const path of Object.values(pkg.exports).filter(path => !path.includes('*'))) assert.ok(existsSync(resolve(root, path)), 'Missing export: ' + path);
 for (const name of ['zh', 'zh-CN', 'en', 'en-US']) JSON.parse(read('locale/' + name + '.json'));
 const sample = JSON.parse(read('examples/candidates.json'));
@@ -20,7 +25,8 @@ normalizeConfig(sample.ui);
 assert.equal(sample.ui.enabled, false, 'Example must stay opt-in');
 assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-remotes'));
 const client = read('client.js');
-assert.ok(client.includes('this.ctx.remote.session.modelCatalog()'));
+assert.ok(client.includes('this.ctx.remote.models.catalog()'));
+assert.ok(!client.includes('remote.session.modelCatalog'));
 assert.ok(client.includes('window.__ModuleLoader__.load'));
 assert.ok(client.includes("'dsh-delegation-router#delegation-router'"));
 console.log('Syntax, exports, locales, sample and native client bindings verified.');
