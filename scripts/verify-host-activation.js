@@ -1,4 +1,4 @@
-/** Real DSH Cordis, AgentLoop, Session storage and native creation (revalidated on 0.3.0-rc.2). No network adapter. */
+/** Real DSH Cordis, AgentLoop, Session storage and native creation with an offline adapter. */
 import assert from 'node:assert/strict';
 import {createRequire,registerHooks,syncBuiltinESMExports} from 'node:module';
 import {pathToFileURL} from 'node:url';
@@ -13,7 +13,7 @@ import childProcess from 'node:child_process';
 const manifest=resolve(process.argv[2]);
 const {version:hostVersion}=JSON.parse(await readFile(manifest,'utf8'));
 const req=createRequire(manifest);
-const tmp=await mkdtemp(join(tmpdir(),'router-rc1-smoke-'));
+const tmp=await mkdtemp(join(tmpdir(),'router-activation-'));
 const root=new URL('../src/',import.meta.url).href;
 const hook=registerHooks({resolve(specifier,context,next){
   if(context.parentURL?.startsWith(root)&&specifier.startsWith('@deepseek-ai/'))return next(pathToFileURL(req.resolve(specifier)).href,context);
@@ -36,7 +36,7 @@ try {
     async resolveModel(provider,id){return {provider,id,name:id,inputModalities:['text'],context:{contextWindow:100000},reasoning:{efforts:[{id:'low',name:'Low'},{id:'high',name:'High'}],defaultEffort:'low'}};}
     async *stream({provider,model,reasoningEffort}) {
       requests.push({provider,model,effort:reasoningEffort});
-      const text='RC1_OFFLINE_OK';
+      const text='OFFLINE_OK';
       yield {type:'block-start',index:0,blockType:'text'};
       yield {type:'text-delta',index:0,text};
       yield {type:'block-end',index:0,block:{type:'text',text}};
@@ -76,7 +76,7 @@ try {
     const batch=await ctx.tools.execute({agent,toolStep:step,signal:new AbortController().signal,calls:[{type:'tool-call',id,name,arguments:JSON.stringify(args)}]});
     return batch.results[0].result;
   }
-  const task={description:'Offline marker',prompt:'Return RC1_OFFLINE_OK'};
+  const task={description:'Offline marker',prompt:'Return OFFLINE_OK'};
   const status=await call('router_status');
   assert.equal(status.value?.routedSubagentAvailable,true,JSON.stringify(status));
   assert.equal(status.value.nativePresetRouting,false);assert.equal(status.value.nativeForkPresetRouting,false);
@@ -142,6 +142,6 @@ try {
   console.log(JSON.stringify({hostVersion,liveCordisMount:true,realManagerActivation:true,selected,accepted:card.accepted,firstAdapterRequest:requests[0],observed:card.observed,settled:card.settled,records,parentUnchanged:true,ptcRootRefused:true,childToolsIsolated:true,profileChanged:false,...counts,paidCalls:0}));
 } finally {
   await handle?.dispose();await ctx.fiber.dispose();hook.deregister();
-  assert.ok(tmp.startsWith(join(tmpdir(),'router-rc1-smoke-')));
+  assert.ok(tmp.startsWith(join(tmpdir(),'router-activation-')));
   await rm(tmp,{recursive:true,force:true});
 }

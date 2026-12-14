@@ -2,12 +2,6 @@ import { readFileSync, existsSync, mkdirSync, lstatSync, openSync, closeSync, fs
 import { randomUUID } from 'node:crypto';
 import { dirname, isAbsolute } from 'node:path';
 import { fail } from './errors.js';
-export class MemoryJournal {
-  records = [];
-  load() { return structuredClone(this.records); }
-  append(record) { this.records.push(structuredClone(record)); }
-  close() {}
-}
 /** Plugin-only audit journal. Does not edit DSH session files or store prompts. */
 export class FileJournal {
   constructor(file) {

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { singlePreset } from './preset-fixture.js';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
@@ -30,7 +31,7 @@ const nativeCatalog = () => ({
 });
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 function harness(initialUi) {
-  let configuration = { status: 'ready', writable: true, revision: 9, user: {}, value: { ui: copy(initialUi ?? configured()) } };
+  let configuration = { status: 'ready', writable: true, revision: 9, user: {}, value: { ui: singlePreset(initialUi ?? configured()) } };
   const subscriptions = new Map(), events = new Map(), formListeners = new Set(), effects = [], slots = [], mutations = [], rpcArgs = [];
   let response = async () => ok(nativeCatalog());
   const ctx = {
@@ -74,7 +75,7 @@ const settings = (editor, catalog, ui = viewOf(editor)) => flatten(plugin.Router
 // Editors are no longer inline for every row: only the row opened with ui.open shows the catalog panel, the two
 // pickers and their hints, so the first preset row (the one these tests drive) is opened before rendering.
 const page = (editor, catalog, ui = viewOf(editor)) => {
-  const row = editor.candidateRows('preset')[0];
+  const row = editor.candidateRows()[0];
   if (row && ui.getSnapshot().editing?.id !== row.id) ui.open(row);
   return settings(editor, catalog, ui);
 };
@@ -241,17 +242,17 @@ test('unknown persistent candidate fields stay read-only: original viewable, no 
   const h = harness(ui), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   const state = editor.getSnapshot();
   assert.equal(state.invalidSource, true);
-  assert.deepEqual(copy(state.invalidOriginal), ui);
+  assert.deepEqual(copy(state.invalidOriginal), singlePreset(ui));
   const nodes = page(editor, catalog);
   // The alert is one sentence (title + reason) next to the untouched original document.
   assert.ok(nodes.some(node => typeof node === 'string' && node.includes(t('invalidSource'))), t('invalidSource'));
   assert.ok(nodes.some(node => node?.props?.role === 'alert'), 'role=alert');
-  assert.ok(nodes.includes(JSON.stringify(ui, null, 2)));
+  assert.ok(nodes.includes(JSON.stringify(singlePreset(ui), null, 2)));
   assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), false);
   assert.equal(catalog.setEffort(editor, 0, JSON.stringify('brief')), false);
   assert.equal(editor.edit(next => { next.enabled = true; }), false);
   assert.equal(await editor.save(), false); assert.equal(h.mutations.length, 0);
-  assert.deepEqual(copy(h.config().value.ui), ui);
+  assert.deepEqual(copy(h.config().value.ui), singlePreset(ui));
   editor.dispose(); catalog.dispose();
 });
 

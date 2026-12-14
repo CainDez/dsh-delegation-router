@@ -11,7 +11,6 @@ const modules = {
   '@deepseek-ai/cordis': 'export class Service { static init=Symbol.for("router-test-init"); constructor(ctx,name){this.ctx=ctx; ctx.services.set(name,this);} }',
   '@deepseek-ai/schemastery': schemaStub,
   '@deepseek-ai/cosmokit': 'export const isVolatile=x=>!!x&&x.__volatile===true;',
-  zod: schemaStub,
   '@deepseek-ai/dsh-subagent': 'export function parentAgentOptionsForDelegation(parent){ const c=parent.session.requestHeader()?.config; if(!c)return {...parent.options}; const {provider,model,reasoningEffort,...rest}=parent.options; return {...rest,provider:c.provider,model:c.model,...(c.reasoningEffort===undefined?{}:{reasoningEffort:c.reasoningEffort})}; }',
   '@deepseek-ai/dsh-tools': 'export function defineTool(o){const check=s=>{if(!s||typeof s!=="object")return;if(Object.hasOwn(s,"required")&&s.required!==true)throw Error("required must be true or absent");for(const v of Object.values(s))check(v)};check(o.parameters);check(o.output.schema);if(!o.output || !o.output.schema || typeof o.output.render!=="function")throw Error("real output contract required");if(o.parameters.type)throw Error("implicit property map required");return {...o,parameters:{type:"object",properties:o.parameters}};}',
   '@deepseek-ai/dsh-tools/pipeline': registryModule+'export class ToolExecutionPipeline { constructor(ctx,source){this.ctx=ctx;this.source=source;} async prepare(input){input.definition=this.source.get(input.name,input.agent,input.toolStep);this.ctx.stages.push("prepare");this.ctx.lastInput=input;await this.ctx.beforePrepared?.(input);return this.ctx.denied?{kind:"post-result",exec:input,result:{isError:true,error:{message:"guard denied"},content:[]}}:{kind:"dispatch",exec:input};} async dispatch(exec){this.ctx.stages.push("dispatch");try{return {kind:"post-result",result:{isError:false,value:await this.ctx.nativeBody(exec.arguments,exec),content:[{type:"text",text:"native rendered"}]}};}catch(error){return {kind:"post-result",result:{isError:true,error:{message:error.message},content:[]}};}} async complete(exec,outcome){this.ctx.stages.push("complete");await this.ctx.completeHook?.();return this.ctx.mapResult?this.ctx.mapResult(outcome.result):outcome.result;} }'
@@ -73,13 +72,16 @@ function makeHost({ native = true, authorized = null, extraModels = [] } = {}) {
     effect(fn) { effects.push(fn()); },
     nativeBody: async args => {ctx.catalog.push({id:'child',name:args.name});return {kind:'activation',name:args.name};}
   };
-  const config = { ui: { schemaVersion: 3, enabled: true, candidates: [model, ...extraModels], defaultCandidateId:'primary' }, auditFile: path.join(directory, 'audit-' + ++sequence + '.jsonl') };
+  const ui = { schemaVersion: 5, enabled: true, activeConfigId: 'main', configs: [
+    { id: 'main', name: 'Main', candidates: [model, ...extraModels], defaultCandidateId: 'primary' }
+  ] };
+  const config = { ui, auditFile: path.join(directory, 'audit-' + ++sequence + '.jsonl') };
   const exec = { agent: parent, token: Symbol(), toolStep: {agent:parent,declares:entry=>entry===nativeDefinition||entry===definitions.get(entry.name)?.definition}, callId: 'call-' + sequence, rootCallId: 'root', signal: new AbortController().signal, deferContext() {}, concludeTurn() {} };
   return { ctx, parent, config, exec, definitions, handlers, effects, events, services, sessions, nativeDefinition };
 }
 const request = { prompt: 'Independent useful work', description: 'Do useful work' };
 
-test('RC1 admission follows agent identity, captured declarations, changes and PTC-only roots',async()=>{
+test('Tool admission follows agent identity, captured declarations, changes and PTC-only roots',async()=>{
   const h=makeHost(), service=new RouterService(h.ctx,h.config);await service[init]();
   const tools=h.ctx.tools,lookup=tools.get.bind(tools),status=h.definitions.get('router_status').definition;
   assert.equal((await status.execute({},h.exec)).routedSubagentAvailable,true);
@@ -98,15 +100,15 @@ test('RC1 admission follows agent identity, captured declarations, changes and P
   assert.deepEqual(h.ctx.stages,[]);
 });
 
-test('a resolver alone is not native preset or fork support; disabled routing leaves valid native calls alone',async()=>{
-  const h=makeHost();h.ctx.subagents.registerModelRouteResolver=()=>()=>{};
+test('native calls never use the preset, even when a host advertises a custom resolver',async()=>{
+  const h=makeHost();h.ctx.subagents.registerModelRouteResolver=()=>assert.fail('must not install a resolver');
   const fork={...h.nativeDefinition,name:'subagent_fork'};
   const get=h.ctx.tools.get.bind(h.ctx.tools);
   h.ctx.tools.get=(name,agent)=>name===fork.name?fork:get(name,agent);
   h.exec.toolStep.declares=()=>true;
   const service=new RouterService(h.ctx,h.config);await service[init]();
   const status=await get('router_status',h.parent).execute({},h.exec);
-  assert.equal(status.nativeRouteResolverAvailable,true);assert.equal(status.nativePresetRouting,false);
+  assert.equal(Object.hasOwn(status,'nativeRouteResolverAvailable'),false);assert.equal(status.nativePresetRouting,false);
   assert.equal(status.nativeForkAvailable,true);assert.equal(status.nativeForkPresetRouting,false);
   assert.equal(status.routedForkAvailable,false);assert.equal(get('routed_subagent_fork',h.parent),undefined);
   h.config.ui.enabled=false;assert.equal(get('routed_subagent',h.parent),undefined);
@@ -131,7 +133,7 @@ test('guard short circuit mapped to apparent success cannot count as acceptance'
   assert.deepEqual(h.ctx.stages,['prepare','complete']);assert.deepEqual(service.runtime.journal.load().map(r=>r.status),['intent','rejected']);
 });
 
-test('RC1 rejects a replaced live parent and changed settings after asynchronous native preparation',async()=>{
+test('rejects a replaced live parent and changed settings after asynchronous native preparation',async()=>{
   for(const replace of [true,false]){
     const h=makeHost(),service=new RouterService(h.ctx,h.config);await service[init]();
     h.ctx.beforePrepared=async()=>{await Promise.resolve();if(replace)h.ctx.agents.get=()=>({...h.parent});
@@ -142,11 +144,11 @@ test('RC1 rejects a replaced live parent and changed settings after asynchronous
 });
 
 test('fixed candidate discovery and dispatch ignore stale parent creation options',async()=>{
-  const h=makeHost();h.config.ui.candidates=[{id:'review',name:'Review',provider:'p',model:'m',effort:'high'}];h.config.ui.defaultCandidateId='review';
+  const h=makeHost();h.config.ui.configs[0].candidates=[{id:'review',name:'Review',provider:'p',model:'m',effort:'high'}];h.config.ui.configs[0].defaultCandidateId='review';
   const service=new RouterService(h.ctx,h.config);await service[init]();
   const listing=await h.definitions.get('delegation_routes').definition.execute({},h.exec);
   assert.equal(listing.defaultCandidateId,'review');assert.equal(h.ctx.metadataLookups,0);assert.equal(h.ctx.preflights.length,0);
-  assert.deepEqual(listing.candidates[0],h.config.ui.candidates[0]);
+  assert.deepEqual(listing.candidates[0],h.config.ui.configs[0].candidates[0]);
   const result=await h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:listing.policy_revision},h.exec);
   assert.deepEqual(result.selected,{provider:'p',model:'m',effort:'high'});assert.equal(result.parentRouteUnchanged,true);
   assert.equal(h.ctx.lastInput.arguments.provider,'p');assert.equal(h.ctx.lastInput.arguments.model,'m');assert.equal(h.ctx.lastInput.arguments.reasoning_effort,'high');
@@ -162,7 +164,7 @@ test('parent route changes do not rebind a fixed candidate while authorization r
   assert.deepEqual(h.ctx.stages,['prepare','dispatch','complete']);
 });
 
-test('RC1 samples live authorization and never uses stale policy events', () => {
+test('samples live authorization and never uses stale policy events', () => {
   const h=makeHost(),read=createAuthorizationReader(h.ctx);
   const routes=[{provider:'allowed',model:'exact'}];
   h.parent.session.events=[{type:'subagent/model-selection-policy',data:{allowedModels:routes}}];
@@ -376,7 +378,7 @@ test('guard denial still completes and proves no dispatch; post-dispatch errors 
 
 test('disabled plugin hides delegation tools and opens no journal; status remains read-only', async () => {
   const h = makeHost();
-  const disabled = new RouterService(h.ctx, { ui: { schemaVersion:3, enabled:false, candidates:[] } }); await disabled[init]();
+  const disabled = new RouterService(h.ctx, {}); await disabled[init]();
   assert.equal(h.definitions.size, 5);
   assert.ok(h.ctx.tools.get('delegation_config',h.parent));
   assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
@@ -426,7 +428,7 @@ test('plugin registration is root-only, preserves deep-frozen parent, and uses n
 
 test('structured UI configuration mounts the same guarded router and preserves parent options', async () => {
   const h=makeHost();
-  const service=new RouterService(h.ctx,{ui:{schemaVersion:3,enabled:true,candidates:h.config.ui.candidates,defaultCandidateId:'primary'},auditFile:h.config.auditFile});
+  const service=new RouterService(h.ctx,h.config);
   await service[init]();
   assert.equal(service.policy.enabled,true);
   assert.equal(service.policy.defaultCandidateId,'primary');
@@ -439,7 +441,7 @@ test('structured UI configuration mounts the same guarded router and preserves p
 
 test('volatile UI values remain editable while disabled and use pre-save validation before committing',async()=>{
  const h=makeHost();h.ctx.fiber={};
- let ui={schemaVersion:3,enabled:false,candidates:h.config.ui.candidates,defaultCandidateId:'primary'};
+ let ui={...h.config.ui,enabled:false};
  const ref={__volatile:true,get:()=>ui};
  const service=new RouterService(h.ctx,{ui:ref,auditFile:h.config.auditFile});await service[init]();
  assert.equal(service.runtime,undefined);
@@ -450,7 +452,7 @@ test('volatile UI values remain editable while disabled and use pre-save validat
  assert.ok(h.ctx.tools.get('routed_subagent',h.parent));
  const result=await h.definitions.get('routed_subagent').definition.execute(request,h.exec);
  assert.equal(result.selected.model,'m');
- assert.throws(()=>edit({...ui,defaultCandidateId:'primary',limits:{maxPendingStarts:1}}),{code:'CONFIG_BUSY'});
+ assert.throws(()=>edit({...ui,limits:{maxPendingStarts:1}}),{code:'CONFIG_BUSY'});
  assert.equal(ui.limits,undefined);
  edit({...ui,enabled:false});
  assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
@@ -462,7 +464,7 @@ test('volatile UI values remain editable while disabled and use pre-save validat
 
 test('default audit journal is profile-local and is not acquired merely by showing the UI',async()=>{
  const h=makeHost();h.services.set('profileContext',{dir:directory});
- const service=new RouterService(h.ctx,{ui:{schemaVersion:3,enabled:false,candidates:[]}});await service[init]();
+ const service=new RouterService(h.ctx,{});await service[init]();
  assert.equal(service.auditFile,path.join(directory,'delegation-router','audit.jsonl'));
  assert.equal(service.runtime,undefined);
  for(const dispose of h.effects)dispose();
@@ -497,15 +499,15 @@ test('discovery reads one current snapshot and returns detached authorized rows 
   assert.deepEqual(value.candidates,[model]);assert.match(value.eligibility,/No model has been preflighted/);
   for(const key of ['selected','candidateId','routingReason','evidenceStage','catalog'])assert.equal(Object.hasOwn(value,key),false);
   assert.throws(()=>{value.candidates[0].name='changed';},TypeError);value.candidates.push({id:'fake'});
-  assert.deepEqual((await list()).candidates,[model]);assert.equal(h.config.ui.candidates[0].name,'Fast');
-  assert.equal(service.runtime,undefined);assert.equal(service.manager.journal,undefined);assert.equal(service.manager.inFlight,0);assert.equal(service.manager.calls.size,0);assert.equal(service.manager.latest.size,0);
+  assert.deepEqual((await list()).candidates,[model]);assert.equal(h.config.ui.configs[0].candidates[0].name,'Fast');
+  assert.equal(service.runtime,undefined);assert.equal(service.manager.journal,undefined);assert.equal(service.manager.inFlight,0);assert.equal(service.manager.calls.size,0);assert.equal(service.manager.pending(),false);
   assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(h.ctx.stages,[]);
   await assert.rejects(access(h.config.auditFile+'.lock'),{code:'ENOENT'});
 });
 
 test('unavailable catalog and unsupported default effort do not prevent listing but still refuse creation',async()=>{
   for(const unavailable of [false,true]){
-    const h=makeHost();h.config.ui.candidates=[{...model,effort:'unsupported'}];
+    const h=makeHost();h.config.ui.configs[0].candidates=[{...model,effort:'unsupported'}];
     const service=new RouterService(h.ctx,h.config);await service[init]();
     if(unavailable)h.ctx.llm.resolveModelInfo=async()=>undefined;
     const value=await h.definitions.get('delegation_routes').definition.execute({},h.exec);
@@ -519,7 +521,7 @@ test('cold discovery revision is the creation revision and stale listing cannot 
   const h=makeHost();h.config.ui.enabled=false;const service=new RouterService(h.ctx,h.config);await service[init]();h.config.ui.enabled=true;
   const list=()=>h.definitions.get('delegation_routes').definition.execute({},h.exec);
   const first=await list();assert.equal(service.runtime,undefined);assert.equal(first.policy_revision,service.manager.status().configuredRevision);
-  h.config.ui.candidates=[{...model,name:'Updated'}];const latest=await list();assert.notEqual(latest.policy_revision,first.policy_revision);assert.equal(service.runtime,undefined);
+  h.config.ui.configs[0].candidates=[{...model,name:'Updated'}];const latest=await list();assert.notEqual(latest.policy_revision,first.policy_revision);assert.equal(service.runtime,undefined);
   await assert.rejects(h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:first.policy_revision},h.exec),{code:'STALE_POLICY'});
   assert.equal(service.runtime.revision,latest.policy_revision);assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.stages,[]);
   const result=await h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:latest.policy_revision},{...h.exec,callId:'fresh'});
@@ -712,7 +714,7 @@ test('bridge rejects asynchronous admission hook instead of silently dispatching
 
 test('null candidate cannot silently inherit parent effort on the same native route',async()=>{
  for(const when of ['initial','after-prepare']){
-  const h=makeHost();h.config.ui.candidates=h.config.ui.candidates.map(p=>({...p,effort:null}));
+  const h=makeHost();h.config.ui.configs[0].candidates=h.config.ui.configs[0].candidates.map(p=>({...p,effort:null}));
   h.ctx.llm.resolveModelInfo=async()=>({inputModalities:['text'],contextWindow:200000});
   const inherited=()=>({config:{provider:'p',model:'m',reasoningEffort:'high'}});
   if(when==='initial')h.parent.session.requestHeader=inherited;

@@ -33,14 +33,15 @@ syncBuiltinESMExports();
 
 const source=new URL('../src/',import.meta.url).href;
 const hook=registerHooks({resolve(specifier,context,next){
- if(context.parentURL?.startsWith(source)&&(specifier.startsWith('@deepseek-ai/')||specifier==='zod'))return next(pathToFileURL(hostRequire.resolve(specifier)).href,context);
+ if(context.parentURL?.startsWith(source)&&specifier.startsWith('@deepseek-ai/'))return next(pathToFileURL(hostRequire.resolve(specifier)).href,context);
  return next(specifier,context);
 }});
 const tmp=await mkdtemp(join(root,'.host-api-check-'));
 const cleanup=[];
 try {
  const {default:Router}=await import('../src/plugin.js');
- const {RouterConfig,compilePluginConfig}=await import('../src/ui-config.js');
+ const {RouterConfig}=await import('../src/ui-config.js');
+ const {compilePluginConfig}=await import('../src/config.js');
  const {Service}=await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/cordis')).href);
  const {createVolatile,isVolatile}=await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/cosmokit')).href);
  assert.equal(RouterConfig.dict.ui.meta.volatile,true);
@@ -48,7 +49,7 @@ try {
  const unwrap=config=>Object.fromEntries(Object.entries(config).map(([k,v])=>[k,isVolatile(v)?v.get():v]));
  const base=JSON.parse(await readFile(join(root,'examples/candidates.json'),'utf8'));
  const emptyEntry=compilePluginConfig(unwrap(RouterConfig({})));
- assert.equal(emptyEntry.policy.schemaVersion,3);assert.equal(emptyEntry.policy.enabled,false);assert.deepEqual(emptyEntry.policy.candidates,[]);
+ assert.equal(emptyEntry.policy.enabled,false);assert.deepEqual(emptyEntry.policy.candidates,[]);
   const parent=Object.freeze({id:'detached-root',options:Object.freeze({provider:'unchanged-parent',model:'unchanged-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'unchanged-parent',model:'unchanged-model',reasoningEffort:'high'})}});
  const {createLifecycleEmitter}=await import(new URL('./types/lifecycle.js',pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-subagent'))).href);
  const results=[];
@@ -64,7 +65,7 @@ try {
   const status=await registered.find(t=>t.name==='router_status').execute({}, {agent:parent});
   assert.deepEqual(status.parentRoute,{provider:'unchanged-parent',model:'unchanged-model',effort:'high'});
   assert.deepEqual(registered.map(t=>t.name),['delegation_config','router_status','router_reconcile','delegation_routes','routed_subagent']);
-  assert.throws(()=>handlers.get('internal/config')(fiber,()=>({ui:{schemaVersion:3,enabled:true,candidates:[]},auditFile:compiled.auditFile})),{code:'INVALID_CONFIG'});
+  assert.throws(()=>handlers.get('internal/config')(fiber,()=>({ui:{...base.ui,enabled:true,configs:[]},auditFile:compiled.auditFile})),{code:'INVALID_CONFIG'});
   assert.equal(instance.configuration().policy.enabled,true);
   instance.manager.inFlight++;
   assert.throws(()=>handlers.get('internal/config')(fiber,()=>({...base,ui:{...base.ui,enabled:true,limits:{maxPendingStarts:1}},auditFile:compiled.auditFile})),{code:'CONFIG_BUSY'});
@@ -94,7 +95,7 @@ try {
  // route is the captured parent request route, so this candidate is deliberately equal to it.
  const rootParent={id:'detached-fixed-root',options:Object.freeze({provider:'stale-created',model:'stale-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'max'})}};
  const fixedCandidate={id:'candidate-main',name:'Main analysis',provider:'openai-codex',model:'gpt-6.1-sol',effort:'high',description:'Exact fixed route checked against current host metadata'};
- const fixedConfig={ui:{schemaVersion:3,enabled:true,candidates:[fixedCandidate],defaultCandidateId:'candidate-main'},auditFile:join(tmp,'fixed-candidate.jsonl')};
+ const fixedConfig={ui:{schemaVersion:5,enabled:true,activeConfigId:'fixed',configs:[{id:'fixed',name:'Fixed',candidates:[fixedCandidate],defaultCandidateId:'candidate-main'}]},auditFile:join(tmp,'fixed-candidate.jsonl')};
  const fixedTools=[];const resolved=[];const preflights=[];
  const fixedCtx={sessionQuery:{observeSession(){assert.fail('No live session');}},agents:{get:id=>id===rootParent.id?rootParent:undefined},llm:{async resolveModelInfo(provider,model){resolved.push({provider,model});return {provider,model,inputModalities:['text'],contextWindow:200000,reasoning:{efforts:[{id:'low'},{id:'high'},{id:'max'}]}};},async resolveCallConfig(options){preflights.push(options);return options;}},get:()=>undefined,on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}}};
   attachRegistry(fixedCtx,rootParent,fixedTools);

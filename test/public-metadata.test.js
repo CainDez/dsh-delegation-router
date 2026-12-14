@@ -34,12 +34,13 @@ test('shipped user documentation has no broken relative Markdown links', async (
   }
 });
 
-test('README documents packaging and versioned remote installation', async () => {
+test('README documents local installation and verification for the declared host and example', async () => {
   const text = await read('README.md');
+  const sample = JSON.parse(await read('examples/candidates.json'));
+  assert.ok(text.includes('插件 → 添加插件'));
+  assert.ok(text.includes(`ui.schemaVersion: ${sample.ui.schemaVersion}`));
+  assert.ok(text.includes(`node scripts/verify-host-matrix.js /path/to/dsh/package.json ${manifest.engines.dsh}`));
   assert.ok(text.includes('npm pack --ignore-scripts'));
-  assert.ok(text.includes('node scripts/verify-pack.js ./dsh-delegation-router-' + manifest.version + '.tgz'));
-  assert.ok(text.includes('安装本地构建的 `v' + manifest.version + '`'));
-  // The public install command must point to an actual release, not an unpublished local build.
-  const archive = 'https://github.com/CainDez/dsh-delegation-router/releases/download/v0.14.0/dsh-delegation-router-0.14.0.tgz';
-  assert.ok(text.includes('dsh plugin --profile desktop add ' + archive));
+  assert.match(text, /^node scripts\/verify-pack\.js$/m);
+  assert.doesNotMatch(text, /releases\/download\//);
 });

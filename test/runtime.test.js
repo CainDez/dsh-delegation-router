@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SubagentRouter, normalizeRequest, normalizeMetadata } from '../src/runtime.js';
-import { MemoryJournal } from '../src/journal.js';
+import { normalizeRequest } from '../src/runtime.js';
+import { LiveRouter } from '../src/live-router.js';
+import { normalizePolicy } from '../src/config.js';
+import { MemoryJournal } from './memory-journal.js';
 
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 function deepFreeze(value) { if (value && typeof value === 'object') { for (const child of Object.values(value)) deepFreeze(child); Object.freeze(value); } return value; }
@@ -13,13 +15,15 @@ const auth = ids => ids.map(id => ({ provider: 'provider-' + id, model: 'model-'
 function fixture(overrides = {}) {
   const calls = [], parent = makeParent(), journal = overrides.journal ?? new MemoryJournal();
   const { config: configExtra, ...dependencies } = overrides;
-  const router = new SubagentRouter({
-    config: { schemaVersion: 3, enabled: true, candidates: [candidate('a'), candidate('b')], defaultCandidateId:'a', ...configExtra },
+  const policy = normalizePolicy({ enabled: true, candidates: [candidate('a'), candidate('b')], defaultCandidateId:'a', ...configExtra });
+  const router = new LiveRouter({
+    readConfig: () => ({ policy }), createJournal: () => journal,
     resolveModel: async () => structuredClone(metadata), readAuthorization: () => auth(['a', 'b']),
     preflight: async () => {}, invokeNative: async args => { calls.push(args); return { kind: 'activation', childId: 'child-' + calls.length }; },
-    journal, estimateContext: () => 100,
+    estimateContext: () => 100,
     ...dependencies,
   });
+  if (policy.enabled) router.ensure();
   return { router, calls, parent, journal };
 }
 const exec = (callId, signal) => ({ callId, signal });
@@ -162,14 +166,22 @@ test('terminal lifecycle event arriving before creation receipt is reconciled wi
   await router.run(f.parent, request(), exec('one'));
   assert.deepEqual(f.journal.load().map(r => r.status), ['intent', 'accepted', 'settled']);
   await router.run(f.parent, request(), exec('two'));
-  assert.equal(router.ledger.state(f.parent.id).active.size, 0);
+  assert.equal(router.runtime.ledger.state(f.parent.id).active.size, 0);
 });
 
 test('audit write failure before intent publication never invokes native creation', async () => {
   const journal = new MemoryJournal(); journal.append = () => { throw Object.assign(new Error('disk full'), { code: 'AUDIT_IO' }); };
   const f = fixture({ journal });
   await assert.rejects(f.router.run(f.parent, request(), exec('one')), { code: 'AUDIT_IO' });
-  assert.equal(f.calls.length, 0); assert.equal(f.router.ledger.state(f.parent.id).pending, 0);
+  assert.equal(f.calls.length, 0); assert.equal(f.router.runtime.ledger.state(f.parent.id).pending, 0);
+});
+
+test('an immutable native error cannot prevent unknown settlement or allow another creation', async () => {
+  const failure = Object.freeze(new Error('lost response'));
+  const f = fixture({ invokeNative: async () => { throw failure; } });
+  await assert.rejects(f.router.run(f.parent, request(), exec('first')), error => error === failure);
+  assert.deepEqual(f.journal.load().map(record => record.status), ['intent', 'unknown']);
+  await assert.rejects(f.router.run(f.parent, request(), exec('second')), { code: 'RECOVERY_REQUIRED' });
 });
 
 test('audit failure after native publication is conservative unknown and never opens retry capacity', async () => {
@@ -211,7 +223,7 @@ test('closed, stale-policy, subagent-origin and pre-aborted requests fail before
   const abort = new AbortController(); abort.abort();
   await assert.rejects(f.router.run(f.parent, request(), exec('cancelled', abort.signal)), { code: 'CANCELLED' });
   f.router.close();
-  await assert.rejects(f.router.run(f.parent, request(), exec('closed')), { code: 'ROUTER_DISABLED' });
+  assert.throws(() => f.router.run(f.parent, request(), exec('closed')), { code: 'ROUTER_DISABLED' });
   assert.equal(f.calls.length, 0);
 });
 
@@ -220,7 +232,7 @@ test('settlement audit failure pauses internally, snapshots unknown, and duplica
   journal.append=record=>{if(record.status==='settled'){settlementWrites++;throw Object.assign(new Error('fsync failure'),{code:'AUDIT_IO'});}append(record);};
   const f=fixture({journal});const result=await f.router.run(f.parent,request(),exec('one'));
   assert.throws(()=>f.router.settle(f.parent.id,result.childId),{code:'AUDIT_IO'});
-  assert.equal(f.router.ledger.state(f.parent.id).paused,true);
+  assert.equal(f.router.runtime.ledger.state(f.parent.id).paused,true);
   f.router.settle(f.parent.id,result.childId);assert.equal(settlementWrites,1);
   const [snapshot]=await f.router.decisions(f.parent);assert.equal(snapshot.status,'unknown');assert.equal(snapshot.settled,false);
   await assert.rejects(f.router.run(f.parent,request(),exec('two')),{code:'RECOVERY_REQUIRED'});
@@ -236,14 +248,14 @@ test('concurrent end-before-receipt events remain isolated by exact parent and c
   b.resolve();await two;a.resolve();await one;
   f.router.settle(f.parent.id,'c1');f.router.settle(f.parent.id,'c2');
   assert.deepEqual(f.journal.load().map(r=>r.status),['intent','intent','accepted','settled','accepted','settled']);
-  assert.equal(f.router.ledger.state(f.parent.id).active.size,0);
+  assert.equal(f.router.runtime.ledger.state(f.parent.id).active.size,0);
 });
 
 test('native activation without a nonempty bounded identity remains unknown', async () => {
   for(const childId of ['', ' ', 'x'.repeat(501)]) {
     const f=fixture({invokeNative:async()=>({kind:'activation',childId})});
     await assert.rejects(f.router.run(f.parent,request(),exec('empty')),{code:'START_UNKNOWN'});
-    assert.equal(f.router.ledger.state(f.parent.id).paused,true);
+    assert.equal(f.router.runtime.ledger.state(f.parent.id).paused,true);
   }
 });
 
@@ -312,14 +324,14 @@ test('unknown or malformed metadata never manufactures no-effort support or invo
     const f=fixture({config:{candidates:[candidate('a',{effort:null})]},resolveModel:async()=>info});
     await assert.rejects(f.router.run(f.parent,request(),exec('no-fabrication')),{code:'NO_ROUTE'});assert.equal(f.calls.length,0);
   }
-  assert.equal(invoked,0);assert.equal(normalizeMetadata({}).reasoning,undefined);
+  assert.equal(invoked,0);
 });
 test('authorization loss after intent is rejected without native effects or replay',async()=>{
   let allowed=auth(['a','b']);const journal=new MemoryJournal(),append=journal.append.bind(journal);
   journal.append=record=>{append(record);if(record.status==='intent')allowed=auth(['b']);};
   const f=fixture({journal,readAuthorization:()=>allowed});const run=f.router.run(f.parent,request(),exec('lost-after-intent'));
   await assert.rejects(run,{code:'STALE_AUTHORIZATION'});assert.equal(f.router.run(f.parent,request(),exec('lost-after-intent')),run);
-  assert.equal(f.calls.length,0);assert.deepEqual(journal.load().map(row=>row.status),['intent','rejected']);assert.equal(f.router.ledger.state(f.parent.id).paused,false);
+  assert.equal(f.calls.length,0);assert.deepEqual(journal.load().map(row=>row.status),['intent','rejected']);assert.equal(f.router.runtime.ledger.state(f.parent.id).paused,false);
 });
 test('invalid audit formats are rejected without mutation or attempting a new child',()=>{
   for(const old of [{kind:'teammate'},{kind:'subagent',candidateId:'a',unexpected:true}]){
@@ -335,8 +347,8 @@ test('read-only decisions preserve recorded candidate identities and never reint
   journal.append({...base,status:'intent',time:1});journal.append({...base,status:'accepted',childId:'old-child',time:2});
   const before=structuredClone(journal.load());const f=fixture({journal,readChildRoute:async()=>{throw Object.assign(Error('foreign'),{code:'CHILD_SCOPE'});}});
   for(let i=0;i<2;i++){const [card]=await f.router.decisions(f.parent);assert.equal(card.status,'unknown');assert.equal(card.accepted,true);assert.equal(card.settled,false);assert.equal(card.observed,null);}
-  assert.deepEqual(journal.load(),before);assert.equal(f.router.ledger.state(f.parent.id).paused,true);
+  assert.deepEqual(journal.load(),before);assert.equal(f.router.runtime.ledger.state(f.parent.id).paused,true);
   await assert.rejects(f.router.run(f.parent,request(),exec('paused')),{code:'RECOVERY_REQUIRED'});assert.equal(f.calls.length,0);
   const off=fixture({config:{enabled:false,candidates:[],defaultCandidateId:undefined}});assert.deepEqual(await off.router.decisions(off.parent),[]);
-  await assert.rejects(off.router.run(off.parent,request(),exec('off')),{code:'ROUTER_DISABLED'});assert.deepEqual(off.journal.load(),[]);
+  assert.throws(()=>off.router.run(off.parent,request(),exec('off')),{code:'ROUTER_DISABLED'});assert.deepEqual(off.journal.load(),[]);
 });

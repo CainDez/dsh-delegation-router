@@ -24,14 +24,14 @@ test('cross-parent, wrong id and non-subagent observations reject and release le
 test('missing actual request never falls back to selected or Agent creation options',async()=>{
   const f=fixture({events:[]});assert.equal(await f.readers.readChildRoute(parent,'child'),null);
 });
-test('RC1 never treats an unknown inherited boundary as the first child request',async()=>{
+test('an unknown inherited boundary is not the first child request',async()=>{
   for(const inheritedEventCount of [undefined,-1,0.5,events.length+1]){
     const f=fixture({inheritedEventCount});
     await assert.rejects(f.readers.readChildRoute(parent,'child'),{code:'CHILD_EVIDENCE_UNAVAILABLE'});
     assert.equal(f.disposed,1);
   }
 });
-test('an inconsistent RC1 parent id cannot settle or consume the matching activation',async()=>{
+test('an inconsistent parent id cannot settle or consume the matching activation',async()=>{
   const settled=[],info={id:'child',local:true,runId:'r',parentSessionId:'root'};
   const handlers=createLifecycleHandlers({getSession:()=>({header}),settle:(...args)=>settled.push(args)});
   handlers.start(info);await handlers.end({...info,parentSessionId:'foreign'});assert.equal(settled.length,0);

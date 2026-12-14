@@ -1,6 +1,6 @@
 {
   "name": "dsh-delegation-router",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "private": true,
   "repository": {
     "type": "git",
@@ -39,7 +39,6 @@
     "cordis.patch.yml",
     "client.js",
     "README.md",
-    "docs/unified-native-routing.md",
     "LICENSE"
   ],
   "scripts": {

@@ -12,22 +12,20 @@ export function nativeSource(tools, registry) {
   const get = (name, agent, step) => {
     const native = admitted(tools, name, agent, step);
     if (!native || !registry) return native;
-    // RC1 asks again at the actual body boundary, after around-hooks.
+    // The pipeline asks again at the actual body boundary, after around-hooks.
     const wrapper = admitted(tools, 'routed_' + name, agent, step);
     return wrapper && wrapper === registry.get(wrapper.name,agent) ? native : undefined;
   };
   return {get, reject: exec => get(exec.name,exec.agent,exec.toolStep) ? undefined : new Error('Native tool not admitted in this step')};
 }
 
-export function supportsRoute(entry, fork=false) {
-  const params=entry?.parameters?.properties;
-  return params?.name?.type==='string' && (fork
-    ? params.candidate_id?.type==='string' && typeof entry.prepareArguments==='function'
-    : ['provider','model','reasoning_effort'].every(key=>params[key]?.type==='string'));
+function supportsRoute(entry) {
+  const params = entry?.parameters?.properties;
+  return ['name', 'provider', 'model', 'reasoning_effort'].every(key => params?.[key]?.type === 'string');
 }
 
-export function creationAvailable(entry, fork=false) {
-  if (!supportsRoute(entry,fork)) return false;
+export function creationAvailable(entry) {
+  if (!supportsRoute(entry)) return false;
   try { assertActivationOutput(entry); return true; } catch { return false; }
 }
 
@@ -85,8 +83,8 @@ async function activationIdentity(ctx, exec, value, previous, requestedName) {
 
 /** Same admitted definitions and staged pipeline as native/PTC; never calls execute directly. */
 export function createNativeInvoker(ctx, pipeline, logNested = async () => {}) {
-  return async (args, exec, beforeDispatch, {fork=false}={}) => {
-    const toolName = fork ? 'subagent_fork' : 'subagent';
+  return async (args, exec, beforeDispatch) => {
+    const toolName = 'subagent';
     if (!exec.agent || typeof exec.token!=='symbol' || exec.toolStep?.agent!==exec.agent || !exec.signal || !exec.callId) rejectBeforeStart('HOST_EXECUTION_REQUIRED', 'A prepared parent tool execution is required');
     if (Object.hasOwn(args,'cwd')) rejectBeforeStart('INVALID_REQUEST','Delegation cwd is unsupported');
     let native;
@@ -95,11 +93,7 @@ export function createNativeInvoker(ctx, pipeline, logNested = async () => {}) {
     if (!native) rejectBeforeStart('NATIVE_TOOL_UNAVAILABLE', 'Native ' + toolName + ' is not admitted; do not bypass Team or scope restrictions');
     const params = native.parameters?.properties;
     if (params?.name?.type !== 'string' && params?.provider) rejectBeforeStart('NATIVE_IDENTITY_UNAVAILABLE', 'Native tool must admit an exact requested child name');
-    if (fork) {
-      if (!supportsRoute(native,true) || !beforeDispatch) {
-        rejectBeforeStart('NATIVE_FORK_ROUTING_UNAVAILABLE', 'Native fork cannot apply a candidate before approval; no child was created');
-      }
-    } else if (!supportsRoute(native)) {
+    if (!supportsRoute(native)) {
       rejectBeforeStart('NATIVE_MODEL_SELECTION_DISABLED', 'Native subagent does not expose explicit child routing');
     }
     assertActivationOutput(native);
@@ -121,10 +115,10 @@ export function createNativeInvoker(ctx, pipeline, logNested = async () => {}) {
       if (prepared.kind === 'dispatch') {
         try {
           const current = admitted(ctx.tools,toolName,exec.agent,exec.toolStep);
-          if (current !== native || prepared.exec.definition!==native || !supportsRoute(current,fork)) rejectBeforeStart('NATIVE_TOOL_CHANGED', 'Native subagent definition changed during preparation; no child was created');
+          if (current !== native || prepared.exec.definition!==native || !supportsRoute(current)) rejectBeforeStart('NATIVE_TOOL_CHANGED', 'Native subagent definition changed during preparation; no child was created');
           assertActivationOutput(current);
           if (prepared.exec.arguments?.name !== requestedName) rejectBeforeStart('NATIVE_TOOL_CHANGED', 'Native preparation changed the bound child name');
-          for (const key of fork ? ['candidate_id'] : ['provider','model','reasoning_effort']) {
+          for (const key of ['provider','model','reasoning_effort']) {
             if (prepared.exec.arguments?.[key] !== args[key]) rejectBeforeStart('NATIVE_ROUTE_CHANGED','Native preparation changed the selected child route');
           }
           const checked = beforeDispatch?.(prepared.exec);
@@ -165,7 +159,6 @@ export function createNativeInvoker(ctx, pipeline, logNested = async () => {}) {
       if (!dispatched) error.definitelyNotStarted = true;
       throw error;
     }
-    try { return await activationIdentity(ctx, exec, result.value, previous, requestedName); }
-    catch (error) { if (!dispatched && error && typeof error === 'object') error.definitelyNotStarted = true; throw error; }
+    return activationIdentity(ctx, exec, result.value, previous, requestedName);
   };
 }

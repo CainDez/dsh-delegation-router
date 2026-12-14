@@ -23,7 +23,7 @@ const native = () => ({ groups: [{ id: 'p', models: [
   { id: 'plain' }
 ] }], failures: [] });
 async function harness(testContext, overrides = {}) {
-  const ui = { schemaVersion: 5, enabled: true, candidates: [{ id: 'retired', name: 'Old pool', ...low }], activeConfigId: 'a',
+  const ui = { schemaVersion: 5, enabled: true, activeConfigId: 'a',
     limits: { ...copy(plugin.emptyDraft().limits), maxActivePerModel: 3 }, configs: [
       { id: 'a', name: 'Alpha preset', candidates: [{ id: 'old', name: 'Existing', ...low, description: 'Keep until confirmed' }], defaultCandidateId: 'old' },
       { id: 'b', name: 'Beta preset', candidates: [{ id: 'beta', name: 'Other preset profile', ...high, description: 'Never overwrite' }], defaultCandidateId: 'beta' }

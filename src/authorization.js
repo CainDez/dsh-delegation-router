@@ -20,8 +20,7 @@ export function parentRouteSnapshot(parent) {
   const options=parentAgentOptionsForDelegation(parent);
   return { provider:options.provider ?? null,model:options.model ?? null,effort:options.reasoningEffort ?? null };
 }
-// RC1 keeps old policy events for replay only. Match tool-subagent's live
-// setting, including its distinction between disabled and malformed settings.
+// Only live settings grant access. Disabled is distinct from malformed.
 export function createAuthorizationReader(ctx) {
   return parent => {
     const selection = ctx.get('subagentModelSelection');

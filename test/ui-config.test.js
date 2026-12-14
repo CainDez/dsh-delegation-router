@@ -1,20 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { normalizeConfig } from '../src/config.js';
+import { compilePluginConfig, normalizePolicy } from '../src/config.js';
 import { LiveRouter } from '../src/live-router.js';
-import { MemoryJournal } from '../src/journal.js';
+import { MemoryJournal } from './memory-journal.js';
 
 // Shell Node cannot read Electron's app.asar. This structural mock only loads the
 // module; compiler tests below exercise the real implementation, not a mock.
 const mockSource = 'function node(type, fields = {}) { const value = { type, meta: {}, ...fields }; for (const name of ["default", "description", "required", "step", "min", "max", "volatile"]) value[name] = function(arg = true) { const meta = { ...this.meta, [name]: arg }; if (name === "default" && arguments.length === 1) meta[name] = arguments[0]; return { ...this, meta }; }; return value; } export default { object: dict => node("object", { dict }), array: inner => node("array", { inner }), union: values => node("union", { list: values.map(value => typeof value === "object" ? value : node("const", { value })) }), string: () => node("string"), number: () => node("number"), boolean: () => node("boolean"), any: () => node("any") };';
 const mockUrl = 'data:text/javascript,' + encodeURIComponent(mockSource);
 const hook = registerHooks({ resolve(specifier, context, next) { return specifier === '@deepseek-ai/schemastery' ? { url: mockUrl, shortCircuit: true } : next(specifier, context); } });
-let RouterConfig, compilePluginConfig;
-try { ({ RouterConfig, compilePluginConfig } = await import('../src/ui-config.js')); } finally { hook.deregister(); }
+let RouterConfig;
+try { ({ RouterConfig } = await import('../src/ui-config.js')); } finally { hook.deregister(); }
 
 const candidate = (id = 'fast', effort = 'low') => ({ id, name: id, provider: 'p', model: 'm', effort, description: '' });
-const ui = extra => ({ schemaVersion: 3, enabled: true, candidates: [candidate(), candidate('deep', 'high')], defaultCandidateId: 'fast', ...extra });
+const ui = ({ enabled = true, limits, ...preset } = {}) => ({ schemaVersion: 5, enabled, limits, activeConfigId: 'main', configs: [
+  { id: 'main', name: 'Main', candidates: [candidate(), candidate('deep', 'high')], defaultCandidateId: 'fast', ...preset }
+] });
 const invalid = raw => assert.throws(() => compilePluginConfig(raw), { code: 'INVALID_CONFIG' });
 function freeze(value) { if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); } return value; }
 
@@ -31,8 +33,7 @@ test('native schema exposes only the ui entry and auditFile; ui stays volatile r
 
 test('schema describes fixed candidates and the required schema version', () => {
   assert.match(RouterConfig.dict.ui.meta.description, /候选/);
-  assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 3/);
-  assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 4/);
+  assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /schemaVersion [34]/);
   assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 5/);
   assert.match(RouterConfig.dict.ui.meta.description, /delegation_config/);
   assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /生成草稿|草稿池/);
@@ -40,11 +41,11 @@ test('schema describes fixed candidates and the required schema version', () => 
   assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /policy|别名/);
 });
 
-test('the absent entry initializes a fresh empty v3 configuration; explicit empty sources reject', () => {
+test('the absent entry initializes a fresh empty configuration; explicit empty sources reject', () => {
   for (const raw of [undefined, {}, { ui: undefined }, { ui: undefined, auditFile: undefined }]) {
     const result = compilePluginConfig(raw);
-    assert.deepEqual(result.policy, normalizeConfig());
-    assert.equal(result.policy.schemaVersion, 3); assert.equal(result.policy.enabled, false);
+    assert.deepEqual(result.policy, normalizePolicy());
+    assert.equal(result.policy.enabled, false);
     assert.deepEqual(result.policy.candidates, []); assert.equal(Object.hasOwn(result.policy, 'defaultCandidateId'), false);
     assert.ok(Object.isFrozen(result));
   }
@@ -53,10 +54,10 @@ test('the absent entry initializes a fresh empty v3 configuration; explicit empt
   invalid({ ui: { schemaVersion: 0 } });
 });
 
-test('v3 ui compiles to the identical exact candidate configuration', () => {
+test('active preset compiles to the identical exact candidate configuration', () => {
   const raw = ui({ limits: { maxPendingStarts: 1 } });
   const result = compilePluginConfig({ ui: raw });
-  assert.deepEqual(result.policy, normalizeConfig(raw));
+  assert.deepEqual(result.policy, normalizePolicy({ enabled: true, candidates: raw.configs[0].candidates, defaultCandidateId: 'fast', limits: raw.limits }));
   assert.equal(result.policy.defaultCandidateId, 'fast');
   assert.deepEqual(result.policy.candidates.map(item => item.effort), ['low', 'high']);
   assert.deepEqual(Object.keys(result), ['policy']);
@@ -110,34 +111,27 @@ test('cyclic sparse and excessive configuration structures reject before compila
 test('compiler does not mutate deeply frozen candidates or alias input records', () => {
   const raw = freeze({ ui: ui(), auditFile: 'C:/audit/router.jsonl' }), before = structuredClone(raw);
   const result = compilePluginConfig(raw); assert.deepEqual(raw, before); assert.ok(Object.isFrozen(result));
-  assert.notEqual(result.policy.candidates[0], raw.ui.candidates[0]); assert.ok(Object.isFrozen(result.policy.candidates[0]));
+  assert.notEqual(result.policy.candidates[0], raw.ui.configs[0].candidates[0]); assert.ok(Object.isFrozen(result.policy.candidates[0]));
 });
 
-test('explicit empty or fixed v3 sources never receive implicit candidates or a new default', () => {
-  for (const value of [
-    { schemaVersion: 3, candidates: [] },
-    { schemaVersion: 3, enabled: false, candidates: [candidate()] },
-    ui({ candidates: [{ ...candidate(), id: 'default-high' }], defaultCandidateId: 'default-high' }),
-  ]) {
-    const before = structuredClone(value), result = compilePluginConfig({ ui: value });
-    assert.deepEqual(result.policy.candidates, value.candidates);
-    assert.equal(result.policy.defaultCandidateId, value.defaultCandidateId); assert.deepEqual(value, before);
+test('disabled presets do not receive implicit candidates or defaults', () => {
+  for (const candidates of [[], [candidate()]]) {
+    const value = ui({ enabled: false, candidates, defaultCandidateId: undefined });
+    const result = compilePluginConfig({ ui: value });
+    assert.deepEqual(result.policy.candidates, candidates);
+    assert.equal(Object.hasOwn(result.policy, 'defaultCandidateId'), false);
+    invalid({ ui: { ...value, enabled: true } });
   }
-  invalid({ ui: { schemaVersion: 3, enabled: true, candidates: [] } });
-  invalid({ ui: { schemaVersion: 3, enabled: true } });
-  invalid({ ui: { schemaVersion: 3, enabled: true, candidates: [candidate()] } });
-  invalid({ ui: { schemaVersion: 3, defaultCandidateId: 'fast' } });
-  assert.equal(Object.hasOwn(compilePluginConfig({ ui: { schemaVersion: 3 } }).policy, 'defaultCandidateId'), false);
 });
 
-const multi = (activeConfigId = 'first') => ({ schemaVersion: 4, enabled: true,
-  candidates: [candidate(), candidate('deep', 'high')], limits: { maxActivePerModel: 1 }, activeConfigId, configs: [
-    { id: 'first', name: '任意预设 First', defaultCandidateId: 'fast', overrides: [] },
-    { id: 'second', name: '任意预设 Second', defaultCandidateId: 'deep', overrides: [{ id: 'fast', name: 'Preset-specific name', description: 'Preset-specific description' }] },
+const multi = (activeConfigId = 'first') => ({ schemaVersion: 5, enabled: true,
+  limits: { maxActivePerModel: 1 }, activeConfigId, configs: [
+    { id: 'first', name: '任意预设 First', defaultCandidateId: 'fast', candidates: ui().configs[0].candidates },
+    { id: 'second', name: '任意预设 Second', defaultCandidateId: 'deep', candidates: [{ ...candidate(), name: 'Preset-specific name' }, candidate('deep', 'high')] },
   ] });
 const routePool = policy => policy.candidates.map(({ id, provider, model, effort }) => ({ id, provider, model, effort }));
 
-test('v4 compiles preset labels/default over a single global pool while audit, enabled and limits stay global', () => {
+test('active preset supplies labels and default while audit, enabled and limits stay global', () => {
   const first = compilePluginConfig({ ui: multi() }).policy;
   for (const active of ['first', 'second']) {
     const raw = freeze({ ui: multi(active), auditFile: 'C:/global/audit.jsonl' }), before = structuredClone(raw);
@@ -149,51 +143,37 @@ test('v4 compiles preset labels/default over a single global pool while audit, e
     assert.equal(result.policy.defaultCandidateId, active === 'first' ? 'fast' : 'deep');
     assert.equal(result.policy.candidates[0].name, active === 'first' ? 'fast' : 'Preset-specific name');
     assert.ok(Object.isFrozen(result)); assert.ok(Object.isFrozen(result.policy.candidates[0]));
-    assert.notEqual(result.policy.candidates[0], raw.ui.candidates[0]); assert.deepEqual(raw, before);
+    assert.notEqual(result.policy.candidates[0], raw.ui.configs.find(row => row.id === active).candidates[0]); assert.deepEqual(raw, before);
   }
   invalid({ ui: { ...multi(), auditFile: 'C:/nested/audit.jsonl' } });
   const nested = multi(); nested.configs[0].auditFile = 'C:/nested/audit.jsonl'; invalid({ ui: nested });
 });
 
-test('preset metadata, order, inactive overrides and inactive defaults never change compiled runtime config', () => {
+test('preset metadata, order, inactive profiles and inactive defaults never change compiled runtime config', () => {
   const raw = { ui: multi(), auditFile: 'C:/global/audit.jsonl' }, before = compilePluginConfig(raw);
-  const pool = structuredClone(raw.ui.candidates);
   raw.ui.configs[0].name = '重命名当前预设'; raw.ui.configs[1].name = '重命名未选中预设';
-  raw.ui.configs[1].defaultCandidateId = 'fast'; raw.ui.configs[1].overrides = [{ id: 'deep', name: 'Inactive label', description: '' }];
+  raw.ui.configs[1].defaultCandidateId = 'fast'; raw.ui.configs[1].candidates[1].name = 'Inactive label';
   raw.ui.configs.reverse();
   assert.deepEqual(compilePluginConfig(raw), before); assert.equal(JSON.stringify(compilePluginConfig(raw)), JSON.stringify(before));
-  raw.ui.configs.push({ id: 'third', name: 'Third', defaultCandidateId: 'fast' });
+  raw.ui.configs.push({ id: 'third', name: 'Third', candidates: [] });
   assert.deepEqual(compilePluginConfig(raw), before);
   raw.ui.configs = raw.ui.configs.filter(entry => entry.id === 'first');
-  assert.deepEqual(compilePluginConfig(raw), before); assert.deepEqual(raw.ui.candidates, pool);
+  assert.deepEqual(compilePluginConfig(raw), before);
 });
 
-test('invalid inactive preset data and v4 descriptors reject without evaluating getters or repairing old per-policy storage', () => {
-  const bad = multi(); bad.configs[1].overrides[0].effort = 'high'; invalid({ ui: bad });
+test('invalid inactive presets reject without evaluating getters', () => {
+  const bad = multi(); bad.configs[1].candidates[0].effort = 'default'; invalid({ ui: bad });
   const duplicate = multi(); duplicate.configs[1].name = '  任意预设 FIRST  '; invalid({ ui: duplicate });
-  const missing = multi(); missing.configs[1].defaultCandidateId = undefined; invalid({ ui: missing });
+  const missing = multi(); missing.configs[1].defaultCandidateId = 'missing'; invalid({ ui: missing });
   const removed = multi(); removed.activeConfigId = 'removed'; invalid({ ui: removed });
   invalid({ ui: { schemaVersion: 4, activeConfigId: 'old', configs: [{ id: 'old', name: 'Old', policy: ui() }] } });
   let evaluated = false;
-  const getter = multi(); Object.defineProperty(getter.configs[1].overrides[0], 'name', { enumerable: true, get() { evaluated = true; return 'Label'; } });
+  const getter = multi(); Object.defineProperty(getter.configs[1].candidates[0], 'name', { enumerable: true, get() { evaluated = true; return 'Label'; } });
   invalid({ ui: getter }); assert.equal(evaluated, false);
 });
 
-test('shared pool mutations affect every preset but no preset can own routes, enablement or limits', () => {
-  const raw = multi(), pool = structuredClone(raw.candidates);
-  raw.candidates[0].model = 'new-global-model'; raw.limits.maxActivePerModel = 3;
-  for (const active of ['first', 'second']) {
-    raw.activeConfigId = active; const compiled = compilePluginConfig({ ui: raw }).policy;
-    assert.equal(compiled.candidates[0].model, 'new-global-model'); assert.equal(compiled.limits.maxActivePerModel, 3);
-    assert.deepEqual(compiled.candidates.map(row => row.id), pool.map(row => row.id));
-  }
-  for (const key of ['policy', 'candidates', 'enabled', 'limits', 'provider', 'model', 'effort']) {
-    const bad = multi(); bad.configs[1][key] = undefined; invalid({ ui: bad });
-  }
-});
-
-test('v5 pool-only and inactive edits are live-safe during preparation or active child work', () => {
-  const raw = { ui: { schemaVersion: 5, enabled: true, activeConfigId: 'first', candidates: [candidate('draft-only')], configs: [
+test('inactive edits are live-safe during preparation or active child work', () => {
+  const raw = { ui: { schemaVersion: 5, enabled: true, activeConfigId: 'first', configs: [
     { id: 'first', name: 'First', candidates: [candidate()], defaultCandidateId: 'fast' },
     { id: 'second', name: 'Second', candidates: [candidate('other', 'high')], defaultCandidateId: 'other' },
   ] }, auditFile: 'C:/global/audit.jsonl' };
@@ -201,8 +181,7 @@ test('v5 pool-only and inactive edits are live-safe during preparation or active
   try {
     const original = compilePluginConfig(raw), runtime = router.ensure(), initial = router.status();
     for (const pending of [false, true]) {
-      router.inFlight = pending ? 0 : 1; router.latest = pending ? new Map([['child', 'accepted']]) : new Map();
-      raw.ui.candidates = pending ? [candidate('replacement', 'high')] : [];
+      router.inFlight = pending ? 0 : 1; if (pending) runtime.recovered.add('unresolved');
       raw.ui.configs[0].name = 'Renamed'; raw.ui.configs[1].candidates[0].model = 'inactive-model';
       const compiled = compilePluginConfig(raw);
       assert.deepEqual(compiled, original);
@@ -211,12 +190,12 @@ test('v5 pool-only and inactive edits are live-safe during preparation or active
       assert.equal(router.status().configurationPending, false);
       const switched = structuredClone(raw); switched.ui.activeConfigId = 'second';
       assert.throws(() => router.validateUpdate(compilePluginConfig(switched)), { code: 'CONFIG_BUSY' });
-      const manuallyChanged = structuredClone(raw); manuallyChanged.ui.configs[0].candidates[0].model = 'outside-draft-pool';
+      const manuallyChanged = structuredClone(raw); manuallyChanged.ui.configs[0].candidates[0].model = 'updated-model';
       assert.throws(() => router.validateUpdate(compilePluginConfig(manuallyChanged)), { code: 'CONFIG_BUSY' });
     }
-    router.inFlight = 0; router.latest.clear(); raw.ui.configs[0].candidates[0].model = 'outside-draft-pool';
+    router.inFlight = 0; runtime.recovered.clear(); raw.ui.configs[0].candidates[0].model = 'updated-model';
     assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(raw))); assert.notEqual(router.ensure(), runtime);
-    assert.equal(compilePluginConfig(raw).policy.candidates[0].model, 'outside-draft-pool');
+    assert.equal(compilePluginConfig(raw).policy.candidates[0].model, 'updated-model');
   } finally { router.close(); }
 });
 
@@ -226,9 +205,9 @@ test('preset compilation preserves LiveRouter CONFIG_BUSY, disable and global au
   try {
     const runtime = router.ensure(), initial = router.status();
     for (const pending of [false, true]) {
-      router.inFlight = pending ? 0 : 1; router.latest = pending ? new Map([['child', 'accepted']]) : new Map();
+      router.inFlight = pending ? 0 : 1; if (pending) runtime.recovered.add('unresolved');
       raw.ui.configs[1].name = pending ? 'Inactive renamed again' : 'Inactive renamed';
-      raw.ui.configs[1].overrides[0].name = pending ? 'Inactive label again' : 'Inactive label';
+      raw.ui.configs[1].candidates[0].name = pending ? 'Inactive label again' : 'Inactive label';
       assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(raw)));
       assert.equal(router.ensure(), runtime); assert.equal(router.status().configuredRevision, initial.configuredRevision);
       assert.equal(router.status().configurationPending, false);
@@ -236,15 +215,15 @@ test('preset compilation preserves LiveRouter CONFIG_BUSY, disable and global au
       assert.throws(() => router.validateUpdate(compilePluginConfig(switched)), { code: 'CONFIG_BUSY' });
       for (const change of [
         value => { value.ui.limits.maxActivePerModel = 2; },
-        value => { value.ui.candidates[0].model = 'different-global-model'; },
-        value => { value.ui.configs[0].overrides = [{ id: 'fast', name: 'Current preset label' }]; },
+        value => { value.ui.configs[0].candidates[0].model = 'different-global-model'; },
+        value => { value.ui.configs[0].candidates[0].name = 'Current preset label'; },
       ]) { const changed = structuredClone(raw); change(changed); assert.throws(() => router.validateUpdate(compilePluginConfig(changed)), { code: 'CONFIG_BUSY' }); }
       const disabled = structuredClone(switched); disabled.ui.enabled = false;
       assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(disabled)));
       const changedAudit = { ...raw, auditFile: 'C:/other/audit.jsonl' };
       assert.throws(() => router.validateUpdate(compilePluginConfig(changedAudit)), { code: 'AUDIT_PATH_RELOAD_REQUIRED' });
     }
-    router.inFlight = 0; router.latest.clear(); raw.ui.activeConfigId = 'second';
+    router.inFlight = 0; runtime.recovered.clear(); raw.ui.activeConfigId = 'second';
     assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(raw))); assert.notEqual(router.ensure(), runtime);
     assert.equal(router.status().configuredRevision, router.status().activeRevision);
   } finally { router.close(); }

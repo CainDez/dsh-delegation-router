@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
-import { normalizeConfigSets, compileStoredConfig } from '../src/config-sets.js';
+import { normalizeConfigSets } from '../src/config.js';
+import { compileStoredConfig, singlePreset } from './preset-fixture.js';
 
 let definition;
 const React = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), useState: value => [value, () => {}], useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useRef: value => ({ current: value }), useEffect() {} };
@@ -11,8 +12,10 @@ const plugin = definition.factory(() => React);
 const copy = value => JSON.parse(JSON.stringify(value));
 const t = key => plugin.dictionaries.en[key] ?? key;
 const policy = (model = 'one') => ({ ...copy(plugin.emptyDraft()), enabled: true, candidates: [{ id: 'same-id', name: model, provider: 'p', model, effort: null }], defaultCandidateId: 'same-id' });
-const legacyCollection = () => ({ schemaVersion: 4, enabled: true, candidates: policy().candidates, limits: copy(plugin.emptyDraft().limits), activeConfigId: 'a', configs: [{ id: 'a', name: 'My own name', defaultCandidateId: 'same-id', overrides: [] }, { id: 'b', name: '另一套任意名称', defaultCandidateId: 'same-id', overrides: [{ id: 'same-id', name: 'two', description: 'B role' }] }] });
-const collection = () => copy(plugin.configSetFrom({ ui: legacyCollection() }, t('initialConfig')));
+const collection = () => ({ schemaVersion: 5, enabled: true, limits: copy(plugin.emptyDraft().limits), activeConfigId: 'a', configs: [
+  { id: 'a', name: 'My own name', defaultCandidateId: 'same-id', candidates: policy().candidates },
+  { id: 'b', name: '另一套任意名称', defaultCandidateId: 'same-id', candidates: [{ ...policy().candidates[0], name: 'two', description: 'B role' }] }
+] });
 function harness(context, ui = collection()) {
   let snapshot = { status: 'ready', writable: true, revision: 1, user: { ui: copy(ui), auditFile: 'D:/keep.jsonl' }, value: { ui: copy(ui), auditFile: 'D:/keep.jsonl' } };
   const listeners = new Set(), timers = new Map(); let tick = 0;
@@ -50,29 +53,21 @@ const presetRow = (nodes, id) => flatten(nodes.find(node => node?.props?.['data-
 // Rendered handlers commit without returning their promise; wait for the editor to settle.
 const settle = async editor => { for (let i = 0; i < 200; i++) { const state = editor.getSnapshot(); if (!state.saving && !state.reloading) return; await Promise.resolve(); } throw Error('editor did not settle'); };
 
-test('v3/v4 read without writes and first user save materializes isolated v5 presets', async context => {
-  const h = harness(context, legacyCollection());
+test('opening and renaming a preset preserves all sibling data', async context => {
+  const h = harness(context);
   assert.equal(h.editor.getSnapshot().draft.candidates[0].model, 'one');
   assert.equal(h.editor.getSnapshot().configSet.configs.length, 2);
   assert.equal(h.mutations.length, 0); assert.equal(h.timers.size, 0);
-  assert.equal(await h.editor.renameConfig('Migrated'), true);
-  const migrated = h.snapshot().user.ui;
-  assert.equal(migrated.schemaVersion, 5);
-  assert.equal(Object.hasOwn(migrated, 'candidates'), false);
-  assert.equal(migrated.configs[1].candidates[0].description, 'B role');
-  const old = harness(context, policy());
-  old.editor.edit(next => { next.limits.maxActivePerModel = 2; });
-  assert.equal(await old.editor.save(), true);
-  assert.equal(old.mutations[0].ops[0].value.schemaVersion, 5);
-  assert.equal(await old.editor.renameConfig('用户自行命名'), true);
-  const saved = old.mutations[1].ops[0].value;
-  assert.equal(saved.schemaVersion, 5); assert.equal(saved.configs[0].name, '用户自行命名');
-  assert.equal(saved.limits.maxActivePerModel, 2);
-  assert.equal(old.snapshot().value.auditFile, 'D:/keep.jsonl');
+  assert.equal(await h.editor.renameConfig('Renamed'), true);
+  const saved = h.snapshot().user.ui;
+  assert.equal(saved.schemaVersion, 5);
+  assert.equal(Object.hasOwn(saved, 'candidates'), false);
+  assert.equal(saved.configs[1].candidates[0].description, 'B role');
+  assert.equal(h.snapshot().value.auditFile, 'D:/keep.jsonl');
 });
 
 test('new/copy presets preserve enabled state and limits; roles remain independent', async context => {
-  const h = harness(context, policy());
+  const h = harness(context, singlePreset(policy()));
   assert.equal(await h.editor.createConfig('  Anything 用户定义  ', true), true);
   let saved = h.snapshot().user.ui;
   assert.equal(saved.configs[1].name, 'Anything 用户定义');
@@ -242,9 +237,8 @@ test('normalized effective v5 defaults acknowledge only the matching full raw wr
   assert.equal(h.editor.getSnapshot().saved, true);
 });
 
-test('receipt comparison distinguishes inherited preset descriptions from explicit clears', async context => {
-  const ui = legacyCollection(); ui.candidates[0].description = 'Inherited global description';
-  ui.configs[1].overrides = [{ id: 'same-id', name: 'Role B' }];
+test('receipt comparison detects an unexpected cleared description', async context => {
+  const ui = collection();
   const h = harness(context, ui);
   h.mutate = async (_ns, ops, revision) => {
     const raw = copy(ops[0].value), effective = copy(raw);
@@ -436,11 +430,11 @@ test('delete then add in the preset editor does not reuse a persisted profile id
 });
 
 test('preset details offer a saved default without a catalog; autosave preserves all other preset data', async context => {
-  const ui = legacyCollection();
-  ui.candidates[0].description = 'Global description';
-  ui.candidates.push({ ...ui.candidates[0], id: 'extra', effort: 'high' });
-  ui.configs[0].overrides = [{ id: 'same-id', name: 'Primary role' }];
-  delete ui.configs[1].overrides;
+  const ui = collection();
+  const primary = { ...ui.configs[0].candidates[0], description: 'Global description' };
+  const extra = { ...primary, id: 'extra', effort: 'high' };
+  ui.configs[0].candidates = [{ ...primary, name: 'Primary role' }, extra];
+  ui.configs[1].candidates.push(copy(extra));
   const h = harness(context, ui);
   const view = new plugin.RouterView();
   const nodes = mount(h, view);
@@ -460,7 +454,7 @@ test('preset details offer a saved default without a catalog; autosave preserves
   starOf(nodes, 'extra').props.onClick();
   assert.equal(h.timers.size, 1); assert.equal(h.mutations.length, 0);
   assert.equal(await h.editor.save(), true);
-  const expected = copy(plugin.configSetFrom({ ui }, t('initialConfig'))); expected.configs[0].defaultCandidateId = 'extra';
+  const expected = copy(ui); expected.configs[0].defaultCandidateId = 'extra';
   assert.deepEqual(h.snapshot().user.ui, expected);
   assert.equal(await h.editor.switchConfig('b'), true);
   const afterSwitch = mount(h, view);
@@ -470,16 +464,16 @@ test('preset details offer a saved default without a catalog; autosave preserves
   assert.equal(h.editor.getSnapshot().dirty, false);
 });
 
-test('legacy single-policy defaults remain editable and migrate with the preset', async context => {
+test('single-preset default changes are saved in place', async context => {
   const ui = policy(); ui.candidates.push({ id: 'extra', name: 'Extra', provider: 'p', model: 'extra', effort: null });
-  const h = harness(context, ui);
+  const h = harness(context, singlePreset(ui));
   const nodes = mount(h, new plugin.RouterView());
   const star = starOf(nodes, 'extra');
   assert.equal(star.props['aria-label'], t('setDefault') + ' · Extra');
   assert.equal(star.props.disabled, false);
   star.props.onClick();
   assert.equal(await h.editor.save(), true);
-  assert.deepEqual(h.snapshot().user.ui, copy(plugin.configSetFrom({ ui: { ...ui, defaultCandidateId: 'extra' } }, t('initialConfig'))));
+  assert.deepEqual(h.snapshot().user.ui, singlePreset({ ...ui, defaultCandidateId: 'extra' }));
 });
 
 test('both languages render generic names, explicit delete controls and no preset scene selector', context => {

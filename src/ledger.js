@@ -21,11 +21,13 @@ export class ReservationLedger {
       }
       decisions.set(r.decisionId, r);
     }
+    const unresolved = new Set();
     for (const r of decisions.values()) {
       const s = this.state(r.parentId);
       if (['accepted','settled','unknown'].includes(r.status)) s.created++;
-      if (['intent','accepted','unknown'].includes(r.status)) s.paused = true;
+      if (['intent','accepted','unknown'].includes(r.status)) { s.paused = true; unresolved.add(r.decisionId); }
     }
+    return unresolved;
   }
   reserve(id, modelId) {
     const s = this.state(id), l = this.limits;

@@ -1,3 +1,4 @@
+import { singlePreset } from './preset-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -24,15 +25,9 @@ const fixedCandidates = () => [
 ];
 const stored = extra => ({ ...copy(plugin.emptyDraft()), candidates: fixedCandidates(), defaultCandidateId: 'fast', ...extra });
 const seed = editor => editor.edit(next => Object.assign(next, copy(stored())));
-// Independent wire fixture: the editor's v3 projection is not the persisted document.
-const wire = draft => ({
-  schemaVersion: 5, enabled: draft.enabled,
-  ...(draft.limits === undefined ? {} : { limits: copy(draft.limits) }), activeConfigId: 'config-1',
-  configs: [{ id: 'config-1', name: t('initialConfig'), candidates: copy(draft.candidates),
-    ...(draft.defaultCandidateId === undefined ? {} : { defaultCandidateId: draft.defaultCandidateId }) }]
-});
+const wire = draft => singlePreset(draft, t('initialConfig'));
 function host(options = {}) {
-  let snapshot = { status: 'ready', writable: true, revision: 2, value: { ui: stored() }, user: {}, ...options };
+  let snapshot = { status: 'ready', writable: true, revision: 2, value: { ui: wire(stored()) }, user: {}, ...options };
   const subscribers = new Set(); const events = new Map(); const mutations = []; const disposers = [], registrations = [], dictionaries = [];
   let nextSnapshot; let loads = 0;
   const notify = () => { for (const fn of subscribers) fn(); };
@@ -132,7 +127,7 @@ test('local and server revision conflicts adopt host settings without resubmitti
   h.ctx.remote.settings.mutate = async () => {
     attempts++;
     const latest = stored({ candidates: [{ ...fixedCandidates()[0], name: 'Other page' }, fixedCandidates()[1]] });
-    h.queue({ revision: 4, status: 'ready', writable: true, value: { ui: latest }, user: { ui: wire(latest) } });
+    h.queue({ revision: 4, status: 'ready', writable: true, value: { ui: wire(latest) }, user: { ui: wire(latest) } });
     return { ok: false, error: { code: 'settings/conflict', message: 'expected revision 3, found 4' } };
   };
   assert.equal(await h.editor.save(), false); state = h.editor.getSnapshot();
@@ -169,22 +164,20 @@ test('unavailable/loading/read-only states cannot edit or save', async () => {
   }
 });
 
-test('invalid v3 sources stay read-only without conversion helpers or overwriting', async () => {
+test('invalid sources stay read-only without overwriting', async () => {
   for (const value of [
-    { ui: { schemaVersion: 0 } },
-    { ui: { schemaVersion: 1, models: [{ id: 'old' }] } },
-    { ui: { schemaVersion: 3, candidates: 'broken' } },
-    { ui: { schemaVersion: 3, candidates: [null] } },
-    { ui: { schemaVersion: 3, unexpected: [] } },
-    { ui: { schemaVersion: 3, teams: { enabled: false } } },
-    { ui: { schemaVersion: 3, ...stored(), defaultPreset: 'fast' } },
-    { ui: { ...stored(), limits: { maxPendingStarts: 1, unknown: 2 } } },
-    { ui: stored({ candidates: [{ ...fixedCandidates()[0], retained: 'unknown key' }, fixedCandidates()[1]] }) },
+    { ui: { schemaVersion: 3, ...stored() } },
+    { ui: { schemaVersion: 4, activeConfigId: 'a', candidates: fixedCandidates(), configs: [{ id: 'a', name: 'A', overrides: [] }] } },
+    { ui: { ...wire(stored()), candidates: [] } },
+    { ui: { ...wire(stored()), teams: { enabled: false } } },
+    { ui: { ...wire(stored()), defaultPreset: 'fast' } },
+    { ui: { ...wire(stored()), limits: { maxPendingStarts: 1, unknown: 2 } } },
+    { ui: wire(stored({ candidates: [{ ...fixedCandidates()[0], retained: 'unknown key' }, fixedCandidates()[1]] })) },
     { ui: {} },
     { ui: null },
     { policy: stored() },
-    { ui: stored(), policy: {} },
-    Object.assign({ ui: stored() }, { policy: undefined })
+    { ui: wire(stored()), policy: {} },
+    Object.assign({ ui: wire(stored()) }, { policy: undefined })
   ]) {
     const h = host({ value }), state = h.editor.getSnapshot();
     assert.equal(state.invalidSource, true);
@@ -273,8 +266,8 @@ test('failed reload retains draft and uncertain write fence until raw and effect
 });
 
 test('raw invalid user sources cannot be silently overwritten through a valid effective layer', async () => {
-  for (const user of [{ ui: { schemaVersion: 0 } }, { policy: stored() }, { ui: stored(), policy: {} }]) {
-    const h = host({ user, value: { ui: stored() } });
+  for (const user of [{ ui: { schemaVersion: 0 } }, { policy: stored() }, { ui: wire(stored()), policy: {} }]) {
+    const h = host({ user, value: { ui: wire(stored()) } });
     assert.equal(h.editor.getSnapshot().invalidSource, true);
     assert.equal(h.editor.edit(next => { next.enabled = true; }), false);
     assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0);
@@ -284,7 +277,7 @@ test('raw invalid user sources cannot be silently overwritten through a valid ef
 
 test('hidden raw invalid sources stay readonly on initial load without dropping their fields', async () => {
   const original = { schemaVersion: 1, enabled: true, models: [{ id: 'old', customField: 'retain' }], rules: [{ effect: { denyModels: ['old'] } }], unknown: { retained: true } };
-  const user = { ui: original, auditFile: 'C:/audit/retained.jsonl' }, h = host({ user, value: { ui: stored() } });
+  const user = { ui: original, auditFile: 'C:/audit/retained.jsonl' }, h = host({ user, value: { ui: wire(stored()) } });
   const state = h.editor.getSnapshot(); assert.equal(state.invalidSource, true);
   assert.deepEqual(copy(state.invalidOriginal), original);
   assert.ok(settings(h).includes(JSON.stringify(original, null, 2)));
@@ -295,7 +288,7 @@ test('hidden raw invalid sources stay readonly on initial load without dropping 
 
 test('raw conflicting or unsupported structures cannot be overwritten through a supported effective layer', async () => {
   for (const user of [{ ui: { schemaVersion: 9 } }, { ui: { schemaVersion: 3, candidates: 'broken' } }, { ui: null }]) {
-    const h = host({ user, value: { ui: stored() } });
+    const h = host({ user, value: { ui: wire(stored()) } });
     assert.equal(h.editor.edit(next => { next.enabled = true; }), false); assert.equal(await h.editor.save(), false);
     assert.equal(h.editor.getSnapshot().invalidSource, true);
     assert.equal(h.mutations.length, 0); assert.deepEqual(copy(h.current().user), user); h.dispose();
@@ -304,7 +297,7 @@ test('raw conflicting or unsupported structures cannot be overwritten through a 
 
 test('unknown outer fields and invalid audit values remain readonly and cannot falsely acknowledge live settings', async () => {
   for (const extra of [{ unexpected: 'retained' }, { auditFile: 7 }]) {
-    const original = { ui: stored(), ...extra }, blocked = host({ user: original, value: original });
+    const original = { ui: wire(stored()), ...extra }, blocked = host({ user: original, value: original });
     assert.equal(blocked.editor.getSnapshot().invalidSource, true);
     assert.deepEqual(copy(blocked.editor.getSnapshot().invalidOriginal), original);
     assert.equal(blocked.editor.edit(next => { next.enabled = true; }), false);
@@ -355,7 +348,7 @@ test('connection reset fences late acknowledgments even when the new host revisi
   assert.equal(stale.saved, false); assert.equal(stale.connectionReset, true); assert.equal(stale.receiptUnverified, true);
   assert.deepEqual(copy(stale.draft), draft); assert.equal(await editor.save(), false);
   mirror = { status: 'ready', view: {} };
-  h.change({ revision: 2, user: {}, value: { ui: stored() } });
+  h.change({ revision: 2, user: {}, value: { ui: wire(stored()) } });
   const ready = editor.getSnapshot();
   assert.equal(ready.connectionReset, false); assert.equal(ready.dirty, false); assert.equal(ready.saved, false);
   assert.equal(ready.error, t('connectionChangesNotConfirmed')); assert.equal(ready.draft.candidates[0].name, 'Fast');
@@ -376,7 +369,7 @@ test('a background read from before a connection reset cannot verify the new edi
 });
 
 test('adding one candidate creates a blank unfinished card that blocks autosave and never picks a default', () => {
-  const h = host({ value: { ui: copy(plugin.emptyDraft()) } }), ui = new plugin.RouterView(), nodes = settings(h, ui);
+  const h = host({ value: { ui: wire(plugin.emptyDraft()) } }), ui = new plugin.RouterView(), nodes = settings(h, ui);
   nodes.find(node => node?.type === 'button' && node.props.children.includes(t('addCandidate'))).props.onClick();
   assert.deepEqual(copy(h.editor.getSnapshot().draft.candidates), [{ id: 'candidate-1', name: '', provider: '', model: '', effort: '', description: '' }]);
   assert.equal(h.editor.getSnapshot().draft.defaultCandidateId, undefined);
@@ -388,7 +381,7 @@ test('adding one candidate creates a blank unfinished card that blocks autosave 
   assert.equal(picker.props.value, ''); assert.equal(picker.props.disabled, true);
   assert.ok(next.includes(t('autosaveIncomplete')));
   assert.ok(next.some(node => typeof node === 'string' && node.includes(t('incompleteCandidate'))));
-  assert.equal(h.mutations.length, 0); assert.deepEqual(copy(h.current().value.ui.candidates), []); h.dispose();
+  assert.equal(h.mutations.length, 0); assert.deepEqual(copy(h.current().value.ui.configs[0].candidates), []); h.dispose();
 });
 
 test('English dictionary has complete label coverage without Chinese fallback', () => {
@@ -438,7 +431,7 @@ test('candidate list renders native fields without inheritance or template contr
 });
 
 test('brief evidence warning leaves quotas audit and ordinary save behavior intact', async () => {
-  const auditFile = 'C:/audit/preserved-route.jsonl', h = host({ value: { ui: stored(), auditFile } }), ui = new plugin.RouterView();
+  const auditFile = 'C:/audit/preserved-route.jsonl', h = host({ value: { ui: wire(stored()), auditFile } }), ui = new plugin.RouterView();
   const nodes = settings(h, ui);
   assert.ok(nodes.includes(t('executionEvidence')));
   assert.equal(nodes.includes(auditFile), false); // read-only path is not an actionable setting here
@@ -460,8 +453,8 @@ test('brief evidence warning leaves quotas audit and ordinary save behavior inta
   assert.equal(h.editor.getSnapshot().saved, true); h.dispose();
 });
 
-test('fresh profiles start from an explicitly empty v3 draft', () => {
-  for (const value of [undefined, {}, { ui: { schemaVersion: 3 } }, { ui: { schemaVersion: 3, enabled: false } }]) {
+test('fresh profiles start from an explicitly empty draft', () => {
+  for (const value of [undefined, {}, { ui: wire(plugin.emptyDraft()) }]) {
     const h = host(value === undefined ? { value: undefined } : { value }), state = h.editor.getSnapshot();
     assert.deepEqual(copy(state.draft), copy(plugin.emptyDraft()));
     assert.equal(state.draft.enabled, false); assert.equal(state.draft.defaultCandidateId, undefined);
@@ -470,13 +463,13 @@ test('fresh profiles start from an explicitly empty v3 draft', () => {
 });
 
 test('explicit empty and fixed candidates and default selections are preserved', () => {
-  const fixed = { id: 'fast', name: 'My Fast', provider: 'p', model: 'fixed', effort: 'custom', description: 'Existing v3' };
+  const fixed = { id: 'fast', name: 'My Fast', provider: 'p', model: 'fixed', effort: 'custom', description: 'Existing' };
   for (const raw of [
-    { schemaVersion: 3, enabled: false, candidates: [] },
-    { schemaVersion: 3, enabled: false, candidates: [fixed] },
-    { schemaVersion: 3, enabled: true, candidates: [fixed], defaultCandidateId: fixed.id }
+    { enabled: false, candidates: [] },
+    { enabled: false, candidates: [fixed] },
+    { enabled: true, candidates: [fixed], defaultCandidateId: fixed.id }
   ]) {
-    const h = host({ value: { ui: raw } }), draft = h.editor.getSnapshot().draft;
+    const h = host({ value: { ui: wire(raw) } }), draft = h.editor.getSnapshot().draft;
     assert.deepEqual(copy(draft.candidates), raw.candidates); assert.equal(draft.defaultCandidateId, raw.defaultCandidateId);
     assert.equal(h.editor.getSnapshot().dirty, false);
     assert.equal(Object.hasOwn(h.editor.getSnapshot().configSet, 'candidates'), false);

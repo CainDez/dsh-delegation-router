@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { compileStoredConfig, editableConfigSets } from './config-sets.js';
-import { normalizeConfig } from './config.js';
+import { initialConfig, normalizeConfigSets } from './config.js';
 import { fail } from './errors.js';
 import { loadModelCatalog } from './model-catalog.js';
 
@@ -124,7 +123,7 @@ export class SessionConfig {
     }
     // A detached baseline prevents any adapter or later call from mutating the preview.
     const raw = form.value.ui;
-    editableConfigSets(raw); // Check descriptors before structuredClone.
+    normalizeConfigSets(raw); // Check descriptors before structuredClone.
     return { settings, ns, revision: form.revision, raw: structuredClone(raw) };
   }
 
@@ -153,7 +152,7 @@ export class SessionConfig {
     }
     if (args.action === 'apply') return this.#apply(args.preview_id, exec, signal);
     const base = this.#read();
-    const sets = editableConfigSets(base.raw);
+    const sets = base.raw === undefined ? initialConfig() : base.raw;
     const preset = targetOf(sets, args.preset_id);
     const title = preset.name.trim();
     if (args.action === 'inspect') return { action: 'inspect', revision: base.revision, activePresetId: sets.activeConfigId,
@@ -161,13 +160,12 @@ export class SessionConfig {
 
     this.#previews.delete(agent);
     const defaultCandidateId = args.default_candidate_id ?? undefined;
-    const normalized = normalizeConfig({ schemaVersion: 3, enabled: sets.enabled === true && preset.id === sets.activeConfigId,
-      candidates: args.candidates, defaultCandidateId });
-    const { defaultCandidateId: _oldDefault, ...rest } = preset;
-    const replacement = { ...rest, candidates: normalized.candidates,
+    const proposed = { id: preset.id, name: preset.name, candidates: args.candidates,
       ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) };
-    const next = { ...sets, configs: sets.configs.map(row => row.id === preset.id ? replacement : row) };
-    compileStoredConfig(next);
+    const next = { ...sets, configs: sets.configs.map(row => row.id === preset.id ? proposed : row) };
+    // Detach the proposed candidates without normalizing unrelated user settings.
+    const replacement = targetOf(normalizeConfigSets(next), preset.id);
+    proposed.candidates = replacement.candidates;
     const changes = changesOf(preset, replacement);
     const target = { id: preset.id, name: title };
     if (!changes.added.length && !changes.changed.length && !changes.removed.length && !changes.order && changes.default.before === changes.default.after) {

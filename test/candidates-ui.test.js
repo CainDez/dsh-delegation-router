@@ -1,3 +1,4 @@
+import { singlePreset } from './preset-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -23,7 +24,7 @@ const nativeCatalog = () => ({ groups: [{ id: 'p', models: [
   { id: 'm2', reasoning: { efforts: [{ id: 'deep', name: 'Deep' }, { id: 'max', name: 'Maximum' }], defaultEffort: 'deep' } },
   { id: 'plain' }
 ] }], failures: [] });
-function harness(value = { ui: { ...copy(plugin.emptyDraft()), candidates: candidates() } }) {
+function harness(value = { ui: singlePreset({ candidates: candidates() }) }) {
   let snapshot = { status: 'ready', writable: true, revision: 7, user: copy(value), value: copy(value) };
   const listeners = new Set(), mutations = [], catalogCalls = [];
   let response = nativeCatalog(), effective;
@@ -113,7 +114,7 @@ test('same model supports named candidates with one effort and no automatic defa
 });
 
 test('names do not rename stable ids, and deleting a default requires an explicit replacement or clear', async () => {
-  const h = harness({ ui: { ...copy(plugin.emptyDraft()), candidates: candidates(), defaultCandidateId: 'fast' } });
+  const h = harness({ ui: singlePreset({ candidates: candidates(), defaultCandidateId: 'fast' }) });
   const list = settings(h);
   // The stable id is read-only row identity; no control anywhere can type or pick one.
   assert.equal(list.filter(node => ['input', 'select', 'textarea'].includes(node?.type) && node.props['aria-label'] === 'id').length, 0);
@@ -145,7 +146,7 @@ test('names do not rename stable ids, and deleting a default requires an explici
 });
 
 test('empty lists and duplicate ids cannot enable routing or accept forged defaults', async () => {
-  const h = harness({ ui: copy(plugin.emptyDraft()) });
+  const h = harness({ ui: singlePreset(plugin.emptyDraft()) });
   const toggle = enableSwitch(settings(h));
   assert.equal(toggle.props['aria-checked'], false); toggle.props.onClick();
   assert.equal(await h.editor.save(), false);
@@ -169,9 +170,9 @@ test('unsupported entry fields and schema versions stay read-only', async () => 
     { ui: { schemaVersion: 1, models: [] } },
     { ui: { schemaVersion: 3, candidates: 'broken' } },
     { ui: { schemaVersion: 3, unexpected: [] } },
-    { ui: { schemaVersion: 3, ...copy(plugin.emptyDraft()), candidates: candidates(), teams: { enabled: false } } },
-    { ui: { ...copy(plugin.emptyDraft()), candidates: [{ ...candidates()[0], retained: 'unknown key' }, candidates()[1]], defaultCandidateId: 'fast' } },
-    { ui: { ...copy(plugin.emptyDraft()), candidates: candidates(), limits: { maxPendingStarts: 1, unknown: 2 } } },
+    { ui: { ...singlePreset({ candidates: candidates() }), teams: { enabled: false } } },
+    { ui: singlePreset({ candidates: [{ ...candidates()[0], retained: 'unknown key' }, candidates()[1]], defaultCandidateId: 'fast' }) },
+    { ui: singlePreset({ candidates: candidates(), limits: { maxPendingStarts: 1, unknown: 2 } }) },
     { ui: null }
   ]) {
     const h = harness(value), before = h.current(), state = h.editor.getSnapshot();
@@ -194,15 +195,15 @@ test('only an explicit native replacement releases the readonly invalid state af
   h.editor.resetConnection(); await h.editor.reload();
   assert.equal(h.editor.getSnapshot().invalidSource, true);
   assert.equal(h.editor.edit(next => { next.enabled = true; }), false);
-  const replacement = { ...copy(plugin.emptyDraft()), candidates: candidates() };
+  const replacement = singlePreset({ candidates: candidates() });
   h.change({ revision: 8, user: { ui: replacement }, value: { ui: replacement } });
   await h.editor.reload(); assert.equal(h.editor.getSnapshot().invalidSource, false);
   const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]);
-  control(nodes, 'description', 'textarea').props.onChange({ target: { value: 'manual v3 edit' } });
+  control(nodes, 'description', 'textarea').props.onChange({ target: { value: 'manual edit' } });
   assert.equal(await h.editor.save(), true); assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].revision, 8);
   const written = h.mutations[0].ops[0].value;
   assert.equal(written.schemaVersion, 5);
-  assert.deepEqual(written.configs[0].candidates, [{ ...candidates()[0], description: 'manual v3 edit' }, candidates()[1]]);
+  assert.deepEqual(written.configs[0].candidates, [{ ...candidates()[0], description: 'manual edit' }, candidates()[1]]);
   assert.equal(Object.hasOwn(written, 'candidates'), false); h.dispose();
 });
 
@@ -244,7 +245,7 @@ test('reset fences stale candidate edits without discarding drafts', () => {
 });
 
 test('simultaneous policy and ui keys cannot be merged or overwritten', async () => {
-  const h = harness({ ui: { ...copy(plugin.emptyDraft()), candidates: candidates() }, policy: {} });
+  const h = harness({ ui: singlePreset({ candidates: candidates() }), policy: {} });
   const nodes = settings(h);
   assert.ok(hasText(nodes, t('invalidSource')));
   assert.equal(findButton(nodes, 'addCandidate'), undefined); assert.equal(h.editor.addCandidate(), false);
@@ -354,7 +355,7 @@ test('fresh configuration starts empty with no template seeding, default or writ
 });
 
 test('explicit model selection fixes the pair and derives the exact advertised effort', async () => {
-  const h = harness({ ui: copy(plugin.emptyDraft()) }); await h.catalog.load();
+  const h = harness({ ui: singlePreset(plugin.emptyDraft()) }); await h.catalog.load();
   button(h, 'addCandidate').props.onClick();
   let nodes = settings(h);
   assert.equal(editorsOf(nodes, 'preset').length, 1);
@@ -376,7 +377,7 @@ test('explicit model selection fixes the pair and derives the exact advertised e
 });
 
 test('undeclared native default needs one real effort, with no synthetic default option', async () => {
-  const h = harness({ ui: copy(plugin.emptyDraft()) }); await h.catalog.load();
+  const h = harness({ ui: singlePreset(plugin.emptyDraft()) }); await h.catalog.load();
   button(h, 'addCandidate').props.onClick();
   const response = nativeCatalog(); response.groups[0].models.push({ id: 'no-default', reasoning: { efforts: [{ id: 'real', name: 'Real effort' }] } });
   h.response(response); await h.catalog.load();
@@ -396,7 +397,7 @@ test('undeclared native default needs one real effort, with no synthetic default
 
 test('saved stale effort remains visible and cannot be newly selected', async () => {
   const ui = { ...copy(plugin.emptyDraft()), candidates: candidates(), defaultCandidateId: 'fast' }; ui.candidates[0].effort = 'old-effort';
-  const h = harness({ ui }); await h.catalog.load();
+  const h = harness({ ui: singlePreset(ui) }); await h.catalog.load();
   const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]), picker = control(nodes, 'effort');
   assert.ok(nodes.some(node => node?.type === 'optgroup' && node.props.label === 'p (p)'));
   const unknown = flatten(picker).find(node => node?.type === 'option' && node.props.value === JSON.stringify('old-effort'));
@@ -409,7 +410,7 @@ test('saved stale effort remains visible and cannot be newly selected', async ()
 test('saved exact custom or null efforts survive catalog changes without silent replacement', async () => {
   for (const effort of ['provider-custom', null]) {
     const ui = { ...copy(plugin.emptyDraft()), candidates: candidates(), defaultCandidateId: 'fast' }; ui.candidates[0].effort = effort;
-    const h = harness({ ui }), before = copy(h.editor.getSnapshot());
+    const h = harness({ ui: singlePreset(ui) }), before = copy(h.editor.getSnapshot());
     await h.catalog.load(); h.response({ groups: [], failures: [] }); await h.catalog.load();
     assert.deepEqual(copy(h.editor.getSnapshot()), before); assert.equal(h.editor.getSnapshot().dirty, false);
     const nodes = openRow(h, 'preset', h.editor.getSnapshot().draft.candidates[0]);
@@ -422,7 +423,7 @@ test('saved exact custom or null efforts survive catalog changes without silent 
 });
 
 test('blank candidates block autosave until complete and enabling requires an explicit default', async () => {
-  const h = harness({ ui: copy(plugin.emptyDraft()) }); await h.catalog.load();
+  const h = harness({ ui: singlePreset(plugin.emptyDraft()) }); await h.catalog.load();
   button(h, 'addCandidate').props.onClick();
   enableSwitch(settings(h)).props.onClick();
   assert.equal(plugin.validDraft(h.editor.getSnapshot().draft), false); assert.equal(await h.editor.save(), false);
@@ -444,7 +445,7 @@ test('blank candidates block autosave until complete and enabling requires an ex
 test('candidate cap of 128 is enforced on the add button and editor', async () => {
   for (const length of [127, 128]) {
     const ui = { ...copy(plugin.emptyDraft()), candidates: Array.from({ length }, (_, index) => ({ ...candidates()[0], id: 'custom-' + index })) };
-    const h = harness({ ui }); const before = copy(h.editor.getSnapshot());
+    const h = harness({ ui: singlePreset(ui) }); const before = copy(h.editor.getSnapshot());
     if (length === 128) { assert.equal(button(h, 'addCandidate').props.disabled, true); assert.equal(h.editor.addCandidate(), false); assert.deepEqual(copy(h.editor.getSnapshot()), before); }
     else { assert.equal(button(h, 'addCandidate').props.disabled, false); assert.equal(h.editor.addCandidate(), true); assert.equal(h.editor.getSnapshot().draft.candidates.length, 128); }
     h.dispose();
@@ -452,7 +453,7 @@ test('candidate cap of 128 is enforced on the add button and editor', async () =
 });
 
 test('candidate controls keep reset, dirty and conflict protections', async () => {
-  const h = harness({ ui: copy(plugin.emptyDraft()) });
+  const h = harness({ ui: singlePreset(plugin.emptyDraft()) });
   // The add control only exists while no row editor is open, so its stale callback is captured first.
   const add = button(h, 'addCandidate'); add.props.onClick();
   const nodes = settings(h);

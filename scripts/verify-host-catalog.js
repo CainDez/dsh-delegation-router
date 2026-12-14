@@ -33,7 +33,7 @@ for (const key of ['exec','execSync','execFile','execFileSync','spawn','spawnSyn
 syncBuiltinESMExports();
 const source = new URL('../src/',import.meta.url).href;
 const hook = registerHooks({resolve(specifier,context,next) {
-  if (context.parentURL?.startsWith(source) && (specifier.startsWith('@deepseek-ai/') || specifier === 'zod')) {
+  if (context.parentURL?.startsWith(source) && specifier.startsWith('@deepseek-ai/')) {
     return next(pathToFileURL(hostRequire.resolve(specifier)).href,context);
   }
   return next(specifier,context);

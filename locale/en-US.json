@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Delegation execution profiles",
-    "description": "Manual edits to delegation presets are autosaved. You can also or browse the full model catalog, preview changes and approve a save in conversation. No separate model call is made. Each preset stores its own models, efforts, roles and default. Delegation still respects host authorization and does not switch the main Agent."
+    "description": "Choose models for new text-only child agents. Preset edits are autosaved in Settings. In chat, preview changes and approve each save. Routing respects host authorization and leaves the parent model unchanged."
   },
   "config": {
     "ui": "Delegation execution profile configuration (canonical ui entry; host authorization still applies)",

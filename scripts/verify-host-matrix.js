@@ -14,7 +14,7 @@ const checks = [
   ['verify-host-catalog.js', 'actualHostCatalogRpc'],
   ['verify-host-lifecycle.js', 'shippedSessionQuery'],
   ['verify-host-model-catalog.js', 'actualGeneratedResultSchema'],
-  ['verify-rc1.js', 'realManagerActivation'],
+  ['verify-host-activation.js', 'realManagerActivation'],
 ];
 
 function isolatedEnv(home) {

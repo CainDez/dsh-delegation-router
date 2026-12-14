@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SubagentRouter } from '../src/runtime.js';
-import { MemoryJournal } from '../src/journal.js';
+import { LiveRouter } from '../src/live-router.js';
+import { normalizeRequest } from '../src/runtime.js';
+import { normalizePolicy } from '../src/config.js';
+import { MemoryJournal } from './memory-journal.js';
 
 const candidate={id:'chosen',name:'User choice',provider:'worker-provider',model:'worker-model',effort:'high'};
 const metadata={inputModalities:['text'],context:{contextWindow:100000},reasoning:{efforts:['low','high']}};
@@ -9,13 +11,15 @@ const request={prompt:'A bounded delegated task',description:'Worker task'};
 function fixture(overrides={}) {
   const parent={id:'root',options:{provider:'main-provider',model:'main-model',reasoningEffort:'low'},session:{header:{origin:'root'}}};
   const calls=[],resolutions=[],prepared=[],journal=new MemoryJournal();
-  const config={schemaVersion:3,enabled:true,candidates:[{...candidate}],defaultCandidateId:candidate.id};
-  const router=new SubagentRouter({config,journal,
+  const config={enabled:true,candidates:[{...candidate}],defaultCandidateId:candidate.id};
+  const policy = normalizePolicy(config);
+  const router=new LiveRouter({readConfig:()=>({policy}),createJournal:()=>journal,
     readAuthorization:()=>[{provider:candidate.provider,model:candidate.model}],
     resolveModel:async(provider,model)=>{resolutions.push([provider,model]);return metadata;},
     preflight:async options=>{prepared.push(options);},
     invokeNative:async(args,_exec,beforeDispatch)=>{beforeDispatch();calls.push(args);return {kind:'activation',name:'worker',childId:'child-'+calls.length};},
     ...overrides});
+  router.ensure();
   return {parent,router,calls,resolutions,prepared,journal,config};
 }
 const exec=callId=>({callId,signal:new AbortController().signal});
@@ -33,12 +37,12 @@ test('candidate selection never derives worker identity or effort from the main 
 });
 
 test('fixed plans are detached frozen data and cannot be rebound through caller configuration',async()=>{
-  const f=fixture();const plan=await f.router.plan(f.parent,request);
+  const f=fixture();const plan=await f.router.runtime.plan(f.parent,normalizeRequest(request));
   for(const value of [plan,plan.route,plan.options,plan.request])assert.ok(Object.isFrozen(value));
   assert.equal(Object.hasOwn(plan,'parentRoute'),false);
   f.config.candidates[0].model='external-change';f.parent.options.model='different-main';
-  assert.equal(plan.options.model,candidate.model);assert.equal(f.router.config.candidates[0].model,candidate.model);
-  assert.doesNotThrow(()=>f.router.validateSelected(f.parent,plan));
+  assert.equal(plan.options.model,candidate.model);assert.equal(f.router.runtime.config.candidates[0].model,candidate.model);
+  assert.doesNotThrow(()=>f.router.runtime.validateSelected(f.parent,plan));
 });
 
 test('main model changes during preflight and native preparation leave the authorized candidate fixed',async()=>{

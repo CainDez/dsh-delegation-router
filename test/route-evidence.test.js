@@ -9,7 +9,6 @@ const modules={
  '@deepseek-ai/dsh-tools':'export const defineTool=x=>x;',
  '@deepseek-ai/dsh-tools/pipeline':'export class AgentToolRegistry{};export class ToolExecutionPipeline{}',
  '@deepseek-ai/dsh-subagent':'export function parentAgentOptionsForDelegation(parent){return parent.session.requestHeader()?.config ?? parent.options}',
- zod:node
 };
 const hook=registerHooks({resolve(s,c,n){return Object.hasOwn(modules,s)?{url:'data:text/javascript,'+encodeURIComponent(modules[s]),shortCircuit:true}:n(s,c)}});
 const {parentRouteSnapshot}=await import('../src/authorization.js');
@@ -25,7 +24,7 @@ test('delegation evidence reports concurrent parent-route changes rather than cl
  let route={provider:'parent',model:'one',reasoningEffort:'low'};
  const parent={id:'root',session:{header:{origin:'root'},requestHeader:()=>({config:route})}};
  const ctx={set(){},get(){},agents:{get:()=>parent}};
- const service=new Service(ctx,{ui:{schemaVersion:3,enabled:false,candidates:[]}});
+ const service=new Service(ctx,{});
  service.policy={enabled:true};
  service.manager={run:async()=>{route={...route,model:'externally-changed'};return {kind:'activation',childId:'child'}}};
  const value=await service.runWithParentEvidence({}, {agent:parent});

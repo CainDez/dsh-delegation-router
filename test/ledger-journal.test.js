@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReservationLedger } from '../src/ledger.js';
-import { MemoryJournal, FileJournal } from '../src/journal.js';
+import { FileJournal } from '../src/journal.js';
+import { MemoryJournal } from './memory-journal.js';
 
 const limits = { maxPendingStarts: 2, maxActivePerModel: 2, maxCreationsPerParent: 3 };
 const ledger = extra => new ReservationLedger({ ...limits, ...extra });

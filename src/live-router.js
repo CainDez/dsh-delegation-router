@@ -1,18 +1,15 @@
-import {SubagentRouter,normalizeRequest} from './runtime.js';
-import {createHash} from 'node:crypto';
+import {SubagentRouter,callKey,digest,normalizeRequest} from './runtime.js';
 import {fail} from './errors.js';
 import {decisionSnapshot} from './lifecycle.js';
-import {nativeCandidateId} from './native-selection.js';
-const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 /** Owns one audit lock and stable call receipts across UI policy revisions. */
 export class LiveRouter {
   constructor({readConfig,createJournal,...dependencies}) {
     this.readConfig=readConfig;this.createJournal=createJournal;this.dependencies=dependencies;
-    this.inFlight=0;this.calls=new Map();this.nativeStarts=new Set();this.latest=new Map();this.closed=false;
+    this.inFlight=0;this.calls=new Map();this.closed=false;
   }
   snapshot(){const config=this.readConfig();return {config,key:digest(config),revision:digest(config.policy)};}
-  pending(){return [...this.latest.values()].some(status=>status==='intent'||status==='accepted'||status==='unknown');}
+  pending(){return this.runtime?.pending ?? false;}
   status(){
     try {
       const {config,key,revision}=this.snapshot();
@@ -41,51 +38,25 @@ export class LiveRouter {
     const fresh=!this.journal;
     if(fresh){this.journal=this.createJournal(config.auditFile);this.auditFile=config.auditFile;}
     try {
-      const records=this.journal.load();
-      const latest=new Map();for(const record of records)latest.set(record.decisionId,record.status);
-      const facade={load:()=>this.journal.load(),append:record=>{this.journal.append(record);this.latest.set(record.decisionId,record.status);},close(){}};
       const readAuthorization=parent=>{
         if(this.snapshot().key!==key)fail('STALE_CONFIG','Routing configuration changed during preparation; inspect the saved configuration before retrying');
         return this.dependencies.readAuthorization(parent);
       };
-      const runtime=new SubagentRouter({...this.dependencies,readAuthorization,config:config.policy,journal:facade});
+      const runtime=new SubagentRouter({...this.dependencies,readAuthorization,config:config.policy,journal:this.journal});
       this.runtime?.close();
-      this.latest=latest;this.runtime=runtime;this.key=key;
+      this.runtime=runtime;this.key=key;
       return runtime;
     }catch(error){if(fresh){this.journal.close();this.journal=undefined;this.auditFile=undefined;}throw error;}
   }
-  async prepareNative(parent,request,exec,entry,policyRevision){
-    const validCallId=typeof exec.callId==='string'&&!!exec.callId&&exec.callId.length<=500;
-    const key=validCallId?parent.id+'\0'+exec.callId:undefined;
-    if(key&&this.nativeStarts.has(key))fail('CALL_ID_REUSE','Native call already submitted; inspect audit evidence before creating a new child');
-    if(!this.snapshot().config.policy.enabled)return undefined;
-    if(!key)fail('INVALID_REQUEST','A bounded native host callId is required');
-    const runtime=this.ensure();
-    const candidateId=nativeCandidateId(runtime.config,request);
-    this.inFlight++;
-    try{
-      const lease=await runtime.prepareNative(parent,{
-        prompt:exec.arguments?.prompt,description:exec.arguments?.description,
-        ...(candidateId===undefined?{}:{candidate_id:candidateId}),
-        ...(policyRevision===undefined?{}:{policy_revision:policyRevision})
-      },exec,entry);
-      return Object.freeze({...lease,beforeStart:()=>{
-        if(this.nativeStarts.has(key))fail('CALL_ID_REUSE','Native call already submitted');
-        if(this.nativeStarts.size>=10000)fail('CALL_HISTORY_LIMIT','Review native routing history before reloading');
-        lease.beforeStart();
-        this.nativeStarts.add(key);
-      }});
-    } finally { this.inFlight--; }
-  }
   run(parent,args,exec){
     const request=normalizeRequest(args);
-    if(typeof exec.callId!=='string'||!exec.callId)fail('INVALID_REQUEST','A host callId is required');
-    const key=parent.id+':'+exec.callId;const fingerprint=digest(request);
+    // Replay the original receipt even if the active preset has changed or is now disabled.
+    const key=callKey(parent,exec), fingerprint=digest(request);
     const previous=this.calls.get(key);
     if(previous){if(previous.fingerprint!==fingerprint)fail('CALL_ID_REUSE','Call identity reused with different arguments');return previous.promise;}
     if(this.calls.size>=10000)fail('CALL_HISTORY_LIMIT','Reload only after children and audit decisions have been reconciled');
     const runtime=this.ensure();this.inFlight++;
-    const promise=Promise.resolve().then(()=>runtime.run(parent,request,exec)).finally(()=>{this.inFlight--;});
+    const promise=Promise.resolve().then(()=>runtime.start(parent,request,exec)).finally(()=>{this.inFlight--;});
     this.calls.set(key,{fingerprint,promise});return promise;
   }
   settle(parentId,childId,evidence){if(!this.closed)this.runtime?.settle(parentId,childId,evidence);}

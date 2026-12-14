@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
   "closeRename": "结束编辑",
   "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。",
   "invalidSourceTitle": "无效配置",
-  "invalidSource": "配置结构无效（支持 v3、v4 和 v5）。为避免覆盖原始配置，请在原生设置中核对修复。",
+  "invalidSource": "配置结构无效（仅支持 v5 独立预设）。为避免覆盖原始配置，请在原生设置中核对修复。",
   "originalConfiguration": "原始配置（只读）",
   "activeConfig": "预设",
   "managePresetOps": "管理预设",
@@ -63,11 +63,9 @@ window.__ModuleLoader__.load({
   "editCandidateTitle": "编辑委派模型",
   "editorScope": "从 DSH 模型目录选择；改动只影响当前预设。",
   "editorDefaultNote": "这是默认委派模型。移除后需要为当前预设重新选择默认项。",
-  "removeDefaultHelp": "移除默认档案后，请选择新的默认项；如已关闭创建路由，也可清空默认项。",
   "chooseModel": "模型",
   "chooseModelPlaceholder": "选择模型",
   "effort": "思考档位",
-  "effortPlaceholder": "请选择思考档位",
   "name": "名称",
   "description": "分工说明",
   "descriptionHelp": "主智能体据此决定什么时候委派给它。",
@@ -91,7 +89,7 @@ window.__ModuleLoader__.load({
   "chooseEffort": "请选择真实思考档位",
   "noReasoning": "目录确认此模型没有可选思考档位；本候选使用 null，不发送思考档位。",
   "noEffort": "无可选档位（null）",
-  "effortRequired": "请选择一个真实档位；default 哨兵不会自动迁移。",
+  "effortRequired": "请选择模型支持的思考档位。",
   "configSetsHelp": "同一 Profile 最多保存 32 套预设。切换后用于之后的委派，不会取消已有委派。",
   "configName": "新建或复制预设",
   "configNameHint": "输入预设名（1–120 个字符）",
@@ -109,7 +107,7 @@ window.__ModuleLoader__.load({
   "modelsUnit": "个模型",
   "noDefault": "未设置默认项",
   "configSwitchHelp": "切换保存成功后用于后续创建；如仍有未结委派，宿主可能拒绝切换。不会取消已有委派。",
-  "initialConfig": "原有配置",
+  "initialConfig": "默认预设",
   "switchNeedsDefault": "该预设未设置默认委派模型。请先关闭创建路由，再切换并设置默认项。",
   "back": "返回",
   "advanced": "高级设置",
@@ -155,7 +153,7 @@ window.__ModuleLoader__.load({
   "closeRename": "Finish editing",
   "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration.",
   "invalidSourceTitle": "Invalid configuration",
-  "invalidSource": "Invalid configuration structure (supported: v3, v4 and v5). Review and repair it in native settings; this form will not overwrite the original.",
+  "invalidSource": "Invalid configuration structure (expected independent v5 presets). Review and repair it in native settings; this form will not overwrite the original.",
   "originalConfiguration": "Original configuration (read-only)",
   "activeConfig": "Presets",
   "managePresetOps": "Manage presets",
@@ -176,11 +174,9 @@ window.__ModuleLoader__.load({
   "editCandidateTitle": "Edit delegation model",
   "editorScope": "Pick from the DSH model catalog. Changes affect only the current preset.",
   "editorDefaultNote": "This is the default delegation model. After removing it, choose a new default for the current preset.",
-  "removeDefaultHelp": "After removing the default, select a new one. If creation routing is off, you can clear the default instead.",
   "chooseModel": "Model",
   "chooseModelPlaceholder": "Select a model",
   "effort": "Reasoning effort",
-  "effortPlaceholder": "Select a reasoning effort",
   "name": "Name",
   "description": "Role notes",
   "descriptionHelp": "The parent agent uses this to decide when to delegate here.",
@@ -204,7 +200,7 @@ window.__ModuleLoader__.load({
   "chooseEffort": "Choose an advertised reasoning effort",
   "noReasoning": "The catalog confirms no selectable reasoning efforts for this model. This candidate uses null and sends no reasoning effort.",
   "noEffort": "No selectable effort (null)",
-  "effortRequired": "Choose a real effort. The default sentinel is never migrated automatically.",
+  "effortRequired": "Choose an effort supported by the model.",
   "configSetsHelp": "A profile keeps at most 32 presets. Switching applies to later delegations and never cancels existing ones.",
   "configName": "New or copied preset",
   "configNameHint": "Enter a preset name (1–120 characters)",
@@ -222,7 +218,7 @@ window.__ModuleLoader__.load({
   "modelsUnit": "models",
   "noDefault": "no default set",
   "configSwitchHelp": "After a confirmed save, the selection applies to future starts. Outstanding delegations may prevent switching; existing work is never cancelled.",
-  "initialConfig": "Original configuration",
+  "initialConfig": "Default preset",
   "switchNeedsDefault": "This preset has no default. Turn off creation routing before switching to it and setting a default.",
   "back": "Back",
   "advanced": "Advanced settings",
@@ -237,143 +233,83 @@ window.__ModuleLoader__.load({
   "invalidDraft": "Complete each candidate name, unique ID, model and single effort; explicitly choose a valid default candidate before enabling."
     };
 
-    // Validate the sole fixed-candidate configuration before exposing an editable draft.
-    const emptyDraft = () => ({ schemaVersion: 3, enabled: false, candidates: [], limits: { maxPendingStarts: 32, maxActivePerModel: 8, maxCreationsPerParent: 64, metadataTimeoutMs: 5000 } });
+    const defaultLimits = { maxPendingStarts: 32, maxActivePerModel: 8, maxCreationsPerParent: 64, metadataTimeoutMs: 5000 };
+    const emptyDraft = () => ({ enabled: false, candidates: [], limits: { ...defaultLimits } });
     const PLUGIN_KEYS = ['ui', 'auditFile'];
-    const UI_KEYS = ['schemaVersion', 'enabled', 'candidates', 'defaultCandidateId', 'limits'];
+    const UI_KEYS = ['enabled', 'candidates', 'defaultCandidateId', 'limits'];
     const CANDIDATE_KEYS = ['id', 'name', 'provider', 'model', 'effort', 'description'];
-    const LIMIT_KEYS = ['maxPendingStarts', 'maxActivePerModel', 'maxCreationsPerParent', 'metadataTimeoutMs'];
-    function withDefaults(value) {
-      const raw = clone(value), ui = { ...emptyDraft(), ...raw };
-      ui.limits = { ...emptyDraft().limits, ...ui.limits };
-      return ui;
-    }
-    // Unsupported structures and unrecognized persistent keys are read-only;
-    // opening the UI never repairs or migrates the stored document.
+    const LIMIT_KEYS = Object.keys(defaultLimits);
+    const CONFIG_SET_KEYS = ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs'];
+    const CONFIG_ROW_KEYS = ['id', 'name', 'defaultCandidateId', 'candidates'];
+    const configName = value => typeof value === 'string' ? value.trim() : '';
+    const validConfigName = value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !/[\x00-\x1f\x7f]/.test(value);
+
+    // Never replace an unsupported document with a new default on save.
     function invalidSource(value) {
-      if (value && typeof value === 'object' && !Array.isArray(value) &&
-          (Object.hasOwn(value, 'policy') || Object.keys(value).some(key => !PLUGIN_KEYS.includes(key)) ||
-           value.auditFile !== undefined && typeof value.auditFile !== 'string')) return true;
-      const source = value?.ui;
-      if (source === undefined) return false;
-      if (!source || typeof source !== 'object' || Array.isArray(source)) return true;
-      const object = item => item && typeof item === 'object' && !Array.isArray(item);
-      if (isConfigSet(source)) return !validConfigSets(source);
-      if (source.schemaVersion !== 3) return true;
-      for (const key of Object.keys(source)) if (!UI_KEYS.includes(key)) return true;
-      if (source.enabled !== undefined && typeof source.enabled !== 'boolean') return true;
-      if (source.candidates !== undefined && (!Array.isArray(source.candidates) || source.candidates.some(item =>
-        !object(item) || Object.keys(item).some(key => !CANDIDATE_KEYS.includes(key))))) return true;
-      if (source.limits !== undefined && (!object(source.limits) || Object.keys(source.limits).some(key => !LIMIT_KEYS.includes(key)))) return true;
-      return false;
+      if (value === undefined) return false;
+      return !value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).some(key => !PLUGIN_KEYS.includes(key)) ||
+        value.auditFile !== undefined && typeof value.auditFile !== 'string' ||
+        value.ui !== undefined && !validConfigSets(value.ui);
     }
     function normalizeAckUi(value) {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || invalidSource({ ui: value })) return value;
-      const rows = candidates => (candidates ?? []).map(row => ({ description: '', ...row }));
-      if (value.schemaVersion === 5) {
-        // The v5 top-level candidates is legacy storage that is neither read nor
-        // written, so an echo that still carries it is not a different document.
-        const { candidates: _legacy, ...rest } = clone(value);
-        return { ...rest, enabled: value.enabled ?? false, limits: { ...emptyDraft().limits, ...value.limits },
-          configs: value.configs.map(row => ({ ...row, name: configName(row.name), candidates: rows(row.candidates) })) };
-      }
-      return value;
+      if (!validConfigSets(value)) return value;
+      return { ...value, enabled: value.enabled ?? false, limits: { ...defaultLimits, ...value.limits },
+        configs: value.configs.map(row => ({ ...row, name: configName(row.name),
+          candidates: row.candidates.map(candidate => ({ description: '', ...candidate })) })) };
     }
+    const validText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+    const rowComplete = row => !!row && validText(row.name, 120) && validText(row.provider, 200) && validText(row.model, 200) &&
+      (row.effort === null || validText(row.effort, 200) && row.effort !== 'default') &&
+      (row.description === undefined || row.description === '' || validText(row.description, 1000));
+    const limitValid = (key, value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= (key === 'metadataTimeoutMs' ? 600000 : 1000000));
     function validDraft(ui) {
-      if (ui.schemaVersion !== 3 || !Array.isArray(ui.candidates) || ui.candidates.length > 128) return false;
-      const text = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+      if (!Array.isArray(ui.candidates) || ui.candidates.length > 128) return false;
       const limits = ui.limits;
       for (const key of Object.keys(ui)) if (!UI_KEYS.includes(key)) return false;
       if (ui.enabled !== undefined && typeof ui.enabled !== 'boolean') return false;
       if (limits !== undefined) {
         if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return false;
-        for (const key of Object.keys(limits)) if (!LIMIT_KEYS.includes(key)) return false;
-        for (const key of LIMIT_KEYS) {
-          const value = limits[key], max = key === 'metadataTimeoutMs' ? 600000 : 1000000;
-          if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > max)) return false;
-        }
+        for (const key of Object.keys(limits)) if (!LIMIT_KEYS.includes(key) || !limitValid(key, limits[key])) return false;
       }
       const ids = new Set();
       for (const candidate of ui.candidates) {
         if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
         for (const key of Object.keys(candidate)) if (!CANDIDATE_KEYS.includes(key)) return false;
-        if (!text(candidate.id,120) || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(candidate.id) || ids.has(candidate.id) || !text(candidate.name,120)) return false;
-        if (!text(candidate.provider,200) || !text(candidate.model,200)) return false;
-        if (candidate.effort !== null && (!text(candidate.effort,200) || candidate.effort === 'default')) return false;
-        if (candidate.description !== undefined && candidate.description !== '' && !text(candidate.description,1000)) return false;
+        if (!validText(candidate.id,120) || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(candidate.id) || ids.has(candidate.id) || !rowComplete(candidate)) return false;
         ids.add(candidate.id);
       }
       return (!ui.enabled || ids.has(ui.defaultCandidateId)) && (ui.defaultCandidateId === undefined || ids.has(ui.defaultCandidateId));
     }
-    const CONFIG_SET_KEYS = ['schemaVersion', 'enabled', 'candidates', 'limits', 'activeConfigId', 'configs'];
-    const CONFIG_ROW_KEYS = ['id', 'name', 'defaultCandidateId'];
-    const OVERRIDE_KEYS = ['id', 'name', 'description'];
-    const isConfigSet = value => value?.schemaVersion === 4 || value?.schemaVersion === 5;
-    const configName = value => typeof value === 'string' ? value.trim() : '';
-    const validConfigName = value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !/[\x00-\x1f\x7f]/.test(value);
-    function presetCandidates(value, preset) {
-      if (value.schemaVersion === 5) return preset.candidates;
-      const overrides = new Map((preset.overrides ?? []).map(row => [row.id, row]));
-      return (value.candidates ?? []).map(row => ({ ...row, ...overrides.get(row.id) }));
-    }
-    function projectConfigSet(value, preset = value.configs.find(row => row.id === value.activeConfigId)) {
-      return withDefaults({ schemaVersion: 3, enabled: (value.schemaVersion === 4 || preset.id === value.activeConfigId) && !!value.enabled, candidates: presetCandidates(value, preset), limits: value.limits,
-        ...(preset.defaultCandidateId === undefined ? {} : { defaultCandidateId: preset.defaultCandidateId }) });
+    function projectConfigSet(value) {
+      const { candidates, defaultCandidateId } = value.configs.find(row => row.id === value.activeConfigId);
+      return { enabled: value.enabled ?? false, candidates: clone(candidates), limits: { ...defaultLimits, ...value.limits },
+        ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) };
     }
     function validConfigSets(value) {
-      const independent = value?.schemaVersion === 5;
-      // v4 presets are projected from the shared pool, so that pool must be valid.
-      // The v5 top-level candidates is legacy storage: only its shape is checked.
-      const pool = independent ? [] : value?.candidates;
-      if (!value || typeof value !== 'object' || Array.isArray(value) || !isConfigSet(value) ||
+      if (!value || typeof value !== 'object' || Array.isArray(value) || value.schemaVersion !== 5 ||
           Object.keys(value).some(key => !CONFIG_SET_KEYS.includes(key)) || !Array.isArray(value.configs) || value.configs.length < 1 || value.configs.length > 32 ||
-          value.enabled !== undefined && typeof value.enabled !== 'boolean' ||
-          independent && value.candidates !== undefined && !Array.isArray(value.candidates) ||
-          invalidSource({ ui: { schemaVersion: 3, enabled: false, candidates: pool, limits: value.limits } }) ||
-          !validDraft(withDefaults({ schemaVersion: 3, enabled: false, candidates: pool, limits: value.limits }))) return false;
-      const ids = new Set(), names = new Set(), poolIds = new Set((pool ?? []).map(row => row.id));
-      const keys = [...CONFIG_ROW_KEYS, independent ? 'candidates' : 'overrides'];
+          value.enabled !== undefined && typeof value.enabled !== 'boolean') return false;
+      const ids = new Set(), names = new Set();
       for (const row of value.configs) {
-        if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).some(key => !keys.includes(key)) ||
+        if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).some(key => !CONFIG_ROW_KEYS.includes(key)) ||
             typeof row.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(row.id) || ids.has(row.id) || !validConfigName(row.name)) return false;
-        if (independent) {
-          if (!Array.isArray(row.candidates)) return false;
-        } else {
-          if (row.overrides !== undefined && !Array.isArray(row.overrides)) return false;
-          const refs = new Set();
-          for (const item of row.overrides ?? []) {
-            if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !OVERRIDE_KEYS.includes(key)) ||
-                !poolIds.has(item.id) || refs.has(item.id) || typeof item.name !== 'string') return false;
-            refs.add(item.id);
-          }
-        }
         const name = configName(row.name).toLowerCase();
-        if (names.has(name) || !validDraft(projectConfigSet(value, row))) return false;
+        if (names.has(name) || !validDraft({ enabled: row.id === value.activeConfigId && !!value.enabled,
+          candidates: row.candidates, defaultCandidateId: row.defaultCandidateId, limits: value.limits })) return false;
         ids.add(row.id); names.add(name);
       }
       return ids.has(value.activeConfigId);
     }
     function configSetFrom(value, initialName) {
-      const raw = value?.ui;
-      const source = invalidSource(value) ? undefined : raw;
-      // v5 keeps only the presets. Its top-level candidates is legacy storage that
-      // is read for compatibility and then dropped: it is never written back.
-      if (source?.schemaVersion === 5) return { schemaVersion: 5, enabled: source.enabled ?? false, limits: { ...emptyDraft().limits, ...source.limits },
-        activeConfigId: source.activeConfigId, configs: clone(source.configs) };
-      if (source?.schemaVersion === 4) return {
-        schemaVersion: 5, enabled: source.enabled ?? false, limits: { ...emptyDraft().limits, ...source.limits },
-        activeConfigId: source.activeConfigId,
-        configs: source.configs.map(({ id, name, defaultCandidateId, overrides }) => ({ id, name: configName(name), candidates: presetCandidates(source, { overrides }),
-          ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) }))
-      };
-      const { enabled, candidates, limits, defaultCandidateId } = withDefaults(source);
-      return { schemaVersion: 5, enabled, limits, activeConfigId: 'config-1',
-        configs: [{ id: 'config-1', name: initialName, candidates, ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) }] };
+      const source = invalidSource(value) ? undefined : value?.ui;
+      return { schemaVersion: 5, enabled: source?.enabled ?? false, limits: { ...defaultLimits, ...source?.limits },
+        activeConfigId: source?.activeConfigId ?? 'config-1',
+        configs: source ? clone(source.configs) : [{ id: 'config-1', name: initialName, candidates: [] }] };
     }
     const CATALOG_EVENTS = ['llm/adapters-updated', 'llm/models-updated', 'settings/document-updated', 'credentials/record-updated', 'credentials/reference-updated'];
     const modelKey = model => JSON.stringify([model.provider, model.model]);
-    // The current Host catalog uses reasoning.efforts[{id,name}], not the old
-    // extracted levels[{effort,label}] shape. Never retain its full response.
+    // Keep only display fields from the host catalog.
     function normalizeCatalog(value) {
       const invalid = () => { throw Error('Invalid native model catalog'); };
       const text = item => typeof item === 'string' && item.trim().length > 0;
@@ -413,7 +349,7 @@ window.__ModuleLoader__.load({
     class ModelCatalog {
       constructor(ctx, timers = globalThis, timeoutMs = 20000) {
         this.timers = timers; this.timeoutMs = timeoutMs;
-        this.ctx = ctx; this.generation = 0; this.disposed = false; this.listeners = new Set(); this.offs = [];
+        this.ctx = ctx; this.disposed = false; this.listeners = new Set(); this.offs = [];
         this.snapshot = emptyCatalog;
         if (typeof ctx.remote?.$on === 'function') for (const event of CATALOG_EVENTS) {
           this.offs.push(ctx.remote.$on(event, () => this.invalidate()));
@@ -425,11 +361,10 @@ window.__ModuleLoader__.load({
       load() {
         if (this.disposed) return Promise.resolve(false);
         if (this.inFlight) return this.inFlight.promise;
-        const generation = this.generation;
-        const flight = { generation, promise: undefined };
+        const flight = {};
         this.inFlight = flight;
         flight.promise = Promise.resolve().then(() => {
-          if (this.disposed || generation !== this.generation) return;
+          if (this.inFlight !== flight) return;
           const remote = routerRemote(this.ctx);
           const isolated = typeof remote?.modelCatalog === 'function';
           if (!isolated && typeof this.ctx.remote?.models?.catalog !== 'function') throw Error('Native model catalog is unavailable');
@@ -443,16 +378,16 @@ window.__ModuleLoader__.load({
             }, this.timeoutMs);
           })]);
         }).then(response => {
-          if (this.disposed || generation !== this.generation || this.refreshPending) return false;
+          if (this.inFlight !== flight || this.refreshPending) return false;
           if (!response?.ok) { const error = Error(response?.error?.message ?? 'Native model catalog request failed'); error.code = response?.error?.code; throw error; }
           const catalog = normalizeCatalog(response.value);
-          this.publish({ status: 'ready', ...catalog, error: '', loadedAt: Date.now() }); return true;
+          this.publish({ status: 'ready', ...catalog, error: '' }); return true;
         }).catch(error => {
-          if (!this.disposed && generation === this.generation && !this.refreshPending) this.publish({ ...emptyCatalog, status: 'error', error: error?.message ?? String(error), errorCode: error?.code });
+          if (this.inFlight === flight && !this.refreshPending) this.publish({ ...emptyCatalog, status: 'error', error: error?.message ?? String(error), errorCode: error?.code });
           return false;
         }).finally(() => {
           if (flight.timer !== undefined) this.timers.clearTimeout(flight.timer);
-          if (this.disposed || generation !== this.generation || this.inFlight !== flight) return;
+          if (this.inFlight !== flight) return;
           this.inFlight = undefined;
           if (this.refreshPending) { this.refreshPending = false; void this.load(); }
         });
@@ -464,11 +399,14 @@ window.__ModuleLoader__.load({
         if (this.inFlight) { this.refreshPending = true; this.publish({ ...emptyCatalog, status: 'loading' }); }
         else void this.load();
       }
-      resetConnection() {
-        if (this.disposed) return;
+      cancelLoad() {
         this.inFlight?.controller?.abort();
         if (this.inFlight?.timer !== undefined) this.timers.clearTimeout(this.inFlight.timer);
-        this.generation++; this.inFlight = undefined; this.refreshPending = false;
+        this.inFlight = undefined; this.refreshPending = false;
+      }
+      resetConnection() {
+        if (this.disposed) return;
+        this.cancelLoad();
         this.publish({ ...emptyCatalog }); void this.load();
       }
       find(provider, model) {
@@ -499,9 +437,7 @@ window.__ModuleLoader__.load({
       }
       dispose() {
         if (this.disposed) return;
-        this.inFlight?.controller?.abort();
-        if (this.inFlight?.timer !== undefined) this.timers.clearTimeout(this.inFlight.timer);
-        this.disposed = true; this.generation++; this.inFlight = undefined; this.refreshPending = false;
+        this.disposed = true; this.cancelLoad();
         for (const off of this.offs) off(); this.offs = []; this.listeners.clear(); this.snapshot = emptyCatalog;
       }
     }
@@ -510,7 +446,7 @@ window.__ModuleLoader__.load({
       constructor(ctx, t, timers = globalThis) {
         this.timers = timers; this.autosaveTimer = undefined; this.autosaveEpoch = 0; this.autosavePaused = false; this.composing = false; this.renamePending = false;
         this.ctx = ctx; this.t = t; this.form = ctx.configForms.get(ENTRY); this.mirror = ctx.configForms.describe();
-        this.listeners = new Set(); this.disposed = false; this.generation = 0; this.editRevision = 0; this.connectionReset = false;
+        this.listeners = new Set(); this.disposed = false; this.generation = 0; this.connectionReset = false;
         this.saving = false; this.reloading = false; this.dirty = false; this.conflicted = false;
         this.error = ''; this.saved = false; this.savedButNotLive = false; this.receiptUnverified = false;
         this.read(); this.off = this.form.subscribe(() => this.read(true));
@@ -562,7 +498,7 @@ window.__ModuleLoader__.load({
       scheduleAutosave() {
         // Queue only from user edits; host notifications must never retry a failed write.
         this.cancelAutosave();
-        if (!this.dirty || !this.editable() || this.conflicted || this.autosavePaused || this.composing || !this.draftComplete()) return;
+        if (!this.dirty || !this.editable() || this.autosavePaused || this.composing || !this.draftComplete()) return;
         const epoch = this.autosaveEpoch;
         this.autosaveTimer = this.timers.setTimeout(() => {
           if (this.disposed || epoch !== this.autosaveEpoch) return;
@@ -595,7 +531,8 @@ window.__ModuleLoader__.load({
         const badDoc = invalidSource(this.host?.user) ? this.host.user : invalidSource(this.host?.value) ? this.host.value : undefined;
         const invalidOriginal = badDoc ? clone(Object.keys(badDoc).some(key => key !== 'policy' && !PLUGIN_KEYS.includes(key)) ||
           badDoc.auditFile !== undefined && typeof badDoc.auditFile !== 'string' ? badDoc : badDoc.policy !== undefined ? badDoc.policy : badDoc.ui) : undefined;
-        this.snapshot = { revision: this.baseRevision, editRevision: this.editRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.configurationSet(), canManageConfigs: this.canManageConfigs(), canRenameConfig: this.canRenameConfig(), renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: !!badDoc, invalidOriginal, auditFile: this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
+        const canRenameConfig = this.canRenameConfig();
+        this.snapshot = { revision: this.baseRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.storedDraft(), canManageConfigs: canRenameConfig && !this.renamePending, canRenameConfig, renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: !!badDoc, invalidOriginal, auditFile: this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
         for (const listener of this.listeners) listener();
       }
       subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
@@ -609,20 +546,19 @@ window.__ModuleLoader__.load({
         if (this.dirty && stable(next) === stable(this.draft)) return false;
         const restored = this.dirty && stable(next) === stable(projectConfigSet(this.configSet));
         this.draft = next;
-        this.editRevision++; this.dirty = !restored; this.saved = false;
+        this.dirty = !restored; this.saved = false;
         this.autosavePaused = false; this.savedButNotLive = false; this.error = '';
         this.scheduleAutosave(); this.publish(); return true;
       }
       viewToken() { return stable([this.generation, this.baseRevision, this.configSet.activeConfigId]); }
       matchesView(token, requireWritable = true) {
         const current = this.form.getSnapshot();
-        const activeId = value => isConfigSet(value?.ui) ? value.ui.activeConfigId : 'config-1';
+        const activeId = value => value?.ui?.activeConfigId ?? 'config-1';
         if (this.disposed || token !== this.viewToken()) return false;
         if (!requireWritable) return true;
         return current.revision === this.baseRevision && activeId(current.value) === activeId(this.host.value) &&
           current.status === 'ready' && current.writable && !invalidSource(current.value) && !invalidSource(current.user);
       }
-      configurationSet() { return this.storedDraft(); }
       storedDraft() {
         const next = clone(this.configSet);
         next.enabled = this.draft.enabled; next.limits = clone(this.draft.limits);
@@ -639,20 +575,20 @@ window.__ModuleLoader__.load({
       }
       canManageConfigs() { return !this.renamePending && this.canRenameConfig(); }
       availableConfigName(name, exceptId) {
-        return validConfigName(name) && !this.configurationSet().configs.some(row => row.id !== exceptId && configName(row.name).toLowerCase() === configName(name).toLowerCase());
+        return validConfigName(name) && !this.configSet.configs.some(row => row.id !== exceptId && configName(row.name).toLowerCase() === configName(name).toLowerCase());
       }
       async changeConfigSet(update, operation = 'preset') {
         // A discrete operation is not an editable draft; show only the confirmed collection.
         const before = stable([this.host.value, this.host.user]), revision = this.baseRevision;
         this.read();
         if (!this.canManageConfigs() || revision !== this.baseRevision || before !== stable([this.host.value, this.host.user])) return false;
-        const next = this.configurationSet();
+        const next = this.storedDraft();
         if (update(next) === false || !validConfigSets(next)) return false;
         this.cancelAutosave();
         return this.persist(next, operation);
       }
       createConfig(name, copyCurrent = false) {
-        if (typeof copyCurrent !== 'boolean' || !this.availableConfigName(name) || this.configurationSet().configs.length >= 32) return Promise.resolve(false);
+        if (typeof copyCurrent !== 'boolean' || !this.availableConfigName(name) || this.configSet.configs.length >= 32) return Promise.resolve(false);
         return this.changeConfigSet(next => {
           let index = 1; while (next.configs.some(row => row.id === 'config-' + index)) index++;
           const id = 'config-' + index;
@@ -664,7 +600,7 @@ window.__ModuleLoader__.load({
         });
       }
       renameConfig(name) {
-        const activeId = this.configurationSet().activeConfigId;
+        const activeId = this.configSet.activeConfigId;
         if (!this.availableConfigName(name, activeId)) return Promise.resolve(false);
         return this.changeConfigSet(next => {
           const row = next.configs.find(row => row.id === next.activeConfigId);
@@ -706,7 +642,7 @@ window.__ModuleLoader__.load({
         const row = this.candidateRows().find(item => item.id === id);
         if (!this.editable() || !row || rowComplete(row) || projectConfigSet(this.configSet).candidates.some(item => item.id === id)) return;
         this.draft = { ...this.draft, candidates: this.candidateRows().filter(item => item.id !== id) };
-        this.editRevision++; this.composing = false;
+        this.composing = false;
         this.dirty = stable(this.draft) !== stable(projectConfigSet(this.configSet));
         this.scheduleAutosave(); this.publish();
       }
@@ -746,7 +682,7 @@ window.__ModuleLoader__.load({
       }
       async reload() {
         if (this.saving || this.reloading || this.disposed) return;
-        this.editRevision++; this.cancelAutosave(); this.composing = false;
+        this.cancelAutosave(); this.composing = false;
         const generation = this.generation;
         this.reloading = true; this.publish();
         try {
@@ -771,7 +707,7 @@ window.__ModuleLoader__.load({
       async persist(desired, operation) {
         const revision = this.baseRevision, generation = this.generation;
         const live = () => !this.disposed && generation === this.generation;
-        this.editRevision++; this.autosavePaused = true;
+        this.autosavePaused = true;
         this.saving = true; this.error = ''; this.saved = false; this.pendingDesired = desired; this.receiptUnverified = true; this.publish();
         let accepted = false;
         let failure;
@@ -968,14 +904,7 @@ window.__ModuleLoader__.load({
       '@media (prefers-reduced-motion: reduce) { .dr-root * { transition: none !important; } }'
     ].join('\n');
     const noopSubscribe = () => () => {};
-    const emptyValue = () => undefined;
     const cx = (...names) => names.filter(Boolean).join(' ');
-    // Mirrors the validDraft text rule; the view only explains, never accepts on its own.
-    const validText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
-    const rowComplete = row => !!row && validText(row.name, 120) && validText(row.provider, 200) && validText(row.model, 200) &&
-      (row.effort === null || validText(row.effort, 200) && row.effort !== 'default') &&
-      (row.description === undefined || row.description === '' || validText(row.description, 1000));
-    const limitValid = (key, value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= (key === 'metadataTimeoutMs' ? 600000 : 1000000));
     const routeLabel = (row, t) => [row.provider, row.model, row.effort === null ? t('defaultCandidateNoEffort') : row.effort].filter(Boolean).join(' / ');
     function icon(name, className, filled) {
       return h('svg', { className: cx('dr-i', className), viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true, fill: filled ? 'currentColor' : 'none',
@@ -1032,7 +961,7 @@ window.__ModuleLoader__.load({
       }
       update(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const listener of this.listeners) listener(); }
       go(view) { this.update({ view, editing: undefined, newName: '', renameId: undefined, renameName: '', deleteId: undefined }); }
-      open(row, presetId) { this.update({ view: 'main', editing: { id: row.id, presetId, original: clone(row) } }); }
+      open(row, presetId) { this.update({ view: 'main', editing: { id: row.id, presetId, isNew: !row.model } }); }
     }
     function Button({ label, iconName, variant, disabled, ariaLabel, onClick }) {
       return h('button', { type: 'button', className: cx('dr-btn', variant && 'dr-btn-' + variant), disabled: !!disabled, 'aria-label': ariaLabel, onClick }, iconName ? icon(iconName) : null, label);
@@ -1052,8 +981,7 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M19 7a2 2 0 1 0 0 -4a2 2 0 1 0 0 4z' }),
         h('path', { d: 'M11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5' }));
     }
-    function CatalogPanel({ catalog, blocked, t }) {
-      const state = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
+    function CatalogPanel({ catalog, state, blocked, t }) {
       const count = state.groups.reduce((total, group) => total + group.models.length, 0);
       const statusText = state.status === 'ready' ? t('catalogReady') + ' · ' + state.groups.length + ' ' + t('providers') + ' / ' + count + ' ' + t('models') : state.status === 'loading' ? t('catalogLoading') : '';
       return h('section', { className: 'dr-catalog', 'data-model-catalog': true },
@@ -1078,7 +1006,7 @@ window.__ModuleLoader__.load({
     function ModelEditor({ editor, catalog, ui, t, state, editing, row, index, disabled }) {
       const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
       const viewToken = editor.viewToken();
-      const isNew = !editing.original.model;
+      const { isNew } = editing;
       const isDefault = row.id === state.draft.defaultCandidateId;
       const dangling = state.draft.defaultCandidateId !== undefined && !state.draft.candidates.some(item => item.id === state.draft.defaultCandidateId);
       const writable = () => !disabled && editor.matchesView(viewToken);
@@ -1109,7 +1037,7 @@ window.__ModuleLoader__.load({
           h('h3', { className: 'dr-editor-title' }, t(isNew ? 'addCandidateTitle' : 'editCandidateTitle')),
           h('p', { className: 'dr-hint' }, t('editorScope')),
           h('p', { className: 'dr-hint' }, t('autosave'))),
-        h(CatalogPanel, { catalog, blocked: disabled, t }),
+        h(CatalogPanel, { catalog, state: catalogState, blocked: disabled, t }),
         h('div', { className: 'dr-field' },
           h('span', null, t('chooseModel')),
           h('select', { className: 'dr-input', 'aria-label': t('chooseModel'), disabled: disabled || catalogState.status !== 'ready', value: row.model ? modelKey(row) : '',
@@ -1141,11 +1069,11 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dr-hint' }, isDefault ? t('editorDefaultNote') : ''),
           h(Button, { label: t('backToModelList'), variant: 'sm', onClick: backToList })));
     }
+    const fieldsDisabled = state => state.status !== 'ready' || !state.writable || state.saving || state.reloading || state.connectionReset ||
+      state.receiptUnverified || state.invalidSource || state.conflicted || state.renamePending;
     function MainPage({ editor, catalog, ui, t, state }) {
       const viewToken = editor.viewToken();
-      const ready = state.status === 'ready';
-      const busy = !ready || !state.writable || state.saving || state.reloading || state.connectionReset || state.receiptUnverified || state.invalidSource;
-      const disabled = busy || state.conflicted || state.renamePending;
+      const disabled = fieldsDisabled(state);
       const configSet = state.configSet;
       const rows = state.draft.candidates;
       const editing = ui.getSnapshot().editing;
@@ -1190,7 +1118,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dr-switch-row' }, t('enabled'), h(Switch, { checked: !!state.draft.enabled, label: t('enabled'), disabled, onClick: toggle }))),
           h('p', { className: 'dr-desc' }, t('workspaceIntro'))),
         statusBlock,
-        ready && !state.draft.enabled ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
+        state.status === 'ready' && !state.draft.enabled ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
         state.invalidSource ? null : h('section', { className: 'dr-sec' },
           h('div', { className: 'dr-preset-select' },
             h('h3', { className: 'dr-sec-title' }, t('activeConfig')),
@@ -1286,9 +1214,7 @@ window.__ModuleLoader__.load({
     }
     function AdvancedPage({ editor, ui, t, state }) {
       const viewToken = editor.viewToken();
-      const ready = state.status === 'ready';
-      const busy = !ready || !state.writable || state.saving || state.reloading || state.connectionReset || state.receiptUnverified || state.invalidSource;
-      const disabled = busy || state.conflicted || state.renamePending;
+      const disabled = fieldsDisabled(state);
       const limits = state.draft.limits ?? {};
       return h('div', { className: 'dr-page', 'data-router-view': 'advanced' },
         h(SubHead, { title: t('advanced'), desc: t('advancedHelp'), t, onBack: () => ui.go('main') }),
@@ -1352,6 +1278,9 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, key }, summary)), 'delegation-router: ' + name);
       }
     }
-    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.models'], apply, catalogRemoteDescriptors, CatalogPanel, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, catalogEfforts, effortKey, CATALOG_EVENTS, emptyDraft, projectConfigSet, validConfigSets, configSetFrom, normalizeAckUi, validDraft, RouterView, RouterSettings, MainPage, PresetsPage, AdvancedPage, ModelEditor, ModelRow, RouterIcon, dictionaries: { zh, en } };
+    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.models'], apply,
+      catalogRemoteDescriptors, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, effortKey,
+      emptyDraft, projectConfigSet, configSetFrom,
+      normalizeAckUi, validDraft, RouterView, RouterSettings, RouterIcon, dictionaries: { zh, en } };
   }
 });

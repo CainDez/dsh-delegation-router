@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { singlePreset } from './preset-fixture.js';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
@@ -36,7 +37,7 @@ function fakeClock() {
     }
   };
 }
-const storedUI = () => ({ ...copy(plugin.emptyDraft()), candidates: [
+const storedUI = () => singlePreset({ ...copy(plugin.emptyDraft()), candidates: [
   { id: 'fast', name: 'Fast', provider: 'p', model: 'm', effort: 'low', description: '' },
   { id: 'deep', name: 'Deep', provider: 'p', model: 'm', effort: 'high', description: '' }
 ], defaultCandidateId: 'fast' });
@@ -260,7 +261,7 @@ test('host restrictions arriving during debounce cancel writes, including silent
     { writable: false }, { status: 'unavailable' },
     { user: { ui: { schemaVersion: 1, models: [] } } },
     { user: { ui: { schemaVersion: 0 } } },
-    { user: { ui: { schemaVersion: 3, ...storedUI(), unexpected: [] } } },
+    { user: { ui: { ...storedUI(), unexpected: [] } } },
     { user: { policy: {} } },
     { user: Object.assign({ ui: copy(storedUI()) }, { policy: undefined }) },
     { user: { ui: null } }

@@ -3,7 +3,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { normalizeConfig } from '../src/config.js';
+import { compilePluginConfig } from '../src/config.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = path => readFileSync(resolve(root, path), 'utf8');
@@ -21,7 +21,8 @@ for (const name of ['tools','subagent','typert-protocol']) {
 for (const path of Object.values(pkg.exports).filter(path => !path.includes('*'))) assert.ok(existsSync(resolve(root, path)), 'Missing export: ' + path);
 for (const name of ['zh', 'zh-CN', 'en', 'en-US']) JSON.parse(read('locale/' + name + '.json'));
 const sample = JSON.parse(read('examples/candidates.json'));
-normalizeConfig(sample.ui);
+compilePluginConfig(sample);
+compilePluginConfig({ ui: { ...sample.ui, enabled: true } });
 assert.equal(sample.ui.enabled, false, 'Example must stay opt-in');
 assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-remotes'));
 const client = read('client.js');

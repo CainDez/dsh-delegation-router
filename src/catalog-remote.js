@@ -3,7 +3,7 @@ import { hostDiagnostic } from './host-compatibility.js';
 
 const codec = (name, parse) => ({ mode: 'strict', typeSymbol: 'dsh-delegation-router#' + name, create: () => ({ parse }) });
 
-/** The only settings RPC left after draft removal: a read-only model catalog. */
+/** Read-only model catalog for the settings page. */
 export function catalogDescriptors() {
   return [{
     id: 'dsh-delegation-router#delegationRouter/modelCatalog',
@@ -53,11 +53,10 @@ export async function invokeCatalogRemote(service, signal) {
   }
   try {
     const controller = new AbortController();
-    const abort = () => controller.abort();
-    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     service.catalogRequests.add(controller);
-    try { return await loadModelCatalog(service.ctx.llm, controller.signal); }
-    finally { signal?.removeEventListener('abort', abort); service.catalogRequests.delete(controller); }
+    try { return await loadModelCatalog(service.ctx.llm, combined); }
+    finally { service.catalogRequests.delete(controller); }
   }
   catch {
     // Never send adapter exception text (it may contain URLs or credential details).

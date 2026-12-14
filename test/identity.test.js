@@ -13,7 +13,6 @@ const modules = {
   '@deepseek-ai/cordis': 'export class Service {static init=Symbol.for("identity-test-init");constructor(ctx,name){this.ctx=ctx;ctx.services.set(name,this)}}',
   '@deepseek-ai/schemastery': schema,
   '@deepseek-ai/cosmokit': 'export const isVolatile=()=>false;',
-  zod: schema,
   '@deepseek-ai/dsh-tools': 'export const defineTool=value=>value;',
   '@deepseek-ai/dsh-tools/pipeline': registryModule+'export class ToolExecutionPipeline { prepare(){} dispatch(){} complete(){} }',
   '@deepseek-ai/dsh-subagent': 'export const parentAgentOptionsForDelegation=parent=>({...parent.session.requestHeader().config});'
@@ -25,7 +24,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
 after(() => hooks.deregister());
 const { default: RouterService } = await import('../src/plugin.js');
 const { createAuthorizationReader } = await import('../src/authorization.js');
-const { compilePluginConfig } = await import('../src/ui-config.js');
+const { compilePluginConfig } = await import('../src/config.js');
 const read = relative => readFile(new URL('../' + relative, import.meta.url), 'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
 const manifest = JSON.parse(await read('package.json'));
@@ -47,7 +46,7 @@ function host(config = {}) {
   return { ctx, service, services, tools, dispose() { for (const off of effects.reverse()) off(); } };
 }
 function browserHost() {
-  let snapshot = { status: 'ready', writable: true, revision: 1, value: { ui: copy(client.emptyDraft()) }, user: {} };
+  let snapshot = { status: 'ready', writable: true, revision: 1, value: {}, user: {} };
   const namespaces = [], slots = [], mutations = [], effects = [];
   const form = { getSnapshot: () => snapshot, subscribe: () => () => {} };
   const ctx = {
@@ -94,7 +93,7 @@ test('actual browser module binds new locale, configuration namespace and keyed 
   h.dispose();
 });
 
-test('browser saves only the new entry with an single revision-protected UI mutation', async () => {
+test('browser saves the ui entry with a single revision-protected mutation', async () => {
   const h = browserHost(), editor = new client.RouterEditor(h.ctx, key => key);
   editor.edit(draft=>{draft.limits.maxCreationsPerParent=12;}); assert.equal(await editor.save(), true);
   assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].name, 'delegation-router'); assert.equal(h.mutations[0].revision, 1);
