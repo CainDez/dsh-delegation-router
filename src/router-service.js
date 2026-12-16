@@ -1,4 +1,5 @@
 import { Service } from '@deepseek-ai/cordis';
+import * as cordis from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { AgentToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
 import { isAbsolute, join } from 'node:path';
@@ -206,6 +207,10 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(() => () => this.manager.close(), 'delegationRouter.runtime');
     const sessionConfig = new SessionConfig({
       llm: this.ctx.llm,
+      // Cordis creates fresh tracing proxies on lookup. Compare backing services,
+      // but keep using the traced objects for every operation.
+      identity: value => cordis.symbols?.original ? value?.[cordis.symbols.original] ?? value : value,
+      accessMode: agent => agent?.session && this.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode,
       getSettings: () => this.ctx.get('settings'),
       getApproval: () => this.ctx.get('approval'),
       getNamespace: () => this.ctx.fiber.entry?.options?.id,
@@ -219,7 +224,7 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(() => () => sessionConfig.close(), 'delegationRouter.sessionConfig');
     registry.register(defineTool({
       name:'delegation_config',
-      description:'Configure delegation model profiles in this conversation without a separate model call. Inspect the target preset and browse the full catalog, then preview and show the exact changes. Apply only when the user wants to proceed; DSH asks for one-time approval before saving. Does not switch presets, change routing enablement or create Agents.',
+      description:'Configure delegation model profiles in this conversation without a separate model call. Inspect the target preset and browse the full catalog, then preview and show the exact changes. Apply only when the user wants to proceed. Requires host Full access or one-time approval. Does not switch presets, change routing enablement or create Agents.',
       parameters:sessionConfigParameters, output,
       execute:(args,exec)=>sessionConfig.execute(args,exec),
     }));

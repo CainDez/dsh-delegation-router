@@ -28,7 +28,7 @@ export const sessionConfigParameters = {
   candidates: { type: 'array', description: 'preview: complete replacement list; omitted existing IDs will be removed. Retain existing IDs for edits.',
     items: { type: 'object', additionalProperties: false, properties: candidateFields } },
   default_candidate_id: { oneOf: [{ type: 'string' }, { type: 'null' }], description: 'preview: explicitly send a local candidate ID, or null to clear when allowed.' },
-  preview_id: { type: 'string', description: 'apply: exact unexpired preview ID from this conversation; opens host approval for this change only.' },
+  preview_id: { type: 'string', description: 'apply: exact unexpired preview ID from this conversation; requires Full access or one-time approval.' },
 };
 
 function requestOf(args) {
@@ -95,8 +95,8 @@ export class SessionConfig {
   #closed = false;
   #lifetime = new AbortController();
 
-  constructor({ llm, getSettings, getApproval, getNamespace, readLiveUi, assertCaller, now = Date.now }) {
-    Object.assign(this, { llm, getSettings, getApproval, getNamespace, readLiveUi, assertCaller, now });
+  constructor({ llm, getSettings, getApproval, getNamespace, readLiveUi, assertCaller, now = Date.now, identity = value => value, accessMode = () => undefined }) {
+    Object.assign(this, { llm, getSettings, getApproval, getNamespace, readLiveUi, assertCaller, now, identity, accessMode });
   }
 
   close() { this.#closed = true; this.#lifetime.abort(); this.#previews = new WeakMap(); }
@@ -129,7 +129,7 @@ export class SessionConfig {
 
   #assertUnchanged(base) {
     const current = this.#read();
-    if (current.settings !== base.settings || current.ns !== base.ns || current.revision !== base.revision || !isDeepStrictEqual(current.raw, base.raw)) {
+    if (this.identity(current.settings) !== this.identity(base.settings) || current.ns !== base.ns || current.revision !== base.revision || !isDeepStrictEqual(current.raw, base.raw)) {
       fail('CONFIG_PREVIEW_STALE', 'Settings changed after the preview. Read the preset and prepare a new preview; nothing was written.');
     }
   }
@@ -189,19 +189,25 @@ export class SessionConfig {
     if (!plan || plan.id !== id || plan.expiresAt <= this.now()) fail('CONFIG_PREVIEW_REQUIRED', 'This conversation has no matching unexpired preview.');
     this.#previews.delete(exec.agent); // One attempt, including rejection, conflict or an unknown write result.
     this.#assertUnchanged(plan.base);
-    const approval = this.getApproval();
-    if (typeof approval?.request !== 'function' || typeof exec.token !== 'symbol' || typeof exec.callId !== 'string' || !exec.callId) {
-      fail('CONFIG_APPROVAL_UNAVAILABLE', 'A native tool execution and DSH one-time approval are required to save a preset.');
+    const full = this.accessMode(exec.agent) === 'danger-full-access';
+    const approval = full ? undefined : this.getApproval();
+    if ((!full && typeof approval?.request !== 'function') || typeof exec.token !== 'symbol' || typeof exec.callId !== 'string' || !exec.callId) {
+      fail('CONFIG_APPROVAL_UNAVAILABLE', 'A native tool execution and Full access or one-time approval are required.');
     }
     const approvalSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, plan.expiresAt - this.now()))]);
-    let decision;
-    try { decision = await approval.request({ agent: exec.agent, toolName: TOOL, callId: exec.callId, reason: plan.reason, signal: approvalSignal }); }
-    catch { fail('CONFIG_APPROVAL_UNAVAILABLE', 'DSH did not confirm the approval; nothing was written.'); }
-    this.#admit(exec, approvalSignal);
-    if (decision !== 'allowed-once' || this.getApproval() !== approval) fail('CONFIG_NOT_APPROVED', 'DSH did not grant one-time approval; nothing was written.');
+    if (!full) {
+      let decision;
+      try { decision = await approval.request({ agent: exec.agent, toolName: TOOL, callId: exec.callId, reason: plan.reason, signal: approvalSignal }); }
+      catch { fail('CONFIG_APPROVAL_UNAVAILABLE', 'DSH did not confirm the approval; nothing was written.'); }
+      this.#admit(exec, approvalSignal);
+      if (decision !== 'allowed-once' || this.identity(this.getApproval()) !== this.identity(approval)) fail('CONFIG_NOT_APPROVED', 'DSH did not grant one-time approval; nothing was written.');
+    }
     await validateCatalog(this.llm, plan.candidates, approvalSignal);
     this.#admit(exec, approvalSignal);
     this.#assertUnchanged(plan.base);
+    if (full ? this.accessMode(exec.agent) !== 'danger-full-access' : this.identity(this.getApproval()) !== this.identity(approval)) {
+      fail('CONFIG_NOT_APPROVED', 'Host authorization changed; nothing was written.');
+    }
     const { settings, ns, revision } = plan.base;
     try { await settings.mutate(ns, [{ op: 'set', path: ['ui'], value: plan.next }], revision); }
     catch (error) {
@@ -211,7 +217,7 @@ export class SessionConfig {
     }
     try {
       const receipt = this.#read();
-      if (receipt.settings !== settings || receipt.revision <= revision || !isDeepStrictEqual(receipt.raw, plan.next) ||
+      if (this.identity(receipt.settings) !== this.identity(settings) || receipt.revision <= revision || !isDeepStrictEqual(receipt.raw, plan.next) ||
         !isDeepStrictEqual(this.readLiveUi(), plan.next)) throw Error();
       return { action: 'apply', state: 'saved', target: plan.target, revision: receipt.revision };
     } catch {

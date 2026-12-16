@@ -49,6 +49,43 @@ function harness(raw = fixture()) {
   return { tool, state, calls, modify, execute, counts, llm };
 }
 
+test('full access saves once without a prompt, still requires native execution and rejects a downgrade', async () => {
+  const h = harness(); h.state.noApproval = true;
+  h.tool.accessMode = () => 'danger-full-access';
+  const plan = async () => ({ action: 'apply', preview_id: (await h.execute(preview())).previewId });
+  await assert.rejects(h.execute(await plan(), { token: undefined }), {code:'CONFIG_APPROVAL_UNAVAILABLE'});
+  let first = true;
+  h.tool.accessMode = () => { if (first) { first = false; return 'danger-full-access'; } return 'workspace-write'; };
+  await assert.rejects(h.execute(await plan()), {code:'CONFIG_NOT_APPROVED'});
+  assert.equal(h.counts('write'), 0);
+  h.tool.accessMode = () => 'danger-full-access';
+  const request = await plan();
+  assert.equal((await h.execute(request)).state, 'saved');
+  await assert.rejects(h.execute(request), {code:'CONFIG_PREVIEW_REQUIRED'});
+  assert.equal(h.counts('approval'), 0); assert.equal(h.counts('write'), 1);
+});
+
+test('only exact full access avoids approval; refusal stays final', async () => {
+  for (const mode of ['workspace-write', 'read-only', 'never', undefined]) {
+    const h = harness(); h.tool.accessMode = () => mode; h.state.approval = 'denied';
+    const {previewId} = await h.execute(preview());
+    await assert.rejects(h.execute({action:'apply',preview_id:previewId}), {code:'CONFIG_NOT_APPROVED'});
+    assert.equal(h.counts('approval'), 1); assert.equal(h.counts('write'), 0);
+  }
+});
+
+test('fresh service wrappers are accepted but a replaced backing service is not', async () => {
+  const h = harness(); let backing = h.tool.getSettings(); const approval = h.tool.getApproval();
+  h.tool.identity = value => value?.backing;
+  h.tool.getSettings = () => ({...backing, backing});
+  h.tool.getApproval = () => ({...approval, backing:approval});
+  const plan = async () => ({action:'apply',preview_id:(await h.execute(preview())).previewId});
+  const stale = await plan(); backing = {...backing};
+  await assert.rejects(h.execute(stale), {code:'CONFIG_PREVIEW_STALE'});
+  assert.equal((await h.execute(await plan())).state,'saved');
+  assert.equal(h.counts('write'),1);
+});
+
 test('catalog offers all providers without lookup in a stored pool; filtering and null effort are exact', async () => {
   const h = harness();
   const inspected = await h.execute({ action: 'inspect' });
