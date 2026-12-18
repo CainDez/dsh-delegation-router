@@ -34,12 +34,20 @@ test('shipped user documentation has no broken relative Markdown links', async (
   }
 });
 
-test('README documents local installation and verification for the declared host and example', async () => {
+test('plugin manifest accepts every DSH 0.x update and gates only 1.0.0 and later', () => {
+  assert.equal(manifest.engines.dsh, '>=0.3.0-rc.2 <1.0.0-0');
+  for (const name of ['tools', 'subagent', 'typert-protocol']) {
+    assert.equal(manifest.peerDependencies['@deepseek-ai/dsh-' + name], manifest.engines.dsh);
+  }
+});
+
+test('README documents local installation and verification for the baseline host and example', async () => {
   const text = await read('README.md');
   const sample = JSON.parse(await read('examples/candidates.json'));
   assert.ok(text.includes('插件 → 添加插件'));
   assert.ok(text.includes(`ui.schemaVersion: ${sample.ui.schemaVersion}`));
-  assert.ok(text.includes(`node scripts/verify-host-matrix.js /path/to/dsh/package.json ${manifest.engines.dsh}`));
+  assert.ok(text.includes('node scripts/verify-host-matrix.js /path/to/dsh/package.json 0.3.0-rc.2'));
+  assert.ok(text.includes(manifest.engines.dsh));
   assert.ok(text.includes('npm pack --ignore-scripts'));
   assert.match(text, /^node scripts\/verify-pack\.js$/m);
   assert.doesNotMatch(text, /releases\/download\//);

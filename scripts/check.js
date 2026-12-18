@@ -13,7 +13,8 @@ for (const file of sources) {
   assert.equal(result.status, 0, 'Invalid JavaScript: ' + file);
 }
 const pkg = JSON.parse(read('package.json'));
-assert.equal(pkg.engines.dsh,'0.3.0-rc.2');
+// All DSH 0.x updates stay loadable; only 1.0.0 and later majors require revalidation.
+assert.equal(pkg.engines.dsh,'>=0.3.0-rc.2 <1.0.0-0');
 assert.equal(pkg.engines.node,'^24.22.3 || >=26.13.1');
 for (const name of ['tools','subagent','typert-protocol']) {
   assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-'+name],pkg.engines.dsh);

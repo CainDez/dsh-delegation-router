@@ -4,7 +4,7 @@
 
 ## 使用
 
-1. 从 [GitHub Releases](https://github.com/CainDez/dsh-delegation-router/releases/latest) 下载插件包并核对 SHA-256。在 DSH `0.3.0-rc.2` 的「插件 → 添加插件」中安装并启用。升级前先核对下方配置格式。
+1. 从 [GitHub Releases](https://github.com/CainDez/dsh-delegation-router/releases/latest) 下载插件包并核对 SHA-256。在 DSH `0.3.0-rc.2` 起的 0.x 版本中，打开「插件 → 添加插件」安装并启用。升级前先核对下方配置格式。
 2. 打开「设置 → 委派路由」，从模型目录添加档案，填写名称、思考档位和分工说明。点星标指定默认档案，再打开「启用创建路由」。
 3. 让主 Agent 使用 `routed_subagent`。指定 `candidate_id` 时精确匹配；省略时使用默认档案。拒绝或预检失败不会自动换模型、降档或重试。
 
@@ -36,7 +36,11 @@ Team 成员遵循实际创建入口。需要同时继承历史和指定预设时
 
 ## 开发与验证
 
-Node.js `^24.22.3 || >=26.13.1`。宿主依赖由 DSH 提供，版本见[包清单](<package.json>)。在仓库根目录执行：
+Node.js `^24.22.3 || >=26.13.1`。宿主依赖由 DSH 提供，版本见[包清单](<package.json>)。
+
+插件的 DSH 版本范围为 `>=0.3.0-rc.2 <1.0.0-0`：`0.3.0-rc.2` 起的所有 0.x 更新（含补丁、小版本与预发布）不再触发版本拒绝。宿主接口不满足时由运行期检查给出 `HOST_INCOMPATIBLE` 等诊断；DSH 1.0.0 起需重新验证并更新此范围。
+
+在仓库根目录执行：
 
 ```sh
 npm run check
