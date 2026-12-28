@@ -1,6 +1,6 @@
 {
   "ui": {
-    "schemaVersion": 5,
+    "schemaVersion": 6,
     "enabled": false,
     "activeConfigId": "daily",
     "configs": [

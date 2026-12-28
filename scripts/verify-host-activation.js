@@ -28,14 +28,20 @@ const host=name=>import(pathToFileURL(req.resolve('@deepseek-ai/dsh-'+name)).hre
 const {Context}=await import(pathToFileURL(req.resolve('@deepseek-ai/cordis')).href);
 const ctx=new Context();
 const requests=[],lifecycle=[];
+// The host may also wake the parent to deliver a completion notification.
+// Attribute streams by session, even when a fork uses the parent's model.
+const streams=new Map();
 let handle;
 try {
   const {ToolStep}=await host('tools/pipeline');
   const {LlmAdapter}=await host('llm');
   class Offline extends LlmAdapter {
     async resolveModel(provider,id){return {provider,id,name:id,inputModalities:['text'],context:{contextWindow:100000},reasoning:{efforts:[{id:'low',name:'Low'},{id:'high',name:'High'}],defaultEffort:'low'}};}
-    async *stream({provider,model,reasoningEffort}) {
-      requests.push({provider,model,effort:reasoningEffort});
+    async *stream({provider,model,reasoningEffort,sessionId}) {
+      const route={provider,model,effort:reasoningEffort};
+      requests.push(route);
+      if(!streams.has(sessionId))streams.set(sessionId,[]);
+      streams.get(sessionId).push(route);
       const text='OFFLINE_OK';
       yield {type:'block-start',index:0,blockType:'text'};
       yield {type:'text-delta',index:0,text};
@@ -59,7 +65,7 @@ try {
   const {default:Router,SubagentRouterService}=await import('../src/plugin.js');
   assert.equal(typeof SubagentRouterService,'function');assert.equal(Router,SubagentRouterService);
   const auditFile=join(tmp,'audit.jsonl');
-  await ctx.plugin(Router,{ui:{schemaVersion:5,enabled:true,activeConfigId:'active',configs:[
+  await ctx.plugin(Router,{ui:{schemaVersion:6,enabled:true,activeConfigId:'active',configs:[
     {id:'other',name:'Other',defaultCandidateId:'review',candidates:[{id:'review',name:'Other',provider:'offline',model:'parent',effort:'low'}]},
     {id:'active',name:'Active',defaultCandidateId:'review',candidates:[{id:'review',name:'Review',...selected}]}
   ]},auditFile});
@@ -80,6 +86,8 @@ try {
   const status=await call('router_status');
   assert.equal(status.value?.routedSubagentAvailable,true,JSON.stringify(status));
   assert.equal(status.value.nativePresetRouting,false);assert.equal(status.value.nativeForkPresetRouting,false);
+  assert.equal(status.value.health.defaultAuthorized,false);
+  assert.deepEqual(status.value.health.blocked,['NO_AUTHORIZED_CANDIDATES']);
   const restrict=agent.ctx.tools.restrict({deny:['subagent']});
   assert.equal(ctx.tools.get('subagent',agent),undefined);
   assert.equal((await call('router_status')).value.routedSubagentAvailable,false);
@@ -88,8 +96,15 @@ try {
   assert.ok(ctx.tools.get('routed_subagent',agent));
   assert.deepEqual((await call('delegation_routes')).value.candidates,[]);
   assert.equal((await call('routed_subagent',task)).isError,true);
-  await mount('tool-subagent/model-selection-settings',{enabled:true,allowedModels:[{provider:selected.provider,model:selected.model}]});
+  const settingsName='tool-subagent/model-selection-settings';
+  const hasNativeDefault=typeof (await host(settingsName)).default.prototype.defaultRoute==='function';
+  const nativeDefault={provider:'offline',model:'native-default'};
+  await mount(settingsName,{enabled:true,allowedModels:[{provider:selected.provider,model:selected.model}],
+    ...(hasNativeDefault?{defaultModel:nativeDefault}:{})});
+  if(hasNativeDefault)assert.deepEqual(ctx.subagentModelSelection.defaultRoute(),nativeDefault);
   assert.deepEqual(ctx.subagentModelSelection.allowedRoutes(),[{provider:'offline',model:'child'}]);
+  const ready=(await call('router_status')).value.health;
+  assert.equal(ready.defaultAuthorized,true);assert.equal(ready.authorizedCount,1);assert.deepEqual(ready.blocked,[]);
   assert.deepEqual((await call('delegation_routes')).value.candidates.map(row=>row.id),['review']);
   assert.equal((await call('subagent_fork',{...task,candidate_id:'review'})).isError,true);
   assert.equal((await call('routed_subagent',{...task,cwd:tmp})).isError,true);
@@ -116,17 +131,43 @@ try {
   assert.equal(lifecycle[0][2],lifecycle[1][2]);
   assert.ok(childTools && !childTools.some(name=>/^(router_|routed_|delegation_)/.test(name)));
   assert.deepEqual(requests[0],selected);
+  assert.deepEqual(streams.get(childId),[selected]);
   assert.deepEqual(requests.filter(r=>r.model==='child'),[selected]);
   const evidence=await call('router_status',{child_id:childId});
   assert.deepEqual(evidence.value?.observedChildRequestRoute,selected,JSON.stringify(evidence));
   const card=evidence.value.decisions.find(d=>d.childId===childId);
-  assert.deepEqual(card.selected,selected);assert.deepEqual(card.observed,selected);
+  assert.deepEqual(card.selected,selected);assert.deepEqual(card.observed,selected);assert.equal(card.firstRequestMatches,true);
   assert.ok(card.accepted && card.settled && !card.unknown);
   assert.deepEqual(agent.model.current(),parent);
   assert.equal((await call('routed_subagent',task,'one-start')).value.childId,childId);
   assert.equal(lifecycle.length,2);
   const records=(await readFile(auditFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line).status);
   assert.deepEqual(records,['intent','rejected','intent','accepted','settled']);
+  // Native tools own their defaults and history. Neither may consume the
+  // plugin's starred profile, write routed receipts, or change the parent.
+  const nativeFirstRequests={};
+  const {createChildReaders}=await import('../src/lifecycle.js');
+  const readers=createChildReaders({observeSession:ctx.sessionQuery.observeSession.bind(ctx.sessionQuery)});
+  for(const name of ['subagent','subagent_fork']) {
+    const done=Promise.withResolvers();
+    const off=ctx.on('subagent/end',info=>{done.resolve(info);});
+    const deadline=setTimeout(()=>done.reject(Error('Missing native end: '+name)),10000);
+    try {
+      const result=await call(name,task);
+      assert.ok(!result.isError,JSON.stringify(result));
+      const info=await done.promise;
+      assert.equal(info.parentSessionId,agent.id);
+      const first=nativeFirstRequests[name]=await readers.readChildRoute(agent,info.id);
+      assert.deepEqual(first,{provider:'offline',model:name==='subagent' && hasNativeDefault ? nativeDefault.model : parent.model,effort:'low'});
+      assert.deepEqual(streams.get(info.id),[first]);
+      assert.deepEqual(agent.model.current(),parent);
+    } finally {clearTimeout(deadline);off();}
+  }
+  assert.deepEqual((await readFile(auditFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line).status),records);
+  assert.equal(lifecycle.length,6);
+  assert.equal(new Set(lifecycle.filter(([type])=>type==='start').map(([,id])=>id)).size,3);
+  assert.deepEqual(streams.get(childId),[selected]);
+  for(const route of streams.get(agent.id)??[])assert.deepEqual(route,{provider:parent.provider,model:parent.model,effort:parent.reasoningEffort});
   const {PtcToolRegistry}=await host('tool-registry-ptc');
   const ptc=new PtcToolRegistry(ctx,{name:'run_code'});
   const removePtc=agent.ctx.tools.setRoot(ptc);
@@ -136,10 +177,10 @@ try {
   assert.equal(admitted(ctx.tools,'subagent',agent,ptcStep),undefined);
   assert.equal(admitted(ctx.tools,'subagent',agent,step),undefined);
   assert.equal(ctx.tools.get('routed_subagent',agent),undefined);
-  assert.equal(lifecycle.length,2);
+  assert.equal(lifecycle.length,6);
   removePtc();
   assert.deepEqual(counts,{networkAttempts:0,processAttempts:0});
-  console.log(JSON.stringify({hostVersion,liveCordisMount:true,realManagerActivation:true,selected,accepted:card.accepted,firstAdapterRequest:requests[0],observed:card.observed,settled:card.settled,records,parentUnchanged:true,ptcRootRefused:true,childToolsIsolated:true,profileChanged:false,...counts,paidCalls:0}));
+  console.log(JSON.stringify({hostVersion,liveCordisMount:true,realManagerActivation:true,selected,accepted:card.accepted,firstAdapterRequest:requests[0],observed:card.observed,firstRequestMatches:card.firstRequestMatches,nativeFirstRequests,settled:card.settled,records,parentUnchanged:true,ptcRootRefused:true,childToolsIsolated:true,profileChanged:false,...counts,paidCalls:0}));
 } finally {
   await handle?.dispose();await ctx.fiber.dispose();hook.deregister();
   assert.ok(tmp.startsWith(join(tmpdir(),'router-activation-')));

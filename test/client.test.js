@@ -68,7 +68,7 @@ const settings = (h, ui = new plugin.RouterView()) => flatten(plugin.RouterSetti
 
 test('actual module registers the settings section, its icon and both exact configuration slots, then cleans all contributions', () => {
   const h = host();
-  assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.models']);
+  assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale', 'configForms', 'remote', 'remote:settings', 'remote:models']);
   plugin.apply(h.ctx);
   assert.deepEqual(h.registrations.map(row => copy(row.meta)), [
     { name: 'settings.section', id: 'delegation-router', order: 30 },
@@ -185,11 +185,11 @@ test('invalid sources stay read-only without overwriting', async () => {
     assert.equal(h.editor.edit(next => { next.enabled = true; }), false);
     assert.equal(await h.editor.save(), false); assert.equal(h.editor.addCandidate(), false); assert.equal(h.mutations.length, 0);
     const nodes = settings(h);
-    const offending = value.policy !== undefined ? value.policy : value.ui;
-    // The alert is one sentence (title + reason) next to the untouched original document.
+    // Never send an unrecognized document to the rendered page.
     assert.ok(nodes.some(node => typeof node === 'string' && node.includes(t('invalidSource'))), t('invalidSource'));
     assert.ok(nodes.some(node => node?.props?.role === 'alert'), 'role=alert');
-    assert.ok(nodes.includes(JSON.stringify(offending, null, 2)));
+    assert.equal(nodes.some(node => node?.type === 'pre'), false);
+    assert.equal(Object.hasOwn(state, 'invalidOriginal'), false);
     h.dispose();
   }
 });
@@ -218,7 +218,7 @@ test('schema-default-filled effective settings acknowledge the exact raw user wr
     // Independent Host-schema fixture, not the function under test.
     const effective = copy(desired);
     effective.configs[0].candidates[0].description = '';
-    effective.limits = { maxPendingStarts: 32, maxActivePerModel: 8, maxCreationsPerParent: 64, metadataTimeoutMs: 5000 };
+    effective.limits = { maxActivePerModel: 8, metadataTimeoutMs: 5000 };
     h.queue({ status: 'ready', writable: true, revision: 3, user: { ui: desired }, value: { ui: effective } });
     return { ok: true, value: { revision: 3 } };
   };
@@ -276,11 +276,13 @@ test('raw invalid user sources cannot be silently overwritten through a valid ef
 });
 
 test('hidden raw invalid sources stay readonly on initial load without dropping their fields', async () => {
-  const original = { schemaVersion: 1, enabled: true, models: [{ id: 'old', customField: 'retain' }], rules: [{ effect: { denyModels: ['old'] } }], unknown: { retained: true } };
+  const original = { schemaVersion: 1, enabled: true, models: [{ id: 'old', customField: 'retain' }], rules: [{ effect: { denyModels: ['old'] } }], unknown: { retained: true, apiKey: 'sensitive-legacy-key' } };
   const user = { ui: original, auditFile: 'C:/audit/retained.jsonl' }, h = host({ user, value: { ui: wire(stored()) } });
   const state = h.editor.getSnapshot(); assert.equal(state.invalidSource, true);
-  assert.deepEqual(copy(state.invalidOriginal), original);
-  assert.ok(settings(h).includes(JSON.stringify(original, null, 2)));
+  assert.equal(state.invalidVersion, 1);
+  assert.doesNotMatch(JSON.stringify(state), /sensitive-legacy-key/);
+  const text = settings(h).filter(item => typeof item === 'string').join(' ');
+  assert.match(text, /ui.schemaVersion: 1/); assert.doesNotMatch(text, /sensitive-legacy-key|customField|denyModels/);
   assert.equal(h.editor.edit(next => { next.enabled = true; }), false); assert.equal(await h.editor.save(), false);
   await h.editor.reload(); assert.equal(h.editor.addCandidate(), false); assert.deepEqual(copy(h.current().user), user);
   assert.equal(h.mutations.length, 0); h.dispose();
@@ -299,7 +301,8 @@ test('unknown outer fields and invalid audit values remain readonly and cannot f
   for (const extra of [{ unexpected: 'retained' }, { auditFile: 7 }]) {
     const original = { ui: wire(stored()), ...extra }, blocked = host({ user: original, value: original });
     assert.equal(blocked.editor.getSnapshot().invalidSource, true);
-    assert.deepEqual(copy(blocked.editor.getSnapshot().invalidOriginal), original);
+    assert.deepEqual(copy(blocked.current().user), original);
+    assert.equal(Object.hasOwn(blocked.editor.getSnapshot(), 'invalidOriginal'), false);
     assert.equal(blocked.editor.edit(next => { next.enabled = true; }), false);
     assert.equal(await blocked.editor.save(), false); assert.equal(blocked.mutations.length, 0); blocked.dispose();
     const h = host(); seed(h.editor); const desired = wire(h.editor.getSnapshot().draft);
@@ -437,13 +440,14 @@ test('brief evidence warning leaves quotas audit and ordinary save behavior inta
   assert.equal(nodes.includes(auditFile), false); // read-only path is not an actionable setting here
   assert.equal(h.editor.getSnapshot().auditFile, auditFile);
   // Quotas live on the advanced page behind the main page's link, never on the main page itself.
-  assert.equal(nodes.some(node => node?.type === 'input' && node.props['aria-label'] === t('maxPendingStarts')), false);
+  assert.equal(nodes.some(node => node?.type === 'input' && node.props['aria-label'] === t('maxActivePerModel')), false);
   nodes.find(node => node?.type === 'button' && node.props.children.includes(t('advancedLink'))).props.onClick();
   const advanced = settings(h, ui);
   assert.equal(advanced.filter(node => node?.props?.['data-router-view'] === 'advanced').length, 1);
   assert.equal(advanced.filter(node => node?.props?.['data-shared-pool'] === true).length, 0);
   assert.equal(advanced.includes(auditFile), false);
-  for (const [key, value] of Object.entries({ maxPendingStarts: 3, maxActivePerModel: 4, maxCreationsPerParent: 5, metadataTimeoutMs: 6000 })) {
+  assert.equal(advanced.filter(node => node?.type === 'input').length, 2);
+  for (const [key, value] of Object.entries({ maxActivePerModel: 4, metadataTimeoutMs: 6000 })) {
     const control = advanced.find(node => node?.type === 'input' && node.props['aria-label'] === t(key));
     assert.equal(control.props.disabled, false); control.props.onChange({ target: { value: String(value) } });
     assert.equal(h.editor.getSnapshot().draft.limits[key], value);
@@ -485,20 +489,20 @@ test('invalid sources never become editable drafts', () => {
   }
 });
 
-test('normalizeAckUi preserves invalid sources and does not treat legacy sources as v5 receipts', () => {
+test('normalizeAckUi preserves invalid sources and does not treat legacy sources as v6 receipts', () => {
   assert.deepEqual(copy(plugin.normalizeAckUi({})), {});
   assert.deepEqual(copy(plugin.normalizeAckUi({ schemaVersion: 0 })), { schemaVersion: 0 });
   assert.deepEqual(copy(plugin.normalizeAckUi({ schemaVersion: 3, candidates: [], extra: true })), { schemaVersion: 3, candidates: [], extra: true });
   assert.equal(plugin.normalizeAckUi(null), null);
   const legitimate = { schemaVersion: 3, enabled: false, candidates: [{ id: 'fast', name: 'Fast', provider: 'p', model: 'm', effort: 'low' }] };
-  assert.notEqual(plugin.normalizeAckUi(legitimate).schemaVersion, 5);
-  const malformedV5 = { ...wire(stored()), configs: [{ id: 'config-1', name: t('initialConfig'), overrides: [] }] };
-  assert.deepEqual(copy(plugin.normalizeAckUi(malformedV5)), malformedV5);
+  assert.notEqual(plugin.normalizeAckUi(legitimate).schemaVersion, 6);
+  const malformedV6 = { ...wire(stored()), configs: [{ id: 'config-1', name: t('initialConfig'), overrides: [] }] };
+  assert.deepEqual(copy(plugin.normalizeAckUi(malformedV6)), malformedV6);
 });
 
-test('an empty effective ui:{} never acknowledges an empty v5 write as live', async () => {
+test('an empty effective ui:{} never acknowledges an empty v6 write as live', async () => {
   const h = host({ value: {} });
-  h.editor.edit(next => { next.limits.maxPendingStarts = 16; });
+  h.editor.edit(next => { next.limits.maxActivePerModel = 16; });
   const desired = wire(h.editor.getSnapshot().draft);
   h.ctx.remote.settings.mutate = async (ns, ops, revision) => {
     h.mutations.push({ ns, ops: copy(ops), revision });
@@ -529,7 +533,9 @@ test('draft validation enforces exact fixed candidates without inherited sources
     ui => { ui.enabled = true; delete ui.defaultCandidateId; },
     ui => { ui.defaultCandidateId = 'missing'; },
     ui => { ui.enabled = 'true'; }, ui => { ui.schemaVersion = 2; },
-    ui => { ui.limits.maxPendingStarts = 0; },
+    ui => { ui.limits.maxActivePerModel = 0; },
+    ui => { ui.limits.maxPendingStarts = 1; },
+    ui => { ui.limits.maxCreationsPerParent = 1; },
     ui => { ui.extra = true; },
     ui => { ui.candidates[0].extra = []; },
     ui => { ui.limits.unknown = 5; },

@@ -228,14 +228,17 @@ test('unknown outcomes retain parent pause across revisions and preserve failed 
   f.router.close();
 });
 
-test('cumulative parent creation quotas survive fresh runtime reconstruction after policy edits', async () => {
-  const f = fixture({ policy: { limits: { maxCreationsPerParent: 1 } } });
+test('fresh runtime after a limit edit counts only outstanding reservations and retains settled evidence', async () => {
+  const f = fixture();
   const first = await f.router.run(f.parent, request(), execution('one'));
   f.router.settle(f.parent.id, first.childId);
-  const next = { defaultCandidateId: 'b', limits: { maxCreationsPerParent: 1 } };
+  const next = { limits: { maxActivePerModel: 1 } };
   f.router.validateUpdate(f.candidate(next)); f.replace(next);
-  await fails(() => f.router.run(f.parent, request(), execution('two')), 'CREATION_LIMIT');
-  assert.equal(f.starts.length, 1); assert.equal(f.router.runtime.ledger.state(f.parent.id).created, 1);
+  const second = await f.router.run(f.parent, request(), execution('two'));
+  await fails(() => f.router.run(f.parent, request(), execution('three')), 'MODEL_CAPACITY');
+  assert.equal(f.starts.length, 2); assert.equal(f.router.runtime.ledger.state(f.parent.id).active.size, 1);
+  f.router.settle(f.parent.id, second.childId);
+  assert.deepEqual(f.owners[0].load().map(r => r.status), ['intent', 'accepted', 'settled', 'intent', 'accepted', 'settled']);
   assert.equal(f.owners.length, 1);
   f.router.close();
 });
@@ -344,7 +347,7 @@ test('explicit recovery works while disabled, preserves recorded candidate ident
   assert.equal(f.owners.length,1);assert.equal(f.owners[0].closes,0);assert.equal(f.starts.length,0);assert.equal(f.router.calls.size,0);
   assert.deepEqual(journal.load().slice(0,2),original);const settled=journal.load()[2];
   for(const field of ['decisionId','candidateId','parentId','policyRevision','modelId','provider','model','effort','kind','childId'])assert.equal(settled[field],original[1][field]);
-  assert.equal(settled.status,'settled');assert.equal(f.router.pending(),false);assert.equal(f.router.runtime.ledger.state('parent').created,1);
+  assert.equal(settled.status,'settled');assert.equal(f.router.pending(),false);assert.equal(f.router.runtime.ledger.state('parent').active.size,0);
   assert.equal(f.router.runtime.ledger.state('parent').paused,false);
   const [card]=await f.router.decisions(f.parent);assert.equal(card.settled,true);assert.equal(card.unknown,false);
   assert.equal(f.router.reconcile('parent','old-child',terminalEvidence()).alreadySettled,true);assert.equal(journal.load().length,3);

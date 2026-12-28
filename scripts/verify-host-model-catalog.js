@@ -106,6 +106,7 @@ try {
   function contextFor(providers) {
     const calls = {providers: 0, models: [], resolved: [], defaults: 0};
     const ctx = guarded({
+      get(key) { assert.equal(key, 'auxiliaryModel'); return undefined; },
       agentDefaultModel: guarded({currentSelection() { calls.defaults++; return selection; }}, 'agentDefaultModel'),
       llm: guarded({
         listProviders() { calls.providers++; return providers.map(id => ({id, name: id + ' provider'})); },
@@ -142,7 +143,8 @@ try {
     assert.deepEqual(Object.keys(normalized).sort(), ['failures', 'groups']);
     assert.equal(Object.hasOwn(normalized, 'default'), false, 'deployment default is not router configuration');
     assert.deepEqual(normalized.groups.map(g => g.id), value.groups.map(g => g.id));
-    assert.deepEqual(normalized.failures, value.failures);
+    assert.deepEqual(normalized.failures, value.failures.map(({id,name})=>({id,name,message:'Model catalog unavailable for this provider.'})));
+    assert.doesNotMatch(JSON.stringify(normalized), /detached provider listing failed|detached exact lookup failed/);
     for (let i = 0; i < value.groups.length; i++) {
       const actual = value.groups[i], clean = normalized.groups[i];
       assert.equal(clean.name, actual.name);

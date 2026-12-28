@@ -7,55 +7,66 @@ import { ReservationLedger } from '../src/ledger.js';
 import { FileJournal } from '../src/journal.js';
 import { MemoryJournal } from './memory-journal.js';
 
-const limits = { maxPendingStarts: 2, maxActivePerModel: 2, maxCreationsPerParent: 3 };
+const limits = { maxActivePerModel: 2 };
 const ledger = extra => new ReservationLedger({ ...limits, ...extra });
 const record = (status, extra = {}) => ({ decisionId: 'decision-1', candidateId: 'a', parentId: 'parent', policyRevision: 'revision', modelId: 'a', provider: 'provider-a', model: 'model-a', effort: 'low', kind: 'subagent', time: 0, status, ...extra });
 function temporary(t) { const dir = mkdtempSync(join(tmpdir(), 'dsh-router-audit-test-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return join(dir, 'audit.jsonl'); }
 
-test('ledger reservation transitions preserve pending/active/created invariants', () => {
+test('ledger reservation transitions keep one model slot until settlement or rejection', () => {
   const l = ledger(), r = l.reserve('parent', 'a'), s = l.state('parent');
-  assert.equal(s.pending, 1); assert.equal(s.created, 0); assert.equal(s.active.size, 1);
+  assert.deepEqual([...s.active.values()], [{ modelId: 'a', status: 'pending' }]);
   l.accept(r, 'child');
-  assert.equal(s.pending, 0); assert.equal(s.created, 1); assert.equal(s.active.size, 1);
+  assert.deepEqual([...s.active.values()], [{ modelId: 'a', status: 'active', childId: 'child' }]);
   assert.throws(() => l.accept(r, 'again'), { code: 'RESERVATION_STATE' });
   l.settle('parent', 'child');
-  assert.equal(s.active.size, 0); assert.equal(s.created, 1);
+  assert.equal(s.active.size, 0);
   const rejected = l.reserve('parent', 'b'); l.reject(rejected); l.reject(rejected);
-  assert.equal(s.pending, 0); assert.equal(s.active.size, 0); assert.equal(s.created, 1);
+  assert.equal(s.active.size, 0);
+  assert.throws(() => l.accept(rejected, 'late'), { code: 'RESERVATION_STATE' });
 });
 
-test('ledger quotas reserve pending slots atomically and isolate parent identities', () => {
-  const l = ledger({ maxPendingStarts: 1 });
-  l.reserve('p1', 'a');
-  assert.throws(() => l.reserve('p1', 'b'), { code: 'PENDING_LIMIT' });
-  assert.doesNotThrow(() => l.reserve('p2', 'a'));
-  const capacity = ledger({ maxActivePerModel: 1 });
-  const r = capacity.reserve('p', 'a'); capacity.accept(r, 'child');
-  assert.throws(() => capacity.reserve('p', 'a'), { code: 'MODEL_CAPACITY' });
-  assert.doesNotThrow(() => capacity.reserve('p', 'b'));
+test('ledger limits reservations per parent and model, not across 33 pending models', () => {
+  const l = ledger({ maxActivePerModel: 1 });
+  const reservations = Array.from({ length: 33 }, (_, i) => l.reserve('p1', 'm' + i));
+  assert.equal(l.state('p1').active.size, 33);
+  assert.throws(() => l.reserve('p1', 'm0'), { code: 'MODEL_CAPACITY' });
+  assert.doesNotThrow(() => l.reserve('p2', 'm0'));
+  l.accept(reservations[0], 'child');
+  assert.throws(() => l.reserve('p1', 'm0'), { code: 'MODEL_CAPACITY' });
+  l.settle('p1', 'child');
+  assert.doesNotThrow(() => l.reserve('p1', 'm0'));
+});
+
+test('pause status is read-only, including for previously unseen parents', () => {
+  const l = ledger();
+  assert.equal(l.isPaused('unseen'), false);
+  assert.equal(l.parents.size, 0);
+  l.pause('paused');
+  assert.equal(l.isPaused('paused'), true);
+  assert.equal(l.isPaused('unseen'), false);
+  assert.equal(l.parents.size, 1);
 });
 
 test('unknown creation effects pause the parent even when the pending reservation is released', () => {
   const l = ledger(), r = l.reserve('parent', 'a');
   l.unknown(r);
-  assert.equal(l.state('parent').pending, 0);
+  assert.equal(l.isPaused('parent'), true);
   assert.equal(l.state('parent').active.size, 0);
   assert.throws(() => l.reserve('parent', 'b'), { code: 'RECOVERY_REQUIRED' });
 });
 
-test('recovery pauses unresolved intent/accepted/unknown and counts completed decisions once', () => {
+test('recovery pauses only unresolved intent/accepted/unknown, never settled or rejected history', () => {
   for (const status of ['intent', 'accepted', 'unknown']) {
     const l = ledger();
     const records = status === 'intent' ? [record('intent')] : [record('intent'), record(status, status === 'accepted' ? { childId: 'child' } : {})];
-    l.recover(records);
+    assert.deepEqual([...l.recover(records)], ['decision-1']);
     assert.throws(() => l.reserve('parent', 'a'), { code: 'RECOVERY_REQUIRED' });
-    assert.equal(l.state('parent').created, status === 'intent' ? 0 : 1);
+    assert.doesNotThrow(() => l.reserve('other-parent', 'a'));
   }
-  const settled = ledger({ maxCreationsPerParent: 1 });
-  settled.recover([record('intent'), record('accepted', { childId: 'child' }), record('settled', { childId: 'child' })]);
-  assert.equal(settled.state('parent').created, 1);
+  const settled = ledger({ maxActivePerModel: 1 });
+  assert.equal(settled.recover([record('intent'), record('accepted', { childId: 'child' }), record('settled', { childId: 'child' })]).size, 0);
   assert.equal(settled.state('parent').paused, false);
-  assert.throws(() => settled.reserve('parent', 'a'), { code: 'CREATION_LIMIT' });
+  assert.doesNotThrow(() => settled.reserve('parent', 'a'));
   const rejected = ledger(); rejected.recover([record('intent'), record('rejected')]);
   assert.doesNotThrow(() => rejected.reserve('parent', 'a'));
 });

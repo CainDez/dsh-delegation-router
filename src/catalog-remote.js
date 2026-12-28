@@ -1,5 +1,6 @@
 import { loadModelCatalog } from './model-catalog.js';
 import { hostDiagnostic } from './host-compatibility.js';
+import { settingsHealth } from './authorization.js';
 
 const codec = (name, parse) => ({ mode: 'strict', typeSymbol: 'dsh-delegation-router#' + name, create: () => ({ parse }) });
 
@@ -55,7 +56,11 @@ export async function invokeCatalogRemote(service, signal) {
     const controller = new AbortController();
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     service.catalogRequests.add(controller);
-    try { return await loadModelCatalog(service.ctx.llm, combined); }
+    try {
+      const catalog = await loadModelCatalog(service.ctx.llm, combined);
+      combined.throwIfAborted();
+      return { ...catalog, health: settingsHealth(service) };
+    }
     finally { service.catalogRequests.delete(controller); }
   }
   catch {

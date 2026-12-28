@@ -15,7 +15,6 @@ const modules = {
   '@deepseek-ai/cosmokit': 'export const isVolatile=()=>false;',
   '@deepseek-ai/dsh-tools': 'export const defineTool=value=>value;',
   '@deepseek-ai/dsh-tools/pipeline': registryModule+'export class ToolExecutionPipeline { prepare(){} dispatch(){} complete(){} }',
-  '@deepseek-ai/dsh-subagent': 'export const parentAgentOptionsForDelegation=parent=>({...parent.session.requestHeader().config});'
 };
 const hooks = registerHooks({ resolve(specifier, context, next) {
   if (Object.hasOwn(modules, specifier)) return { url: 'data:text/javascript,' + encodeURIComponent(modules[specifier]), shortCircuit: true };
@@ -95,7 +94,7 @@ test('actual browser module binds new locale, configuration namespace and keyed 
 
 test('browser saves the ui entry with a single revision-protected mutation', async () => {
   const h = browserHost(), editor = new client.RouterEditor(h.ctx, key => key);
-  editor.edit(draft=>{draft.limits.maxCreationsPerParent=12;}); assert.equal(await editor.save(), true);
+  editor.edit(draft=>{draft.limits.maxActivePerModel=12;}); assert.equal(await editor.save(), true);
   assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].name, 'delegation-router'); assert.equal(h.mutations[0].revision, 1);
   assert.deepEqual(h.mutations[0].ops.map(op => [op.op, op.path]), [['set', ['ui']]]);
   assert.equal(h.mutations[0].ops[0].value.enabled, false); assert.equal(Object.hasOwn(h.mutations[0].ops[0].value,'teams'), false);
@@ -126,7 +125,7 @@ test('default audit directory is profile-local while explicit custom audit paths
 test('authorization uses current host settings or the current parent route', () => {
   const first = { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'authorized', model: 'exact' }] } };
   const original = copy(first);
-  const parent = { options: Object.freeze({ provider: 'stale', model: 'stale' }), session: { requestHeader: () => ({ config: { provider: 'current', model: 'current' } }) } };
+  const parent = { options: Object.freeze({ provider: 'stale', model: 'stale' }), model:{current:()=>({provider:'current',model:'current'})}, session: { requestHeader: () => assert.fail('stale request') } };
   parent.session.events=[first];
   assert.deepEqual(createAuthorizationReader({get:()=>undefined})(parent), [{ provider: 'current', model: 'current' }]);
   assert.deepEqual(first,original);

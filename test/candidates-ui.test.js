@@ -107,7 +107,7 @@ test('same model supports named candidates with one effort and no automatic defa
   assert.equal(h.editor.getSnapshot().draft.enabled, true);
   assert.deepEqual(h.current(), before); assert.equal(await h.editor.save(), true);
   const saved = h.current().value.ui;
-  assert.equal(saved.schemaVersion, 5);
+  assert.equal(saved.schemaVersion, 6);
   assert.deepEqual(saved.configs[0].candidates, candidates()); assert.equal(saved.configs[0].defaultCandidateId, 'deep');
   assert.equal(Object.hasOwn(saved, 'candidates'), false); assert.equal(saved.enabled, true);
   assert.equal(Object.hasOwn(h.current().value.ui, 'teams'), false); h.dispose();
@@ -170,6 +170,7 @@ test('unsupported entry fields and schema versions stay read-only', async () => 
     { ui: { schemaVersion: 1, models: [] } },
     { ui: { schemaVersion: 3, candidates: 'broken' } },
     { ui: { schemaVersion: 3, unexpected: [] } },
+    { ui: { ...singlePreset({ candidates: candidates() }), schemaVersion: 5 } },
     { ui: { ...singlePreset({ candidates: candidates() }), teams: { enabled: false } } },
     { ui: singlePreset({ candidates: [{ ...candidates()[0], retained: 'unknown key' }, candidates()[1]], defaultCandidateId: 'fast' }) },
     { ui: singlePreset({ candidates: candidates(), limits: { maxPendingStarts: 1, unknown: 2 } }) },
@@ -178,9 +179,9 @@ test('unsupported entry fields and schema versions stay read-only', async () => 
     const h = harness(value), before = h.current(), state = h.editor.getSnapshot();
     assert.equal(state.invalidSource, true); assert.deepEqual(copy(state.draft), copy(plugin.emptyDraft()));
     const nodes = settings(h);
-    const offending = value.policy !== undefined ? value.policy : value.ui;
-    assert.ok(hasText(nodes, t('invalidSource'))); assert.ok(nodes.includes(t('originalConfiguration')));
-    assert.ok(nodes.includes(JSON.stringify(offending, null, 2)));
+    assert.ok(hasText(nodes, t('invalidSource')));
+    if (Number.isInteger(value.ui?.schemaVersion)) assert.ok(hasText(nodes, 'ui.schemaVersion: ' + value.ui.schemaVersion));
+    assert.equal(nodes.some(node => node?.type === 'pre'), false);
     // Read-only sources render no editing surface: no add control, no rows, no editor, disabled switch.
     assert.equal(findButtons(nodes, 'addCandidate').length, 0); assert.equal(rowsOf(nodes, 'data-candidate').length, 0);
     assert.equal(editorsOf(nodes, 'preset').length, 0); assert.equal(enableSwitch(nodes).props.disabled, true);
@@ -202,7 +203,7 @@ test('only an explicit native replacement releases the readonly invalid state af
   control(nodes, 'description', 'textarea').props.onChange({ target: { value: 'manual edit' } });
   assert.equal(await h.editor.save(), true); assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].revision, 8);
   const written = h.mutations[0].ops[0].value;
-  assert.equal(written.schemaVersion, 5);
+  assert.equal(written.schemaVersion, 6);
   assert.deepEqual(written.configs[0].candidates, [{ ...candidates()[0], description: 'manual edit' }, candidates()[1]]);
   assert.equal(Object.hasOwn(written, 'candidates'), false); h.dispose();
 });
@@ -276,7 +277,8 @@ test('both languages expose responsive native controls and honest capability bou
     assert.ok(advanced.some(node => node?.props?.['data-router-view'] === 'advanced'));
     assert.ok(advanced.includes(dictionary.advanced)); assert.ok(advanced.includes(dictionary.authority)); assert.ok(advanced.includes(dictionary.limits));
     assert.equal(rowsOf(advanced, 'data-pool-candidate').length, 0);
-    for (const key of ['maxPendingStarts', 'maxActivePerModel', 'maxCreationsPerParent', 'metadataTimeoutMs'])
+    assert.equal(advanced.filter(node => node?.type === 'input').length, 2);
+    for (const key of ['maxActivePerModel', 'metadataTimeoutMs'])
       assert.equal(advanced.filter(node => node?.type === 'input' && node.props['aria-label'] === dictionary[key]).length, 1, key);
     // Responsive native controls: sizing and overflow rules live in the one shared sheet, never inline.
     const all = [...nodes, ...editor, ...advanced];
@@ -320,7 +322,7 @@ test('both languages expose responsive native controls and honest capability bou
 
 test('ack normalization fills only descriptions and documented defaults, not routes or unknown extras', () => {
   const { description: _description, ...profile } = candidates()[0];
-  const base = { schemaVersion: 5, activeConfigId: 'a', configs: [{ id: 'a', name: 'Alpha', candidates: [profile] }] };
+  const base = { schemaVersion: 6, activeConfigId: 'a', configs: [{ id: 'a', name: 'Alpha', candidates: [profile] }] };
   assert.deepEqual(copy(plugin.normalizeAckUi(base)), { ...base, enabled: false, limits: copy(plugin.emptyDraft().limits),
     configs: [{ ...base.configs[0], candidates: [{ ...profile, description: '' }] }] });
   for (const rows of [ui => ui.configs[0].candidates]) {
@@ -330,7 +332,7 @@ test('ack normalization fills only descriptions and documented defaults, not rou
     rows(changed)[0].effort = 'brief'; rows(changed)[0].unknown = [];
     assert.deepEqual(copy(plugin.normalizeAckUi(changed)), changed);
   }
-  // An empty or malformed source is never repaired into a valid v5 acknowledgement.
+  // An empty or malformed source is never repaired into a valid v6 acknowledgement.
   assert.deepEqual(copy(plugin.normalizeAckUi({})), {});
   assert.deepEqual(copy(plugin.normalizeAckUi({ schemaVersion: 3, candidates: [], extra: true })), { schemaVersion: 3, candidates: [], extra: true });
 });

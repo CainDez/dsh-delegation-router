@@ -89,7 +89,7 @@ test('configuration and authorization read failures suppress advice without touc
 
 test('stock guidance prefers the routed tool without claiming it can fork',()=>{
   const text=renderGuidance({policy:policy(),authorizedRoutes:auth});
-  for(const pattern of [/prefer routed_subagent over subagent/,/standalone task with the necessary context/,/use the returned name for Team tasks and messages, not childId/,/it inherits completed turns but does not use this preset/,/do not silently replace a fork with a fresh child/,/If you consult it, pass its policy_revision/])assert.match(text,pattern);
+  for(const pattern of [/prefer routed_subagent over subagent/,/standalone task with the necessary context/,/use the returned name for Team tasks and messages, not childId/,/inherits recorded history before the current step, not this preset/,/default does not grant authorization/,/observed first child-owned request/,/do not silently replace a fork with a fresh child/,/If you consult it, pass its policy_revision/])assert.match(text,pattern);
 });
 
 test('stock guidance only offers admitted tools and needs the native explicit route schema',()=>{

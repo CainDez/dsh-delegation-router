@@ -1,37 +1,65 @@
-import { parentAgentOptionsForDelegation } from '@deepseek-ai/dsh-subagent';
 import { fail } from './errors.js';
+
+function routeField(route, key) {
+  const value = route && Object.getOwnPropertyDescriptor(route, key)?.value;
+  return typeof value === 'string' && value && value.length <= 200 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value) ? value : null;
+}
 
 function validatedRoutes(routes) {
   if (!Array.isArray(routes) || !routes.length) fail('AUTHORIZATION_INVALID', 'Native model-selection policy must contain exact routes');
   const seen = new Set();
-  return routes.map(route => {
-    if (!route || typeof route !== 'object' || Array.isArray(route) || typeof route.provider !== 'string' || !route.provider || typeof route.model !== 'string' || !route.model) {
+  return Array.from(routes, route => {
+    const provider = routeField(route, 'provider'), model = routeField(route, 'model');
+    if (!provider || !model || Array.isArray(route)) {
       fail('AUTHORIZATION_INVALID', 'Native model-selection policy contains an invalid route');
     }
-    const key = route.provider + '\0' + route.model;
+    const key = provider + '\0' + model;
     if (seen.has(key)) fail('AUTHORIZATION_INVALID', 'Native model-selection policy repeats a route');
     seen.add(key);
-    return { provider: route.provider, model: route.model };
+    return { provider, model };
   });
 }
 
-/** Read only the effective request route, never credentials or other Agent options. */
+/** A model selected since the last request is already authoritative. */
 export function parentRouteSnapshot(parent) {
-  const options=parentAgentOptionsForDelegation(parent);
-  return { provider:options.provider ?? null,model:options.model ?? null,effort:options.reasoningEffort ?? null };
+  const current = parent.model?.current?.();
+  return { provider: routeField(current, 'provider'), model: routeField(current, 'model'), effort: routeField(current, 'reasoningEffort') };
 }
-// Only live settings grant access. Disabled is distinct from malformed.
+
+function explicitRoutes(selection) {
+  if (selection !== undefined && typeof selection?.allowedRoutes !== 'function') fail('AUTHORIZATION_UNAVAILABLE', 'Host model selection is unreadable');
+  const routes = selection?.allowedRoutes();
+  return routes === undefined ? undefined : validatedRoutes(routes);
+}
+
+// The native default is informational and never grants explicit selection.
+// Only the owner settings RPC may return the full Host allowlist.
+export function settingsHealth(service) {
+  const state = service.manager.status();
+  const result = { service: 'mounted', configuration: state.configurationError ? 'invalid' : 'valid', enabled: state.enabled,
+    authorization: 'unavailable', allowedRoutes: [], nativeDefault: null };
+  let selection;
+  try {
+    selection = service.ctx.get('subagentModelSelection');
+    const routes = explicitRoutes(selection);
+    result.authorization = routes ? 'allowlist' : 'parent-only';
+    result.allowedRoutes = routes ?? [];
+  } catch { /* Malformed settings are not the same as parent-only selection. */ }
+  try {
+    const route = selection?.defaultRoute?.();
+    if (route !== undefined) result.nativeDefault = validatedRoutes([route])[0];
+  } catch { /* Never forward host error details or substitute another default. */ }
+  return result;
+}
+
 export function createAuthorizationReader(ctx) {
   return parent => {
-    const selection = ctx.get('subagentModelSelection');
-    if (selection !== undefined && typeof selection?.allowedRoutes !== 'function') fail('AUTHORIZATION_UNAVAILABLE', 'Host model selection is unreadable');
-    const routes = selection?.allowedRoutes();
-    if (routes !== undefined) return validatedRoutes(routes);
-    // Uses captured request config, not stale Agent creation defaults.
-    const options = parentAgentOptionsForDelegation(parent);
-    if (typeof options.provider !== 'string' || !options.provider || typeof options.model !== 'string' || !options.model) {
+    const routes = explicitRoutes(ctx.get('subagentModelSelection'));
+    if (routes !== undefined) return routes;
+    const { provider, model } = parentRouteSnapshot(parent);
+    if (!provider || !model) {
       fail('AUTHORIZATION_UNAVAILABLE', 'Parent delegation route is unresolved');
     }
-    return [{ provider: options.provider, model: options.model }];
+    return [{ provider, model }];
   };
 }

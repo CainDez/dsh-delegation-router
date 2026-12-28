@@ -66,11 +66,9 @@ function configName(value) {
 }
 
 function normalizeLimits(raw = {}) {
-  keys(raw, ['maxPendingStarts', 'maxActivePerModel', 'maxCreationsPerParent', 'metadataTimeoutMs'], 'limits');
+  keys(raw, ['maxActivePerModel', 'metadataTimeoutMs'], 'limits');
   return Object.freeze({
-    maxPendingStarts: integer(raw.maxPendingStarts, 'maxPendingStarts', 32),
     maxActivePerModel: integer(raw.maxActivePerModel, 'maxActivePerModel', 8),
-    maxCreationsPerParent: integer(raw.maxCreationsPerParent, 'maxCreationsPerParent', 64),
     metadataTimeoutMs: integer(raw.metadataTimeoutMs, 'metadataTimeoutMs', 5000, 600000),
   });
 }
@@ -104,12 +102,12 @@ export function normalizePolicy(raw = { candidates: [] }) {
 }
 
 export function initialConfig() {
-  return { schemaVersion: 5, activeConfigId: 'config-1', configs: [{ id: 'config-1', name: 'Default preset', candidates: [] }] };
+  return { schemaVersion: 6, activeConfigId: 'config-1', configs: [{ id: 'config-1', name: 'Default preset', candidates: [] }] };
 }
 
 function namedConfigs(raw) {
   keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs'], 'configuration sets');
-  if (raw.schemaVersion !== 5) invalid('Expected schemaVersion 5 with independent presets');
+  if (raw.schemaVersion !== 6) invalid('Expected schemaVersion 6 with independent presets');
   const activeConfigId = configId(raw.activeConfigId, 'activeConfigId');
   if (!Array.isArray(raw.configs) || !raw.configs.length || raw.configs.length > MAX_CONFIGS) invalid('Configuration sets must contain between 1 and 32 configurations');
   const enabled = raw.enabled === undefined ? false : raw.enabled;
@@ -124,7 +122,7 @@ function namedConfigs(raw) {
     return Object.freeze({ id, name, ...profiles(entry, enabled && id === activeConfigId) });
   });
   if (!ids.has(activeConfigId)) invalid('activeConfigId must explicitly reference a configuration id');
-  return Object.freeze({ schemaVersion: 5, enabled, limits: normalizeLimits(raw.limits), activeConfigId, configs: Object.freeze(configs) });
+  return Object.freeze({ schemaVersion: 6, enabled, limits: normalizeLimits(raw.limits), activeConfigId, configs: Object.freeze(configs) });
 }
 
 export function normalizeConfigSets(raw = initialConfig()) {

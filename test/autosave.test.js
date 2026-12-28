@@ -101,7 +101,7 @@ test('600ms trailing debounce submits only the latest draft and revision once', 
   assert.equal(h.mutations.length, 0); await h.clock.tick(1);
   assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].revision, 7);
   const written = h.mutations[0].ops[0].value;
-  assert.equal(written.schemaVersion, 5);
+  assert.equal(written.schemaVersion, 6);
   assert.equal(written.configs[0].candidates[0].name, 'latest');
   assert.equal(Object.hasOwn(written, 'candidates'), false);
   assert.deepEqual(h.mutations[0].ops.map(row => [row.op, row.path]), [['set', ['ui']]]);
@@ -120,8 +120,10 @@ test('missing defaults, duplicate IDs and invalid limits never enter the autosav
   for (const invalidate of [
     next => { next.enabled = true; delete next.defaultCandidateId; },
     next => { next.candidates[1].id = next.candidates[0].id; },
-    ...['maxPendingStarts', 'maxActivePerModel', 'maxCreationsPerParent', 'metadataTimeoutMs'].flatMap(key =>
+    ...['maxActivePerModel', 'metadataTimeoutMs'].flatMap(key =>
       [0, -1, 1.5, '', '2', null, key === 'metadataTimeoutMs' ? 600001 : 1000001].map(value => next => { next.limits[key] = value; })),
+    next => { next.limits.maxPendingStarts = 2; },
+    next => { next.limits.maxCreationsPerParent = 3; },
     next => { next.enabled = 'true'; },
     next => { next.candidates[0].effort = ''; },
     next => { next.candidates[0].unexpected = true; },
@@ -146,7 +148,7 @@ test('inclusive limit boundaries and omitted limits save without coercion', asyn
     const desired = copy(h.editor.getSnapshot().draft);
     await h.clock.tick(600); assert.equal(h.mutations.length, 1);
     const { schemaVersion, configs, candidates: pool, limits, enabled } = h.mutations[0].ops[0].value;
-    assert.equal(schemaVersion, 5);
+    assert.equal(schemaVersion, 6);
     assert.equal(pool, undefined);
     assert.deepEqual(configs[0].candidates, desired.candidates);
     assert.equal(configs[0].defaultCandidateId, desired.defaultCandidateId);

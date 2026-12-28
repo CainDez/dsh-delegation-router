@@ -11,7 +11,7 @@ const modules = {
   '@deepseek-ai/cordis': 'export class Service { static init=Symbol.for("router-test-init"); constructor(ctx,name){this.ctx=ctx; ctx.services.set(name,this);} }',
   '@deepseek-ai/schemastery': schemaStub,
   '@deepseek-ai/cosmokit': 'export const isVolatile=x=>!!x&&x.__volatile===true;',
-  '@deepseek-ai/dsh-subagent': 'export function parentAgentOptionsForDelegation(parent){ const c=parent.session.requestHeader()?.config; if(!c)return {...parent.options}; const {provider,model,reasoningEffort,...rest}=parent.options; return {...rest,provider:c.provider,model:c.model,...(c.reasoningEffort===undefined?{}:{reasoningEffort:c.reasoningEffort})}; }',
+  '@deepseek-ai/dsh-subagent': 'export {};',
   '@deepseek-ai/dsh-tools': 'export function defineTool(o){const check=s=>{if(!s||typeof s!=="object")return;if(Object.hasOwn(s,"required")&&s.required!==true)throw Error("required must be true or absent");for(const v of Object.values(s))check(v)};check(o.parameters);check(o.output.schema);if(!o.output || !o.output.schema || typeof o.output.render!=="function")throw Error("real output contract required");if(o.parameters.type)throw Error("implicit property map required");return {...o,parameters:{type:"object",properties:o.parameters}};}',
   '@deepseek-ai/dsh-tools/pipeline': registryModule+'export class ToolExecutionPipeline { constructor(ctx,source){this.ctx=ctx;this.source=source;} async prepare(input){input.definition=this.source.get(input.name,input.agent,input.toolStep);this.ctx.stages.push("prepare");this.ctx.lastInput=input;await this.ctx.beforePrepared?.(input);return this.ctx.denied?{kind:"post-result",exec:input,result:{isError:true,error:{message:"guard denied"},content:[]}}:{kind:"dispatch",exec:input};} async dispatch(exec){this.ctx.stages.push("dispatch");try{return {kind:"post-result",result:{isError:false,value:await this.ctx.nativeBody(exec.arguments,exec),content:[{type:"text",text:"native rendered"}]}};}catch(error){return {kind:"post-result",result:{isError:true,error:{message:error.message},content:[]}};}} async complete(exec,outcome){this.ctx.stages.push("complete");await this.ctx.completeHook?.();return this.ctx.mapResult?this.ctx.mapResult(outcome.result):outcome.result;} }'
 };
@@ -38,7 +38,8 @@ function makeHost({ native = true, authorized = null, extraModels = [] } = {}) {
   allEffects.push(effects);
   const parent = {
     id: 'parent', options: Object.freeze({ provider: 'created', model: 'stale' }),
-    session: { header: Object.freeze({ origin: 'interactive' }), requestHeader: () => ({ config: { provider: 'p', model: 'm' } }), append(type, data) { events.push({ type, data }); } }
+    model: { current: () => ({ provider: 'p', model: 'm' }) },
+    session: { header: Object.freeze({ origin: 'interactive' }), requestHeader: () => ({ config: { provider: 'previous', model: 'old' } }), append(type, data) { events.push({ type, data }); } }
   };
   const sessions=new Map([['child',{id:'child',header:{origin:'subagent',parentSession:parent.id},requestHeader:()=>undefined}]]);
   services.set('sessions',{get:id=>sessions.get(id)});
@@ -72,7 +73,7 @@ function makeHost({ native = true, authorized = null, extraModels = [] } = {}) {
     effect(fn) { effects.push(fn()); },
     nativeBody: async args => {ctx.catalog.push({id:'child',name:args.name});return {kind:'activation',name:args.name};}
   };
-  const ui = { schemaVersion: 5, enabled: true, activeConfigId: 'main', configs: [
+  const ui = { schemaVersion: 6, enabled: true, activeConfigId: 'main', configs: [
     { id: 'main', name: 'Main', candidates: [model, ...extraModels], defaultCandidateId: 'primary' }
   ] };
   const config = { ui, auditFile: path.join(directory, 'audit-' + ++sequence + '.jsonl') };
@@ -115,6 +116,8 @@ test('native calls never use the preset, even when a host advertises a custom re
   const check=args=>h.ctx.tools.check({name:'subagent',definition:h.nativeDefinition,arguments:args});
   assert.equal(check(request),undefined);assert.equal(check({...request,provider:'p',model:'m'}),undefined);
   for(const key of ['cwd','candidate_id','policy_revision'])assert.match(check({...request,[key]:'bad'}),/Unsupported/);
+  h.nativeDefinition.parameters.properties.cwd={type:'string'};
+  assert.equal(check({...request,cwd:'native-owned'}),undefined);
 });
 
 test('stopped, stale or unregistered catalogs and an obsolete token refuse before native prepare',async()=>{
@@ -157,7 +160,7 @@ test('fixed candidate discovery and dispatch ignore stale parent creation option
 
 test('parent route changes do not rebind a fixed candidate while authorization remains valid',async()=>{
   const h=makeHost({authorized:[{provider:'p',model:'m'},{provider:'q',model:'n'}]});
-  h.ctx.beforePrepared=async()=>{await Promise.resolve();h.parent.session.requestHeader=()=>({config:{provider:'q',model:'n',reasoningEffort:'low'}});};
+  h.ctx.beforePrepared=async()=>{await Promise.resolve();h.parent.model.current=()=>({provider:'q',model:'n',reasoningEffort:'low'});};
   const service=new RouterService(h.ctx,h.config);await service[init]();
   const result=await h.definitions.get('routed_subagent').definition.execute(request,h.exec);
   assert.deepEqual(result.selected,{provider:'p',model:'m',effort:'low'});assert.equal(result.parentRouteUnchanged,false);
@@ -177,13 +180,35 @@ test('samples live authorization and never uses stale policy events', () => {
   }
 });
 
-test('absent native policy uses captured parent delegation route, not stale creation defaults', () => {
+test('absent native policy uses current selection, not stale request or creation defaults', () => {
   const { parent } = makeHost();
   assert.deepEqual(createAuthorizationReader({ get: () => undefined })(parent), [{ provider: 'p', model: 'm' }]);
   const state = [{ provider: 'allowed', model: 'allowed' }];
   const read = createAuthorizationReader({get:()=>({allowedRoutes:()=>state})});
   read(parent)[0].provider = 'mutated'; assert.equal(state[0].provider, 'allowed');
   assert.throws(() => createAuthorizationReader({ get:()=>({}) })(parent), { code: 'AUTHORIZATION_UNAVAILABLE' });
+  parent.model.current=()=>undefined;
+  assert.throws(()=>createAuthorizationReader({get:()=>undefined})(parent),{code:'AUTHORIZATION_UNAVAILABLE'});
+});
+
+test('status reports admission and authorization without using native defaults or running preflight',async()=>{
+  const h=makeHost({extraModels:[{...model,id:'extra',model:'other'}]});
+  const service=new RouterService(h.ctx,h.config);await service[init]();
+  const status=async()=> (await h.ctx.tools.get('router_status',h.parent).execute({},h.exec)).health;
+  const settings={allowedRoutes:()=>undefined,defaultRoute:()=>assert.fail('native default must never grant access')};
+  h.services.set('subagentModelSelection',settings);
+  assert.deepEqual(await status(),{service:'mounted',authorizedCount:1,defaultAuthorized:true,blocked:[],preflighted:false});
+  settings.allowedRoutes=()=>[{provider:'p',model:'other'}];
+  assert.deepEqual(await status(),{service:'mounted',authorizedCount:1,defaultAuthorized:false,blocked:[],preflighted:false});
+  await assert.rejects(h.ctx.tools.get('routed_subagent',h.parent).execute(request,h.exec),{code:'NO_ROUTE'});
+  settings.allowedRoutes=()=>{throw Error('secret');};
+  assert.deepEqual((await status()).blocked,['AUTHORIZATION_UNAVAILABLE']);
+  settings.allowedRoutes=()=>undefined;
+  service.runtime.ledger.pause(h.parent.id);
+  assert.deepEqual((await status()).blocked,['RECOVERY_REQUIRED']);
+  h.config.ui.enabled=false;
+  assert.deepEqual((await status()).blocked,['ROUTER_DISABLED','RECOVERY_REQUIRED']);
+  assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(h.ctx.stages,[]);
 });
 
 test('native bridge preserves prepare dispatch complete, token scope, canonical value, deferred context and logs',async()=>{
@@ -452,12 +477,12 @@ test('volatile UI values remain editable while disabled and use pre-save validat
  assert.ok(h.ctx.tools.get('routed_subagent',h.parent));
  const result=await h.definitions.get('routed_subagent').definition.execute(request,h.exec);
  assert.equal(result.selected.model,'m');
- assert.throws(()=>edit({...ui,limits:{maxPendingStarts:1}}),{code:'CONFIG_BUSY'});
+  assert.throws(()=>edit({...ui,limits:{maxActivePerModel:1}}),{code:'CONFIG_BUSY'});
  assert.equal(ui.limits,undefined);
  edit({...ui,enabled:false});
  assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
  await h.handlers.get('subagent/end')({id:'child',runId:'epoch',local:true});
- edit({...ui,enabled:true,limits:{maxPendingStarts:1}});
+  edit({...ui,enabled:true,limits:{maxActivePerModel:1}});
  assert.ok(h.ctx.tools.get('delegation_routes',h.parent));
  for(const dispose of h.effects)dispose();
 });
@@ -716,9 +741,9 @@ test('null candidate cannot silently inherit parent effort on the same native ro
  for(const when of ['initial','after-prepare']){
   const h=makeHost();h.config.ui.configs[0].candidates=h.config.ui.configs[0].candidates.map(p=>({...p,effort:null}));
   h.ctx.llm.resolveModelInfo=async()=>({inputModalities:['text'],contextWindow:200000});
-  const inherited=()=>({config:{provider:'p',model:'m',reasoningEffort:'high'}});
-  if(when==='initial')h.parent.session.requestHeader=inherited;
-  else h.ctx.beforePrepared=async()=>{h.parent.session.requestHeader=inherited;};
+  const inherited=()=>({provider:'p',model:'m',reasoningEffort:'high'});
+  if(when==='initial')h.parent.model.current=inherited;
+  else h.ctx.beforePrepared=async()=>{h.parent.model.current=inherited;};
   const service=new RouterService(h.ctx,h.config);await service[init]();
   await assert.rejects(h.definitions.get('routed_subagent').definition.execute(request,h.exec),{code:'NULL_EFFORT_INHERITANCE'});
   assert.equal(h.ctx.stages.includes('dispatch'),false);

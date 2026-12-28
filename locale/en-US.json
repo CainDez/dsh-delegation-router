@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Delegation execution profiles",
-    "description": "Choose models for new text-only child agents. Preset edits are autosaved in Settings. In chat, preview changes and approve each save. Routing respects host authorization and leaves the parent model unchanged."
+    "title": "Delegation Router",
+    "description": "Choose a model and effort by task for new text-only children. Presets are autosaved in Settings alongside catalog and authorization checks. Preview edits in chat and verify the first request without changing DSH defaults."
   },
   "config": {
     "ui": "Delegation execution profile configuration (canonical ui entry; host authorization still applies)",

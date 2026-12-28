@@ -12,7 +12,7 @@ const plugin = definition.factory(() => React);
 const copy = value => JSON.parse(JSON.stringify(value));
 const t = key => plugin.dictionaries.en[key] ?? key;
 const policy = (model = 'one') => ({ ...copy(plugin.emptyDraft()), enabled: true, candidates: [{ id: 'same-id', name: model, provider: 'p', model, effort: null }], defaultCandidateId: 'same-id' });
-const collection = () => ({ schemaVersion: 5, enabled: true, limits: copy(plugin.emptyDraft().limits), activeConfigId: 'a', configs: [
+const collection = () => ({ schemaVersion: 6, enabled: true, limits: copy(plugin.emptyDraft().limits), activeConfigId: 'a', configs: [
   { id: 'a', name: 'My own name', defaultCandidateId: 'same-id', candidates: policy().candidates },
   { id: 'b', name: '另一套任意名称', defaultCandidateId: 'same-id', candidates: [{ ...policy().candidates[0], name: 'two', description: 'B role' }] }
 ] });
@@ -60,7 +60,7 @@ test('opening and renaming a preset preserves all sibling data', async context =
   assert.equal(h.mutations.length, 0); assert.equal(h.timers.size, 0);
   assert.equal(await h.editor.renameConfig('Renamed'), true);
   const saved = h.snapshot().user.ui;
-  assert.equal(saved.schemaVersion, 5);
+  assert.equal(saved.schemaVersion, 6);
   assert.equal(Object.hasOwn(saved, 'candidates'), false);
   assert.equal(saved.configs[1].candidates[0].description, 'B role');
   assert.equal(h.snapshot().value.auditFile, 'D:/keep.jsonl');
@@ -224,7 +224,7 @@ test('active-policy equality alone cannot acknowledge omitted or altered inactiv
   assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 1);
 });
 
-test('normalized effective v5 defaults acknowledge only the matching full raw write', async context => {
+test('normalized effective v6 defaults acknowledge only the matching full raw write', async context => {
   const ui = collection(); delete ui.limits;
   const h = harness(context, ui);
   h.mutate = async (_ns, ops, revision) => {
@@ -444,8 +444,8 @@ test('preset details offer a saved default without a catalog; autosave preserves
   assert.ok(picker); assert.equal(picker.props.disabled, false); assert.equal(picker.props['aria-pressed'], true);
   assert.equal(stars.length, 2); assert.equal(stars.filter(row => row.props['aria-pressed'] === true).length, 1);
   assert.deepEqual(nodes.filter(row => row?.props?.['data-candidate']).map(row => [row.props['data-candidate'], flatten(row).filter(node => typeof node === 'string')]), [
-    ['same-id', ['Primary role', t('defaultBadge'), 'p / one / ' + t('defaultCandidateNoEffort'), 'Global description']],
-    ['extra', ['one', 'p / one / high', 'Global description']]
+    ['same-id', ['Primary role', t('defaultBadge'), 'p / one / ' + t('defaultCandidateNoEffort'), t('routeUnchecked'), ' · ', t('routeUnknown'), 'Global description']],
+    ['extra', ['one', 'p / one / high', t('routeUnchecked'), ' · ', t('routeUnknown'), 'Global description']]
   ]);
   // Re-selecting the saved default is not a change; a star has no empty or unknown choice to reject.
   picker.props.onClick();

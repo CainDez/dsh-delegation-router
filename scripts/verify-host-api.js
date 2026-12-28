@@ -68,7 +68,7 @@ try {
   assert.throws(()=>handlers.get('internal/config')(fiber,()=>({ui:{...base.ui,enabled:true,configs:[]},auditFile:compiled.auditFile})),{code:'INVALID_CONFIG'});
   assert.equal(instance.configuration().policy.enabled,true);
   instance.manager.inFlight++;
-  assert.throws(()=>handlers.get('internal/config')(fiber,()=>({...base,ui:{...base.ui,enabled:true,limits:{maxPendingStarts:1}},auditFile:compiled.auditFile})),{code:'CONFIG_BUSY'});
+  assert.throws(()=>handlers.get('internal/config')(fiber,()=>({...base,ui:{...base.ui,enabled:true,limits:{maxActivePerModel:1}},auditFile:compiled.auditFile})),{code:'CONFIG_BUSY'});
   instance.manager.inFlight--;
   const settled=[];const originalSettle=instance.manager.settle;
   instance.manager.settle=(pid,id)=>settled.push([pid,id]);
@@ -95,7 +95,7 @@ try {
  // route is the captured parent request route, so this candidate is deliberately equal to it.
  const rootParent={id:'detached-fixed-root',options:Object.freeze({provider:'stale-created',model:'stale-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'max'})}};
  const fixedCandidate={id:'candidate-main',name:'Main analysis',provider:'openai-codex',model:'gpt-6.1-sol',effort:'high',description:'Exact fixed route checked against current host metadata'};
- const fixedConfig={ui:{schemaVersion:5,enabled:true,activeConfigId:'fixed',configs:[{id:'fixed',name:'Fixed',candidates:[fixedCandidate],defaultCandidateId:'candidate-main'}]},auditFile:join(tmp,'fixed-candidate.jsonl')};
+  const fixedConfig={ui:{schemaVersion:6,enabled:true,activeConfigId:'fixed',configs:[{id:'fixed',name:'Fixed',candidates:[fixedCandidate],defaultCandidateId:'candidate-main'}]},auditFile:join(tmp,'fixed-candidate.jsonl')};
  const fixedTools=[];const resolved=[];const preflights=[];
  const fixedCtx={sessionQuery:{observeSession(){assert.fail('No live session');}},agents:{get:id=>id===rootParent.id?rootParent:undefined},llm:{async resolveModelInfo(provider,model){resolved.push({provider,model});return {provider,model,inputModalities:['text'],contextWindow:200000,reasoning:{efforts:[{id:'low'},{id:'high'},{id:'max'}]}};},async resolveCallConfig(options){preflights.push(options);return options;}},get:()=>undefined,on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}}};
   attachRegistry(fixedCtx,rootParent,fixedTools);

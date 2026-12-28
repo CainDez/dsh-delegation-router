@@ -7,16 +7,41 @@ window.__ModuleLoader__.load({
     const NS = 'delegationRouter', ENTRY = 'delegation-router';
     // This namespace is mounted by this plugin: a required inject would deadlock startup.
     // Cordis get() is the optional, caller-scoped lookup; direct property access throws in a fiber.
-    const routerRemote = ctx => typeof ctx.get === 'function' ? ctx.get('remote.delegationRouter') : ctx.remote?.delegationRouter;
+    const routerRemote = ctx => typeof ctx.get === 'function' ? ctx.get('remote:delegationRouter') : ctx.remote?.delegationRouter;
     const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
     const stable = value => JSON.stringify(value, (_key, item) => item && !Array.isArray(item) && typeof item === 'object' ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
     const zh = {
   "nav": "委派路由",
   "title": "委派路由",
-  "workspaceIntro": "决定委派出去的子智能体用哪个模型；不影响是否委派，也不切换当前对话的模型。",
+  "workspaceIntro": "按任务分工为 routed_subagent 新建的文本子会话选模。不决定是否委派，也不切换主模型或已有子会话的模型。",
   "workspaceStatus": "保存状态",
   "enabled": "启用创建路由",
-  "routingOff": "已关闭创建路由：子智能体沿用 DSH 默认选模。预设、已创建的子智能体和主模型都不变。",
+  "routingOff": "插件选模已关闭，不影响 DSH 原生委派。",
+  "routingScope": "subagent 从空白会话开始；subagent_fork 继承当前步骤之前的历史。两者都由 DSH 选模，不使用本页预设。",
+  "serviceMounted": "路由服务已加载",
+  "serviceUnknown": "未确认路由服务。请检查插件是否启用、版本是否兼容，再刷新。",
+  "healthRefresh": "刷新诊断",
+  "healthChecking": "正在核对路由服务与目录…",
+  "configValid": "预设结构有效",
+  "configInvalid": "预设无效，请检查 v6 配置",
+  "configPending": "尚未确认预设生效",
+  "configMismatch": "开关状态与服务不一致，请刷新诊断",
+  "nativeDefault": "DSH 原生默认",
+  "nativeDefaultNone": "未设置或不可读取",
+  "nativeScope": "原生默认与星标档案互不覆盖，默认值不代表授权。",
+  "authList": "按 DSH 允许列表选模，请在目标会话用 router_status 核对。",
+  "defaultDenied": "星标档案未获授权。请改选星标档案，或检查 DSH 的子智能体选模设置。",
+  "authParent": "仅允许父会话当前模型，请在目标会话用 router_status 核对。",
+  "authUnavailable": "未能读取授权，请检查 DSH 子智能体选模设置。",
+  "routeAllowed": "在允许列表内",
+  "routeDenied": "不在允许列表内",
+  "routeParent": "须匹配父模型",
+  "routeUnknown": "授权未确认",
+  "routeMatch": "模型与档位匹配目录",
+  "routeEffort": "档位不匹配，请重新选择",
+  "routePendingEffort": "待选择档位",
+  "routeAbsent": "目录未列出此模型",
+  "routeUnchecked": "目录未确认",
   "loading": "正在读取当前 Profile 配置…",
   "unavailable": "此 Profile 尚未提供路由配置，请先启用插件。",
   "readOnly": "当前配置为只读。",
@@ -42,13 +67,12 @@ window.__ModuleLoader__.load({
   "closeRename": "结束编辑",
   "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。",
   "invalidSourceTitle": "无效配置",
-  "invalidSource": "配置结构无效（仅支持 v5 独立预设）。为避免覆盖原始配置，请在原生设置中核对修复。",
-  "originalConfiguration": "原始配置（只读）",
+  "invalidSource": "仅支持 v6 独立预设。请在原生设置中检查配置；本页不会覆盖原始数据。",
   "activeConfig": "预设",
   "managePresetOps": "管理预设",
   "configSetProtected": "当前修改尚未确认，暂时不能管理或切换预设。",
   "presetModels": "当前预设的委派模型",
-  "presetModelsHelp": "按名称和分工说明选择；未指定时用带星标的默认项。",
+  "presetModelsHelp": "routed_subagent 未指定档案时使用星标项。目录匹配不代表获准创建。",
   "addCandidate": "添加模型",
   "noCandidates": "这个预设还没有委派模型",
   "noCandidatesHelp": "添加后，主智能体才能按档案委派。",
@@ -57,7 +81,7 @@ window.__ModuleLoader__.load({
   "defaultBadge": "默认",
   "defaultCandidateNoEffort": "无档位",
   "advancedLink": "配额与超时",
-  "executionEvidence": "保存或列出候选不会执行委派，也不能证明子 Agent 的实际路由；实际父作用域证据请通过 router_status 查询。",
+  "executionEvidence": "保存或列出档案不会执行委派，也不能证明实际路由。用 router_status 查询当前会话的路由能力及子会话首条请求，不跟踪后续换模。",
   "sessionToolHint": "需要 AI 帮忙整理配置时，请在会话中让主智能体使用 delegation_config 工具；本页只提供手动编辑。",
   "addCandidateTitle": "添加委派模型",
   "editCandidateTitle": "编辑委派模型",
@@ -68,7 +92,7 @@ window.__ModuleLoader__.load({
   "effort": "思考档位",
   "name": "名称",
   "description": "分工说明",
-  "descriptionHelp": "主智能体据此决定什么时候委派给它。",
+  "descriptionHelp": "决定委派后，主智能体据此选择适合任务的档案。",
   "nameRequired": "请填写名称。",
   "nameInvalid": "名称不能有首尾空格或控制符，最多 120 个字符。",
   "descriptionInvalid": "分工说明不能有首尾空格或控制符，最多 1000 个字符。",
@@ -111,11 +135,9 @@ window.__ModuleLoader__.load({
   "switchNeedsDefault": "该预设未设置默认委派模型。请先关闭创建路由，再切换并设置默认项。",
   "back": "返回",
   "advanced": "高级设置",
-  "advancedHelp": "配额与超时由同一 Profile 的所有预设共用。",
+  "advancedHelp": "同一 Profile 的预设共用这些设置。每个父会话按模型单独计数；总并发与委派深度由 DSH 管理。",
   "limits": "配额与超时",
-  "maxPendingStarts": "最大等待创建数",
-  "maxActivePerModel": "每模型最大活动数",
-  "maxCreationsPerParent": "父会话累计创建上限",
+  "maxActivePerModel": "每模型并发上限（含创建中）",
   "metadataTimeoutMs": "元数据与预检超时（毫秒）",
   "authority": "候选说明仅为选型资料，不授予能力、权限或安排任务。非法提案将被拒绝，不自动换模型。当前创建仅传文本，不转发图片。",
   "summary": "在设置 → 委派路由 中管理预设、委派模型、配额与超时。",
@@ -124,10 +146,35 @@ window.__ModuleLoader__.load({
     const en = {
   "nav": "Delegation Router",
   "title": "Delegation Router",
-  "workspaceIntro": "Choose which model delegated subagents use. It does not decide whether to delegate or change the current chat model.",
+  "workspaceIntro": "Choose a model by role for new text-only children started via routed_subagent. This does not decide when to delegate or switch the parent or existing children.",
   "workspaceStatus": "Save status",
   "enabled": "Enable creation routing",
-  "routingOff": "Creation routing is off: subagents follow DSH default model selection. Presets, existing subagents and the parent model are unchanged.",
+  "routingOff": "Router selection is off. Native DSH delegation is unaffected.",
+  "routingScope": "subagent starts fresh. subagent_fork inherits history before the current step. Both use DSH model selection, not these presets.",
+  "serviceMounted": "Router service loaded",
+  "serviceUnknown": "Router service unconfirmed. Check that the plugin is enabled and compatible, then refresh.",
+  "healthRefresh": "Refresh checks",
+  "healthChecking": "Checking router service and catalog…",
+  "configValid": "Valid preset structure",
+  "configInvalid": "Invalid preset. Check the v6 configuration",
+  "configPending": "Effective preset not confirmed",
+  "configMismatch": "Switch and service disagree. Refresh checks",
+  "nativeDefault": "DSH native default",
+  "nativeDefaultNone": "Not set or unavailable",
+  "nativeScope": "Native and starred defaults are independent. Neither grants authorization.",
+  "authList": "DSH allowlist applies. Check router_status in the target session.",
+  "defaultDenied": "The starred profile is not authorized. Star another profile or check DSH subagent model selection settings.",
+  "authParent": "Only the current parent model is allowed. Check router_status in the target session.",
+  "authUnavailable": "Authorization unavailable. Check DSH subagent model selection settings.",
+  "routeAllowed": "On allowlist",
+  "routeDenied": "Not on allowlist",
+  "routeParent": "Must match parent model",
+  "routeUnknown": "Authorization unconfirmed",
+  "routeMatch": "Model and effort match catalog",
+  "routeEffort": "Effort mismatch. Select again",
+  "routePendingEffort": "Select an effort",
+  "routeAbsent": "Model not listed",
+  "routeUnchecked": "Catalog unconfirmed",
   "loading": "Reading profile configuration…",
   "unavailable": "Routing settings are unavailable in this profile. Enable the plugin first.",
   "readOnly": "This configuration is read-only.",
@@ -153,13 +200,12 @@ window.__ModuleLoader__.load({
   "closeRename": "Finish editing",
   "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration.",
   "invalidSourceTitle": "Invalid configuration",
-  "invalidSource": "Invalid configuration structure (expected independent v5 presets). Review and repair it in native settings; this form will not overwrite the original.",
-  "originalConfiguration": "Original configuration (read-only)",
+  "invalidSource": "Only independent v6 presets are supported. Check native settings; this form will not overwrite the original.",
   "activeConfig": "Presets",
   "managePresetOps": "Manage presets",
   "configSetProtected": "Current changes are not confirmed; presets cannot be managed or switched yet.",
   "presetModels": "Delegation models of the current preset",
-  "presetModelsHelp": "Picked by name and role notes; the starred default applies when none is specified.",
+  "presetModelsHelp": "routed_subagent uses the starred profile when none is specified. A catalog match is not authorization.",
   "addCandidate": "Add model",
   "noCandidates": "This preset has no delegation models yet",
   "noCandidatesHelp": "Add one so the parent agent can delegate by profile.",
@@ -168,7 +214,7 @@ window.__ModuleLoader__.load({
   "defaultBadge": "Default",
   "defaultCandidateNoEffort": "No effort",
   "advancedLink": "Quotas and timeouts",
-  "executionEvidence": "Saving or listing candidates does not execute delegation or prove actual child routing; query actual parent-scoped evidence with router_status.",
+  "executionEvidence": "Saving or listing profiles does not execute delegation or prove actual child routing. Check router_status for session capabilities and the first child request, not later switches.",
   "sessionToolHint": "To have AI help draft a configuration, ask the parent agent in a session to use the delegation_config tool; this page offers manual editing only.",
   "addCandidateTitle": "Add delegation model",
   "editCandidateTitle": "Edit delegation model",
@@ -179,7 +225,7 @@ window.__ModuleLoader__.load({
   "effort": "Reasoning effort",
   "name": "Name",
   "description": "Role notes",
-  "descriptionHelp": "The parent agent uses this to decide when to delegate here.",
+  "descriptionHelp": "After deciding to delegate, the parent uses this to pick a profile for the task.",
   "nameRequired": "Enter a name.",
   "descriptionInvalid": "The role description cannot have leading or trailing spaces or control characters, and is limited to 1000 characters.",
   "nameInvalid": "Names cannot have leading or trailing spaces or control characters; 120 characters at most.",
@@ -222,18 +268,16 @@ window.__ModuleLoader__.load({
   "switchNeedsDefault": "This preset has no default. Turn off creation routing before switching to it and setting a default.",
   "back": "Back",
   "advanced": "Advanced settings",
-  "advancedHelp": "Quotas and timeouts are shared by every preset in this profile.",
+  "advancedHelp": "These settings apply across presets. Model limits count separately for each parent session. DSH controls total capacity and delegation depth.",
   "limits": "Quotas and timeouts",
-  "maxPendingStarts": "Maximum pending creations",
-  "maxActivePerModel": "Maximum active children per model",
-  "maxCreationsPerParent": "Cumulative creation limit per parent",
+  "maxActivePerModel": "Maximum active children per model (including starts)",
   "metadataTimeoutMs": "Metadata and preflight timeout (milliseconds)",
   "authority": "Candidate descriptions are selection data, not capability, authorization or task assignments. Invalid proposals are rejected without switching models. Creation is text-only and does not forward images.",
   "summary": "Manage presets, delegation models, quotas and timeouts in Settings → Delegation Router.",
   "invalidDraft": "Complete each candidate name, unique ID, model and single effort; explicitly choose a valid default candidate before enabling."
     };
 
-    const defaultLimits = { maxPendingStarts: 32, maxActivePerModel: 8, maxCreationsPerParent: 64, metadataTimeoutMs: 5000 };
+    const defaultLimits = { maxActivePerModel: 8, metadataTimeoutMs: 5000 };
     const emptyDraft = () => ({ enabled: false, candidates: [], limits: { ...defaultLimits } });
     const PLUGIN_KEYS = ['ui', 'auditFile'];
     const UI_KEYS = ['enabled', 'candidates', 'defaultCandidateId', 'limits'];
@@ -287,7 +331,7 @@ window.__ModuleLoader__.load({
         ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) };
     }
     function validConfigSets(value) {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || value.schemaVersion !== 5 ||
+      if (!value || typeof value !== 'object' || Array.isArray(value) || value.schemaVersion !== 6 ||
           Object.keys(value).some(key => !CONFIG_SET_KEYS.includes(key)) || !Array.isArray(value.configs) || value.configs.length < 1 || value.configs.length > 32 ||
           value.enabled !== undefined && typeof value.enabled !== 'boolean') return false;
       const ids = new Set(), names = new Set();
@@ -303,7 +347,7 @@ window.__ModuleLoader__.load({
     }
     function configSetFrom(value, initialName) {
       const source = invalidSource(value) ? undefined : value?.ui;
-      return { schemaVersion: 5, enabled: source?.enabled ?? false, limits: { ...defaultLimits, ...source?.limits },
+      return { schemaVersion: 6, enabled: source?.enabled ?? false, limits: { ...defaultLimits, ...source?.limits },
         activeConfigId: source?.activeConfigId ?? 'config-1',
         configs: source ? clone(source.configs) : [{ id: 'config-1', name: initialName, candidates: [] }] };
     }
@@ -335,9 +379,25 @@ window.__ModuleLoader__.load({
       });
       const failures = value.failures.map(failure => {
         if (!failure || !text(failure.id) || typeof failure.message !== 'string') invalid();
-        return { id: failure.id, name: text(failure.name) ? failure.name : failure.id, message: failure.message };
+        // The native catalog can carry raw adapter errors, including URLs or credentials.
+        return { id: failure.id, name: text(failure.name) ? failure.name : failure.id,
+          message: failure.message === 'Model catalog loading timed out.' ? failure.message : 'Model catalog unavailable for this provider.' };
       });
       return { groups, failures };
+    }
+    // Only the plugin's owner RPC can attest to the routing service. Never infer
+    // authorization from a native catalog, native default or successful save.
+    function normalizeHealth(value) {
+      const route = item => item && validText(item.provider, 200) && validText(item.model, 200)
+        ? { provider: item.provider, model: item.model } : undefined;
+      if (value?.service !== 'mounted' || !['valid', 'invalid'].includes(value.configuration) || typeof value.enabled !== 'boolean' ||
+          !['allowlist', 'parent-only', 'unavailable'].includes(value.authorization) || !Array.isArray(value.allowedRoutes)) return;
+      const nativeDefault = value.nativeDefault === null ? null : route(value.nativeDefault);
+      const allowedRoutes = value.allowedRoutes.map(route);
+      if (nativeDefault === undefined || allowedRoutes.includes(undefined) || (value.authorization === 'allowlist') !== (allowedRoutes.length > 0) ||
+          new Set(allowedRoutes.map(modelKey)).size !== allowedRoutes.length) return;
+      return { service: 'mounted', configuration: value.configuration, enabled: value.enabled,
+        authorization: value.authorization, allowedRoutes, nativeDefault };
     }
     function catalogEfforts(model, t) {
       if (!model) return [];
@@ -366,10 +426,10 @@ window.__ModuleLoader__.load({
         flight.promise = Promise.resolve().then(() => {
           if (this.inFlight !== flight) return;
           const remote = routerRemote(this.ctx);
-          const isolated = typeof remote?.modelCatalog === 'function';
-          if (!isolated && typeof this.ctx.remote?.models?.catalog !== 'function') throw Error('Native model catalog is unavailable');
+          flight.isolated = typeof remote?.modelCatalog === 'function';
+          if (!flight.isolated && typeof this.ctx.remote?.models?.catalog !== 'function') throw Error('Native model catalog is unavailable');
           flight.controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : undefined;
-          const request = isolated ? remote.modelCatalog(flight.controller?.signal) : this.ctx.remote.models.catalog();
+          const request = flight.isolated ? remote.modelCatalog(flight.controller?.signal) : this.ctx.remote.models.catalog();
           if (typeof this.timers.setTimeout !== 'function') return request;
           return Promise.race([request, new Promise((_resolve, reject) => {
             flight.timer = this.timers.setTimeout(() => {
@@ -379,11 +439,13 @@ window.__ModuleLoader__.load({
           })]);
         }).then(response => {
           if (this.inFlight !== flight || this.refreshPending) return false;
-          if (!response?.ok) { const error = Error(response?.error?.message ?? 'Native model catalog request failed'); error.code = response?.error?.code; throw error; }
+          if (response?.ok !== true) throw Error('Model catalog request failed');
           const catalog = normalizeCatalog(response.value);
-          this.publish({ status: 'ready', ...catalog, error: '' }); return true;
+          const health = flight.isolated ? normalizeHealth(response.value.health) : undefined;
+          this.publish({ status: 'ready', ...catalog, health, error: '' }); return true;
         }).catch(error => {
-          if (this.inFlight === flight && !this.refreshPending) this.publish({ ...emptyCatalog, status: 'error', error: error?.message ?? String(error), errorCode: error?.code });
+          if (this.inFlight === flight && !this.refreshPending) this.publish({ ...emptyCatalog, status: 'error',
+            errorCode: error?.code === 'catalog/timeout' ? 'catalog/timeout' : 'catalog/unavailable' });
           return false;
         }).finally(() => {
           if (flight.timer !== undefined) this.timers.clearTimeout(flight.timer);
@@ -529,10 +591,10 @@ window.__ModuleLoader__.load({
       }
       publish() {
         const badDoc = invalidSource(this.host?.user) ? this.host.user : invalidSource(this.host?.value) ? this.host.value : undefined;
-        const invalidOriginal = badDoc ? clone(Object.keys(badDoc).some(key => key !== 'policy' && !PLUGIN_KEYS.includes(key)) ||
-          badDoc.auditFile !== undefined && typeof badDoc.auditFile !== 'string' ? badDoc : badDoc.policy !== undefined ? badDoc.policy : badDoc.ui) : undefined;
+        // Unsupported documents may contain credentials. Leave the source in the host form.
+        const invalidVersion = Number.isSafeInteger(badDoc?.ui?.schemaVersion) ? badDoc.ui.schemaVersion : undefined;
         const canRenameConfig = this.canRenameConfig();
-        this.snapshot = { revision: this.baseRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.storedDraft(), canManageConfigs: canRenameConfig && !this.renamePending, canRenameConfig, renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: !!badDoc, invalidOriginal, auditFile: this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
+        this.snapshot = { revision: this.baseRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.storedDraft(), canManageConfigs: canRenameConfig && !this.renamePending, canRenameConfig, renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: badDoc !== undefined, invalidVersion, auditFile: badDoc === undefined ? this.host?.value?.auditFile : undefined, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
         for (const listener of this.listeners) listener();
       }
       subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
@@ -811,7 +873,6 @@ window.__ModuleLoader__.load({
       '.dr-status.is-error .dr-status-text { color: var(--dr-error); }',
       '.dr-text-error { color: var(--dr-error); }',
       '.dr-banner { padding: 10px 14px; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); color: var(--dr-text-2); }',
-      '.dr-pre { margin: 0; padding: 10px 12px; max-height: 240px; overflow: auto; border-radius: 8px; background: var(--dr-hover); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }',
       '.dr-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }',
       '.dr-chip { min-height: 30px; max-width: 100%; padding: 0 12px; border: 1px solid var(--dr-border); border-radius: 999px; background: transparent; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
       '.dr-chip:hover:not(:disabled) { background: var(--dr-hover); }',
@@ -873,13 +934,6 @@ window.__ModuleLoader__.load({
       '.dr-diff > div:last-child { background: transparent; padding: 0; }',
       '.dr-diff-label { color: var(--dr-text-2); font-size: 12px; }',
       '.dr-diff p { overflow-wrap: anywhere; }',
-      '.dr-details { border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); }',
-      '.dr-details > summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; cursor: pointer; font-weight: 500; list-style: none; overflow-wrap: anywhere; }',
-      '.dr-details > summary::-webkit-details-marker { display: none; }',
-      '.dr-details > summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 6px solid var(--dr-text-3); transition: transform .15s ease; }',
-      '.dr-details[open] > summary::before { transform: rotate(90deg); }',
-      '.dr-details:not([open]) > .dr-details-body { display: none; }',
-      '.dr-details-body { display: grid; gap: 10px; padding: 0 14px 14px; }',
       '.dr-list-plain { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }',
       '.dr-list-plain li { overflow-wrap: anywhere; }',
       '.dr-bar { position: sticky; bottom: -24px; display: flex; align-items: center; gap: 12px; margin: 4px -24px -24px; padding: 12px 24px 16px; border-top: 1px solid var(--dr-stroke); background: var(--dsw-alias-bg-base, #fff); }',
@@ -945,8 +999,8 @@ window.__ModuleLoader__.load({
       }, h('div', { className: 'dr-status-row' },
         h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' },
           message, status.reason ? ' ' + t(status.reason) : null)),
-        state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, t('invalidSourceTitle') + ' · ' + t('invalidSource')) : null,
-        state.invalidSource ? h('details', { className: 'dr-details' }, h('summary', null, t('originalConfiguration')), h('pre', { className: 'dr-pre' }, JSON.stringify(state.invalidOriginal, null, 2))) : null,
+        state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, t('invalidSourceTitle') +
+          (state.invalidVersion === undefined ? '' : ' (ui.schemaVersion: ' + state.invalidVersion + ')') + ' · ' + t('invalidSource')) : null,
         state.receiptUnverified || state.savedButNotLive || state.error && state.dirty ? h('p', { role: 'status', className: 'dr-hint' }, t('configNotConfirmed')) : null,
         showError ? h('p', { role: 'alert', className: 'dr-hint' }, state.error) : null);
     }
@@ -988,23 +1042,56 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dr-catalog-head' },
           h('span', { role: 'status', 'aria-live': 'polite' }, statusText),
           h(Button, { label: t(state.status === 'loading' ? 'catalogLoading' : 'catalogRefresh'), variant: 'sm', disabled: blocked || !catalog || state.status === 'loading', onClick: () => { if (!blocked) return catalog?.load(); } })),
-        state.status === 'error' ? h('p', { role: 'alert', className: 'dr-hint' }, t('catalogFailed') + ' ' + (state.errorCode === 'catalog/timeout' ? t('catalogTimeout') : state.error)) : null,
+        state.status === 'error' ? h('p', { role: 'alert', className: 'dr-hint' }, t(state.errorCode === 'catalog/timeout' ? 'catalogTimeout' : 'catalogFailed')) : null,
         state.failures.length ? h('div', { role: 'alert', className: 'dr-hint' },
           h('p', null, t('catalogPartial')),
-          h('ul', { className: 'dr-list-plain' }, state.failures.map(failure => h('li', { key: failure.id }, failure.name + ' (' + failure.id + '): ' + failure.message)))) : null,
+          h('ul', { className: 'dr-list-plain' }, state.failures.map(failure => h('li', { key: failure.id }, failure.name + ' (' + failure.id + ')')))) : null,
         state.status === 'ready' && count === 0 ? h('p', { role: 'status', className: 'dr-hint' }, t('catalogEmpty')) : null);
     }
-    function ModelRow({ row, isDefault, disabled, t, onOpen, onDefault }) {
+    const onAllowlist = (health, row) => health.allowedRoutes.some(route => route.provider === row.provider && route.model === row.model);
+    function HealthPanel({ catalog, snapshot, state, editing, t }) {
+      const loading = snapshot.status === 'loading';
+      const health = snapshot.health;
+      const config = state.invalidSource || health?.configuration === 'invalid' ? 'configInvalid'
+        : state.status !== 'ready' || state.dirty || state.receiptUnverified || state.saving || state.reloading || state.connectionReset || state.savedButNotLive || state.renamePending || state.conflicted ? 'configPending'
+        : health?.enabled !== state.draft.enabled ? 'configMismatch' : 'configValid';
+      const auth = health?.authorization === 'allowlist' ? 'authList' : health?.authorization === 'parent-only' ? 'authParent' : 'authUnavailable';
+      const starred = state.draft.candidates.find(row => row.id === state.draft.defaultCandidateId);
+      const denied = !loading && config === 'configValid' && health?.enabled && health.authorization === 'allowlist' && starred && !onAllowlist(health, starred);
+      const issue = !loading && (!health || config === 'configInvalid' || config === 'configMismatch' || auth === 'authUnavailable' || denied);
+      return h('section', { className: cx('dr-status', issue && 'is-error'), 'data-router-health': true },
+        h('div', { className: 'dr-status-row' },
+          h('span', { className: 'dr-status-text', role: 'status' }, loading ? t('healthChecking') : !health ? t('serviceUnknown') : [t('serviceMounted'), t(config), t(auth)].join(' · ')),
+          !editing && catalog ? h(Button, { label: t('healthRefresh'), variant: 'sm', disabled: loading, onClick: () => catalog.load() }) : null),
+        denied ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, t('defaultDenied')) : null,
+        health ? h('p', { className: 'dr-hint' }, t('nativeDefault') + ': ' + (health.nativeDefault ? routeLabel(health.nativeDefault, t) : t('nativeDefaultNone')) + ' · ' + t('nativeScope')) : null,
+        !editing && snapshot.failures.length ? h('p', { className: 'dr-hint' }, t('catalogPartial')) : null,
+        !editing && snapshot.status === 'error' ? h('p', { className: 'dr-hint' }, t(snapshot.errorCode === 'catalog/timeout' ? 'catalogTimeout' : 'catalogFailed')) : null);
+    }
+    function CandidateHealth({ row, snapshot, t }) {
+      if (!row.model || !row.provider) return null;
+      const health = snapshot.health;
+      const auth = health?.authorization === 'allowlist'
+        ? onAllowlist(health, row) ? 'routeAllowed' : 'routeDenied'
+        : health?.authorization === 'parent-only' ? 'routeParent' : 'routeUnknown';
+      const model = snapshot.groups.find(group => group.id === row.provider)?.models.find(item => item.id === row.model);
+      const match = snapshot.status !== 'ready' || snapshot.failures.some(failure => failure.id === row.provider) ? 'routeUnchecked'
+        : !model ? 'routeAbsent' : row.effort === '' ? 'routePendingEffort'
+        : catalogEfforts(model, t).some(option => option.id === row.effort) ? 'routeMatch' : 'routeEffort';
+      return h('span', { className: cx('dr-hint', (auth === 'routeDenied' || match === 'routeEffort') && 'dr-text-error'),
+        'data-route-check': row.id }, t(match), ' · ', t(auth));
+    }
+    function ModelRow({ row, snapshot, isDefault, disabled, t, onOpen, onDefault }) {
       return h('div', { className: 'dr-row' },
         h('button', { type: 'button', className: cx('dr-star', isDefault && 'on'), 'aria-label': t('setDefault') + ' · ' + (row.name || row.id), 'aria-pressed': !!isDefault, disabled: !!disabled, onClick: onDefault }, icon(isDefault ? 'starFilled' : 'star', null, isDefault)),
         h('button', { type: 'button', className: 'dr-row-main', 'data-candidate': row.id, onClick: onOpen },
           h('span', { className: 'dr-row-name' }, h('span', null, row.name || row.id), isDefault ? h('span', { className: 'dr-tag' }, t('defaultBadge')) : null),
           h('span', { className: 'dr-row-meta' }, routeLabel(row, t) || t('chooseModelPlaceholder')),
+          h(CandidateHealth, { row, snapshot, t }),
           row.description ? h('span', { className: 'dr-row-desc' }, row.description) : null),
         icon('chevron', 'dr-row-chevron'));
     }
-    function ModelEditor({ editor, catalog, ui, t, state, editing, row, index, disabled }) {
-      const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
+    function ModelEditor({ editor, catalog, catalogState, ui, t, state, editing, row, index, disabled }) {
       const viewToken = editor.viewToken();
       const { isNew } = editing;
       const isDefault = row.id === state.draft.defaultCandidateId;
@@ -1038,6 +1125,7 @@ window.__ModuleLoader__.load({
           h('p', { className: 'dr-hint' }, t('editorScope')),
           h('p', { className: 'dr-hint' }, t('autosave'))),
         h(CatalogPanel, { catalog, state: catalogState, blocked: disabled, t }),
+        h(CandidateHealth, { row, snapshot: catalogState, t }),
         h('div', { className: 'dr-field' },
           h('span', null, t('chooseModel')),
           h('select', { className: 'dr-input', 'aria-label': t('chooseModel'), disabled: disabled || catalogState.status !== 'ready', value: row.model ? modelKey(row) : '',
@@ -1072,6 +1160,7 @@ window.__ModuleLoader__.load({
     const fieldsDisabled = state => state.status !== 'ready' || !state.writable || state.saving || state.reloading || state.connectionReset ||
       state.receiptUnverified || state.invalidSource || state.conflicted || state.renamePending;
     function MainPage({ editor, catalog, ui, t, state }) {
+      const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
       const viewToken = editor.viewToken();
       const disabled = fieldsDisabled(state);
       const configSet = state.configSet;
@@ -1103,9 +1192,9 @@ window.__ModuleLoader__.load({
       };
       const statusBlock = h(SaveStatus, { editor, state, t });
       const models = editingRow
-        ? h(ModelEditor, { editor, catalog, ui, t, state, editing, row: editingRow, index: editingIndex, disabled })
+        ? h(ModelEditor, { editor, catalog, catalogState, ui, t, state, editing, row: editingRow, index: editingIndex, disabled })
         : rows.length
-          ? h('div', { className: 'dr-list' }, rows.map(row => h(ModelRow, { key: row.id, row, isDefault: row.id === state.draft.defaultCandidateId, disabled, t, onOpen: () => { if (editor.matchesView(viewToken, false)) ui.open(row, configSet.activeConfigId); }, onDefault: makeDefault(row.id) })))
+          ? h('div', { className: 'dr-list' }, rows.map(row => h(ModelRow, { key: row.id, row, snapshot: catalogState, isDefault: row.id === state.draft.defaultCandidateId, disabled, t, onOpen: () => { if (editor.matchesView(viewToken, false)) ui.open(row, configSet.activeConfigId); }, onDefault: makeDefault(row.id) })))
           : h('div', { className: 'dr-empty' },
               h('p', { className: 'dr-empty-title' }, t('noCandidates')),
               h('p', { className: 'dr-hint' }, t('noCandidatesHelp')),
@@ -1118,7 +1207,8 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dr-switch-row' }, t('enabled'), h(Switch, { checked: !!state.draft.enabled, label: t('enabled'), disabled, onClick: toggle }))),
           h('p', { className: 'dr-desc' }, t('workspaceIntro'))),
         statusBlock,
-        state.status === 'ready' && !state.draft.enabled ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
+        h(HealthPanel, { catalog, snapshot: catalogState, state, editing: !!editingRow, t }),
+        state.status === 'ready' && !state.invalidSource && !state.dirty && !state.receiptUnverified && !state.connectionReset && !state.draft.enabled && catalogState.health?.enabled === false ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
         state.invalidSource ? null : h('section', { className: 'dr-sec' },
           h('div', { className: 'dr-preset-select' },
             h('h3', { className: 'dr-sec-title' }, t('activeConfig')),
@@ -1138,6 +1228,7 @@ window.__ModuleLoader__.load({
           models),
         h('footer', { className: 'dr-footer' },
           h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('advanced') }, t('advancedLink'), icon('chevron'))),
+          h('p', { className: 'dr-hint' }, t('routingScope')),
           h('p', { className: 'dr-hint' }, t('sessionToolHint')),
           h('p', { className: 'dr-hint' }, t('authority')),
           h('p', { className: 'dr-hint' }, t('executionEvidence'))));
@@ -1278,7 +1369,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, key }, summary)), 'delegation-router: ' + name);
       }
     }
-    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote.settings', 'remote.models'], apply,
+    return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote:settings', 'remote:models'], apply,
       catalogRemoteDescriptors, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, effortKey,
       emptyDraft, projectConfigSet, configSetFrom,
       normalizeAckUi, validDraft, RouterView, RouterSettings, RouterIcon, dictionaries: { zh, en } };

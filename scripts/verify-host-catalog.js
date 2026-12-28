@@ -49,7 +49,8 @@ try {
 
   const provider = {id:'detached-worker',name:'Detached worker'};
   const efforts = [{id:'low',name:'Low'},{id:'high',name:'High'}];
-  const expectedCatalog = {groups:[{...provider,models:[{id:'worker',name:'Worker',reasoning:{efforts}}]}],failures:[]};
+  const expectedCatalog = {groups:[{...provider,models:[{id:'worker',name:'Worker',reasoning:{efforts}}]}],failures:[],
+    health:{service:'mounted',configuration:'valid',enabled:false,authorization:'allowlist',allowedRoutes:[{provider:provider.id,model:'worker'}],nativeDefault:{provider:'native',model:'independent'}}};
   let failListProviders = false;
   const fakeLlm = {
     listProviders() {
@@ -67,6 +68,9 @@ try {
 
   host = new Context();
   host.provide('llm',fakeLlm);
+  host.provide('subagentModelSelection',{
+    allowedRoutes:()=>[{provider:provider.id,model:'worker'}],defaultRoute:()=>({provider:'native',model:'independent'})
+  });
   let allowNonOwner = false;
   host.provide('remoteAccess',{decide() { counts.accessDecisions++; return allowNonOwner ? {kind:'allow'} : {kind:'deny',reason:'no-grant'}; }});
   new TypertRegistry(host);
@@ -79,6 +83,7 @@ try {
   const gateway = new TypertGatewayService(host,{});
   class DetachedCatalogReceiver extends Service {
     constructor(ctx) { super(ctx,'delegationRouter'); }
+    manager = {status:()=>({enabled:false})};
     modelCatalog(signal) { counts.businessCalls++; return invokeCatalogRemote(this,signal); }
   }
   const receiver = new DetachedCatalogReceiver(host);

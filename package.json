@@ -1,6 +1,6 @@
 {
   "name": "dsh-delegation-router",
-  "version": "0.17.3",
+  "version": "0.18.0",
   "private": true,
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "delegation",
     "model-routing"
   ],
-  "description": "DSH delegation profiles with exact provider/model/effort, manual editing and in-conversation preview and approved saving; preserves host authorization and the parent model.",
+  "description": "Task-specific model profiles for new text subagents, with host authorization checks, routing diagnostics and first-request verification.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -47,9 +47,9 @@
     "pack": "npm pack --ignore-scripts"
   },
   "peerDependencies": {
-    "@deepseek-ai/cosmokit": "~1.10.0",
-    "@deepseek-ai/cordis": "~4.2.0",
-    "@deepseek-ai/schemastery": "~3.20.0",
+    "@deepseek-ai/cosmokit": "^1.10.0",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/schemastery": "^3.20.0",
     "@deepseek-ai/dsh-tools": ">=0.3.0-rc.2 <1.0.0-0",
     "@deepseek-ai/dsh-subagent": ">=0.3.0-rc.2 <1.0.0-0",
     "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.2 <1.0.0-0"

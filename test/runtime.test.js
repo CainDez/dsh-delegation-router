@@ -51,21 +51,32 @@ test('concurrent starts reserve model capacity before native publication', async
   assert.equal(starts, 2);
 });
 
-test('pending quota is shared across candidate models', async () => {
+test('a pending start on one model does not block another model or lose settlement', async () => {
   const entered = deferred(), release = deferred();
-  const f = fixture({ config: { limits: { maxPendingStarts: 1 } }, invokeNative: async () => { entered.resolve(); await release.promise; return { kind: 'activation', childId: 'child' }; } });
+  const f = fixture({ config: { limits: { maxActivePerModel: 1 } }, invokeNative: async ({ model }) => {
+    if (model === 'model-a') { entered.resolve(); await release.promise; }
+    return { kind: 'activation', childId: 'child-' + model };
+  } });
   const first = f.router.run(f.parent, request({ candidate_id: 'a' }), exec('one'));
   await entered.promise;
-  await assert.rejects(f.router.run(f.parent, request({ candidate_id: 'b' }), exec('two')), { code: 'PENDING_LIMIT' });
-  release.resolve(); await first;
+  const second = await f.router.run(f.parent, request({ candidate_id: 'b' }), exec('two'));
+  assert.equal(second.childId, 'child-model-b');
+  f.router.settle(f.parent.id, second.childId);
+  assert.equal(f.router.pending(), true);
+  release.resolve(); f.router.settle(f.parent.id, (await first).childId);
+  assert.equal(f.router.pending(), false);
+  assert.equal(f.router.runtime.ledger.state(f.parent.id).active.size, 0);
 });
 
-test('creation count survives settlement and cannot be reset by child completion', async () => {
-  const f = fixture({ config: { limits: { maxCreationsPerParent: 1 } } });
-  const result = await f.router.run(f.parent, request(), exec('one'));
-  f.router.settle(f.parent.id, result.childId);
-  await assert.rejects(f.router.run(f.parent, request(), exec('two')), { code: 'CREATION_LIMIT' });
-  assert.equal(f.calls.length, 1);
+test('settled history does not impose a cumulative creation quota or permit replay', async () => {
+  const f = fixture({ config: { limits: { maxActivePerModel: 1 } } });
+  for (let i = 0; i < 65; i++) {
+    const result = await f.router.run(f.parent, request(), exec('call-' + i));
+    f.router.settle(f.parent.id, result.childId);
+  }
+  assert.equal((await f.router.run(f.parent, request(), exec('call-0'))).childId, 'child-1');
+  assert.equal(f.calls.length, 65);
+  assert.equal(f.journal.load().filter(record => record.status === 'settled').length, 65);
 });
 
 test('host authorization is intersected with configured routes', async () => {
@@ -153,7 +164,7 @@ test('ambiguous native return is unknown; definitely-not-started rejection frees
   await assert.rejects(f.router.run(f.parent, request(), exec('one')), { code: 'START_UNKNOWN' });
   await assert.rejects(f.router.run(f.parent, request(), exec('two')), { code: 'RECOVERY_REQUIRED' });
   let first = true;
-  const known = fixture({ config: { limits: { maxPendingStarts: 1, maxActivePerModel: 1 } }, invokeNative: async () => { if (first) { first = false; throw Object.assign(new Error('Denied'), { definitelyNotStarted: true }); } return { kind: 'activation', childId: 'child' }; } });
+  const known = fixture({ config: { limits: { maxActivePerModel: 1 } }, invokeNative: async () => { if (first) { first = false; throw Object.assign(new Error('Denied'), { definitelyNotStarted: true }); } return { kind: 'activation', childId: 'child' }; } });
   await assert.rejects(known.router.run(known.parent, request(), exec('one')));
   await known.router.run(known.parent, request(), exec('two'));
   assert.deepEqual(known.journal.load().map(r => r.status), ['intent', 'rejected', 'intent', 'accepted']);
@@ -173,7 +184,9 @@ test('audit write failure before intent publication never invokes native creatio
   const journal = new MemoryJournal(); journal.append = () => { throw Object.assign(new Error('disk full'), { code: 'AUDIT_IO' }); };
   const f = fixture({ journal });
   await assert.rejects(f.router.run(f.parent, request(), exec('one')), { code: 'AUDIT_IO' });
-  assert.equal(f.calls.length, 0); assert.equal(f.router.runtime.ledger.state(f.parent.id).pending, 0);
+  assert.equal(f.calls.length, 0); assert.equal(f.router.runtime.ledger.state(f.parent.id).active.size, 0);
+  assert.equal(f.router.runtime.ledger.state(f.parent.id).paused, true);
+  await assert.rejects(f.router.run(f.parent, request(), exec('two')), { code: 'RECOVERY_REQUIRED' });
 });
 
 test('an immutable native error cannot prevent unknown settlement or allow another creation', async () => {

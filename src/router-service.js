@@ -48,6 +48,16 @@ const output = {
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }]
 };
 
+// Observability is best-effort. In particular, losing the parent after dispatch
+// must not turn an accepted child into an apparent failure. Authorization and
+// pre-dispatch checks below still read the live route independently.
+function parentEvidence(agent) {
+  try {
+    const route=parentRouteSnapshot(agent);
+    return route.provider && route.model ? route : null;
+  } catch { return null; }
+}
+
 /** Optional, separately mounted per-profile Cordis service; does not configure the parent Agent. */
 export class SubagentRouterService extends Service {
   static inject = ['agents', 'tools', 'llm', 'sessionProjections', 'sessionQuery'];
@@ -93,10 +103,10 @@ export class SubagentRouterService extends Service {
 
   runWithParentEvidence(args,exec) {
     this.assertRoot(exec.agent);
-    const before=parentRouteSnapshot(exec.agent);
+    const before=parentEvidence(exec.agent);
     return this.manager.run(exec.agent,args,exec).then(result => {
-      const after=parentRouteSnapshot(exec.agent);
-      return {...result,parentRouteBefore:before,parentRouteAfter:after,parentRouteUnchanged:JSON.stringify(before)===JSON.stringify(after)};
+      const after=parentEvidence(exec.agent);
+      return {...result,parentRouteBefore:before,parentRouteAfter:after,parentRouteUnchanged:before && after ? JSON.stringify(before)===JSON.stringify(after) : null};
     });
   }
 
@@ -111,6 +121,29 @@ export class SubagentRouterService extends Service {
       nativePresetRouting: false, nativeForkPresetRouting: false, routedForkAvailable: false,
       routedSubagentAvailable: enabled && creationAvailable(spawn) && own('routed_subagent')
     };
+  }
+
+  // Never open the audit journal, preflight a model, or grant a route from a
+  // diagnostic. The caller's captured ToolStep, not the settings page, owns admission.
+  sessionHealth(agent, state, capabilities, readAuthorization) {
+    const blocked = [];
+    if (state.configurationError) blocked.push('INVALID_CONFIG');
+    else if (!state.enabled) blocked.push('ROUTER_DISABLED');
+    if (state.configurationPending && state.switchingBlocked) blocked.push('CONFIG_BUSY');
+    if (this.runtime?.ledger.isPaused(agent.id)) blocked.push('RECOVERY_REQUIRED');
+    if (!capabilities.nativeSubagentAvailable) blocked.push('NATIVE_TOOL_UNAVAILABLE');
+    else if (state.enabled && !capabilities.routedSubagentAvailable) blocked.push('ROUTED_TOOL_UNAVAILABLE');
+    let authorizedCount = null, defaultAuthorized = null;
+    if (state.enabled) {
+      try {
+        const {policy} = this.configuration();
+        const candidates = authorizedCandidateChoices(policy, readAuthorization(agent));
+        authorizedCount = candidates.length;
+        defaultAuthorized = candidates.some(candidate => candidate.id === policy.defaultCandidateId);
+        if (!authorizedCount) blocked.push('NO_AUTHORIZED_CANDIDATES');
+      } catch { blocked.push('AUTHORIZATION_UNAVAILABLE'); }
+    }
+    return { service: 'mounted', authorizedCount, defaultAuthorized, blocked, preflighted: false };
   }
 
   mountRegistry(registry) {
@@ -153,7 +186,7 @@ export class SubagentRouterService extends Service {
       const params=exec.definition?.parameters?.properties;
       for(const key of ['cwd','candidate_id','provider','model','reasoning_effort','policy_revision']) {
         if(!Object.hasOwn(exec.arguments,key))continue;
-        if (key === 'cwd' || key === 'candidate_id' || key === 'policy_revision' || !params?.[key]) return `Unsupported ${exec.name} argument: ${key}; no substitution`;
+        if (!params?.[key]) return `Unsupported ${exec.name} argument: ${key}; no substitution`;
       }
     });
   }
@@ -230,12 +263,17 @@ export class SubagentRouterService extends Service {
     }));
     registry.register(defineTool({
       name:'router_status',
-      description:'Read parent-scoped routing readiness and evidence; does not create, modify or orchestrate Agents. With child_id, inspect an owned child Session request route. selected is intent; accepted is a creation receipt; observed is a request route; settled means activation ended, not task success or verification success. Unknown is unresolved: reconcile, never repeat creation.',
+      description:'Read this step’s tool admission, preset authorization and first-request evidence. No model preflight or Agent creation. With child_id, inspect an owned child’s first request, not subsequent model changes. Unknown is unresolved: inspect before reconciliation, never repeat creation.',
       parameters:{child_id:{type:'string',description:'Optional child Session id returned by routed delegation.'},limit:{type:'integer',description:'Maximum parent-scoped decision cards, 1-100; default 20. Does not open a journal when routing is disabled.'}},output,
       execute:async (args,exec)=>{
         this.assertRoot(exec.agent);
         const state=this.manager.status();
-        const result={...state,...(state.configuredRevision?{policy_revision:state.configuredRevision}:{}),parentRoute:parentRouteSnapshot(exec.agent),...this.capabilities(exec,registry,state.enabled),decisions:await this.manager.decisions(exec.agent,{limit:args.limit}),evidenceLegend:'selected is policy intent; accepted is a creation receipt; observed is a real child request route; settled is lifecycle end, not verification success; unknown must be reconciled, never automatically replayed.'};
+        const capabilities=this.capabilities(exec,registry,state.enabled);
+        const health=this.sessionHealth(exec.agent,state,capabilities,readAuthorization);
+        const result={...state,...(state.configuredRevision?{policy_revision:state.configuredRevision}:{}),
+          parentRoute:parentEvidence(exec.agent),...capabilities,health,
+          decisions:await this.manager.decisions(exec.agent,{limit:args.limit}),
+          evidenceLegend:'selected is policy intent; accepted is a creation receipt; observed is the first child-owned request only. firstRequestMatches is null without evidence. settled is lifecycle end, not verification success; unknown must never be automatically replayed.'};
         if(args.child_id!==undefined) {
           return {...result,childId:args.child_id,observedChildRequestRoute:await readChildRoute(exec.agent,args.child_id,exec.signal)};
         }

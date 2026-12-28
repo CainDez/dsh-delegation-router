@@ -23,7 +23,7 @@ test('the absent entry returns a fresh frozen empty policy and normalizes idempo
   assert.deepEqual(Object.keys(normalized).sort(),['enabled','candidates','defaultCandidateId','limits'].sort());
 });
 test('runtime policy requires candidates and rejects storage fields',()=>{
-  for (const raw of [{}, {enabled:false}, config({schemaVersion:3}), config({schemaVersion:5}), config({configs:[]})]) invalid(()=>normalizePolicy(raw));
+  for (const raw of [{}, {enabled:false}, config({schemaVersion:3}), config({schemaVersion:5}), config({schemaVersion:6}), config({configs:[]})]) invalid(()=>normalizePolicy(raw));
   assert.deepEqual(normalizePolicy({candidates:[]}),normalizePolicy());
   invalid(()=>normalizePolicy({...config(),unexpected:[]}));
 });
@@ -37,7 +37,7 @@ test('enabled configurations require a valid defaultCandidateId and at least one
   assert.equal(normalizePolicy({candidates:[candidate('a')],defaultCandidateId:'a'}).defaultCandidateId,'a');
 });
 test('strict candidate schema rejects unknown keys, malformed text, duplicate ids and fake efforts',()=>{
-  for(const extra of [{unknown:true},{schemaVersion:1},{enabled:'yes'},{candidates:null},{limits:null},{limits:{unknown:1}},{limits:{maxPendingStarts:0}},{limits:{metadataTimeoutMs:1.1}},{limits:{maxCreationsPerParent:Infinity}},{candidates:[candidate('a'),candidate('a')]}]) invalid(()=>normalizePolicy(config(extra)));
+  for(const extra of [{unknown:true},{schemaVersion:1},{enabled:'yes'},{candidates:null},{limits:null},{limits:{unknown:1}},{limits:{maxPendingStarts:1}},{limits:{maxCreationsPerParent:1}},{limits:{maxActivePerModel:0}},{limits:{metadataTimeoutMs:1.1}},{limits:{maxActivePerModel:Infinity}},{candidates:[candidate('a'),candidate('a')]}]) invalid(()=>normalizePolicy(config(extra)));
   for(const extra of [{unknown:1},{id:'bad id'},{id:'-bad'},{name:''},{name:' spaced'},{name:'x'.repeat(121)},{name:'line\nline'},{provider:''},{model:'m'.repeat(201)},{effort:''},{effort:'default'},{effort:undefined},{effort:123},{description:'x'.repeat(1001)},{description:'line\nline'}]) invalid(()=>normalizePolicy(config({candidates:[candidate('a',extra)]})));
   const normalized=normalizePolicy(config({candidates:[candidate('a',{effort:null,description:''})]}));
   assert.equal(normalized.candidates[0].effort,null);assert.equal(normalized.candidates[0].description,'');

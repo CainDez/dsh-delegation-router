@@ -111,8 +111,12 @@ export async function decisionSnapshot(parent,records,{limit=20,readChildRoute,r
     }
     const unknown=record.status==='unknown' || recovered.has(record.decisionId);
     const status=unknown ? 'unknown' : record.status==='intent' ? 'selected' : record.status==='accepted' && observed ? 'observed' : record.status;
+    const selected=routeEvidence(record);
+    const firstRequestMatches=selected && observed
+      ? selected.provider===observed.provider && selected.model===observed.model && selected.effort===observed.effort
+      : null;
     result.push(Object.freeze({decisionId:record.decisionId,policyRevision:record.policyRevision,kind:record.kind,
-      status,selected:routeEvidence(record),accepted:accepted.has(record.decisionId),observed,
+      status,selected,accepted:accepted.has(record.decisionId),observed,firstRequestMatches,
       ...(record.entry ? {entry:record.entry,routingReason:record.routingReason} : {}),
       settled:!unknown && record.status==='settled',unknown,
       ...(typeof record.candidateId==='string'?{candidateId:record.candidateId}:{}),

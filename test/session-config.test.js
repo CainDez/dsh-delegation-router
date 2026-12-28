@@ -6,7 +6,7 @@ import { compileStoredConfig } from './preset-fixture.js';
 const before = { id: 'old', name: 'Old', provider: 'p', model: 'm', effort: 'low' };
 const newProfile = { id: 'new', name: 'Deep', provider: 'q', model: 'reasoner', effort: 'high', description: 'Deliberate on hard tasks' };
 const nonReasoning = { id: 'plain', name: 'Plain', provider: 'p', model: 'plain', effort: null };
-const fixture = () => ({ schemaVersion: 5, enabled: true, limits: { maxActivePerModel: 2 }, activeConfigId: 'active',
+const fixture = () => ({ schemaVersion: 6, enabled: true, limits: { maxActivePerModel: 2 }, activeConfigId: 'active',
   configs: [{ id: 'active', name: 'Active', candidates: [before], defaultCandidateId: 'old' },
     { id: 'other', name: 'Other', candidates: [nonReasoning], defaultCandidateId: 'plain' }] });
 const preview = (candidate = newProfile, extra) => ({ action: 'preview', candidates: [candidate], default_candidate_id: candidate.id, ...extra });
@@ -212,7 +212,7 @@ test('tool can initialize the first preset without changing enablement; missing 
 
 
 test('unsupported storage cannot be inspected, previewed or overwritten', async () => {
-  for (const ui of [{ schemaVersion: 3, candidates: [before] }, { ...fixture(), schemaVersion: 4 }, { ...fixture(), candidates: [] }]) {
+  for (const ui of [{ schemaVersion: 3, candidates: [before] }, { ...fixture(), schemaVersion: 4 }, { ...fixture(), schemaVersion: 5 }, { ...fixture(), candidates: [] }]) {
     const h = harness(ui);
     for (const request of [{ action: 'inspect' }, preview()]) await assert.rejects(h.execute(request), { code: 'INVALID_CONFIG' });
     assert.equal(h.counts('write'), 0); assert.equal(h.counts('approval'), 0); assert.deepEqual(h.state.raw, ui);

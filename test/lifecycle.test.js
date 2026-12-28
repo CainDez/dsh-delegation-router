@@ -90,5 +90,14 @@ test('async decision evidence is bounded, parent-scoped and independent of task 
 test('unknown and unresolved recovered decisions cannot claim settlement',async()=>{
  const records=[{parentId:'root',decisionId:'d',status:'accepted',childId:'child',provider:'p',model:'m'}];
  const [card]=await decisionSnapshot(parent,records,{recovered:new Set(['d']),readChildRoute:async()=>{throw Error('missing');}});
- assert.equal(card.unknown,true);assert.equal(card.settled,false);assert.equal(card.observed,null);
+  assert.equal(card.unknown,true);assert.equal(card.settled,false);assert.equal(card.observed,null);
+  assert.equal(card.firstRequestMatches,null);
+});
+test('first-request matching includes exact effort and ignores subsequent model changes',async()=>{
+  const f=fixture({events:[...events,{...events[0],seq:3,data:{header:{config:{provider:'later',model:'other'}}}}]});
+  const base={parentId:'root',decisionId:'d',childId:'child',provider:'p',model:'m',effort:'low',status:'accepted'};
+  for(const change of [{},{provider:'other'},{model:'other'},{effort:'high'},{effort:null}]){
+    const [card]=await decisionSnapshot(parent,[{...base,...change}],f.readers);
+    assert.equal(card.firstRequestMatches,Object.keys(change).length===0);
+  }
 });

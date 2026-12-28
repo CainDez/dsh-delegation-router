@@ -12,7 +12,8 @@ const idle = () => ({ providers: 0, lists: [], resolved: [], forbidden: [], infe
 const catalogValue = () => ({
   groups: [{ id: 'worker-provider', name: 'Worker provider', models: [{ id: 'worker', name: 'Worker',
     reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } }] }],
-  failures: []
+  failures: [],
+  health: { service: 'mounted', configuration: 'valid', enabled: false, authorization: 'parent-only', allowedRoutes: [], nativeDefault: null }
 });
 const metadata = (provider, model) => ({ provider, id: model, model, inputModalities: ['text'],
   reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } });
@@ -53,8 +54,25 @@ function harness({ providers, list, resolve, listProviders } = {}) {
 }
 
 function remoteHost(llm, principal = { kind: 'owner' }) {
-  return { catalogRemoteError: FakeRemoteError, catalogRequests: new Set(), ctx: { llm, invocation: { peer: { principal } } } };
+  return { catalogRemoteError: FakeRemoteError, catalogRequests: new Set(), manager:{status:()=>({enabled:false})},
+    ctx: { llm, get:()=>undefined, invocation: { peer: { principal } } } };
 }
+
+test('owner health separates authorization, native default and config; no credentials or adapter errors escape', async () => {
+  const {llm,calls}=harness(), host=remoteHost(llm);
+  const selection={allowedRoutes:()=>[{provider:'p',model:'m',apiKey:'private'}],defaultRoute:()=>({provider:'q',model:'n',token:'private'})};
+  host.ctx.get=key=>{assert.equal(key,'subagentModelSelection');return selection;};
+  const inspect=async()=> (await invokeCatalogRemote(host)).health;
+  assert.deepEqual(await inspect(),{service:'mounted',configuration:'valid',enabled:false,authorization:'allowlist',
+    allowedRoutes:[{provider:'p',model:'m'}],nativeDefault:{provider:'q',model:'n'}});
+  selection.allowedRoutes=()=>undefined;
+  assert.equal((await inspect()).authorization,'parent-only');
+  host.manager.status=()=>({enabled:false,configurationError:{message:'private'}});
+  selection.allowedRoutes=()=>{throw Error('private');};
+  selection.defaultRoute=()=>{throw Error('private');};
+  assert.deepEqual(await inspect(),{service:'mounted',configuration:'invalid',enabled:false,authorization:'unavailable',allowedRoutes:[],nativeDefault:null});
+  assert.equal(calls.writes,0);assert.equal(calls.inference,0);
+});
 
 function protocolStub(source) {
   return registerHooks({ resolve(specifier, context, next) {

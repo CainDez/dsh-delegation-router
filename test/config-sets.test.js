@@ -5,7 +5,7 @@ import { compileStoredConfig } from './preset-fixture.js';
 
 const candidate = (id = 'fixed') => ({ id, name: 'Global ' + id, provider: 'provider-' + id, model: 'model-' + id, effort: null, description: 'Global description' });
 const entry = (id = 'one', name = 'One', extra) => ({ id, name, defaultCandidateId: 'fixed', candidates: [candidate()], ...extra });
-const sets = (configs = [entry()]) => ({ schemaVersion: 5, enabled: true, activeConfigId: configs[0]?.id, configs });
+const sets = (configs = [entry()]) => ({ schemaVersion: 6, enabled: true, activeConfigId: configs[0]?.id, configs });
 const invalid = raw => {
   assert.throws(() => normalizeConfigSets(raw), { code: 'INVALID_CONFIG' });
   assert.throws(() => compileStoredConfig(raw), { code: 'INVALID_CONFIG' });
@@ -16,11 +16,20 @@ function frozen(value) {
 
 test('only an absent document initializes empty; old schemas and top-level candidates reject', () => {
   assert.deepEqual(compileStoredConfig(), normalizePolicy());
-  for (const value of [null, {}, [], false, 'text', { schemaVersion: 5 }, { ...sets(), candidates: [] },
-    { schemaVersion: 3, enabled: false, candidates: [] }, { ...sets(), schemaVersion: 4 }, { ...sets(), schemaVersion: undefined }]) invalid(value);
+  assert.equal(normalizeConfigSets().schemaVersion, 6);
+  for (const value of [null, {}, [], false, 'text', { schemaVersion: 6 }, { ...sets(), candidates: [] },
+    { schemaVersion: 3, enabled: false, candidates: [] }, { ...sets(), schemaVersion: 4 }, { ...sets(), schemaVersion: 5 }, { ...sets(), schemaVersion: undefined }]) invalid(value);
+});
+test('v6 only accepts per-model capacity and metadata timeout as routing limits', () => {
+  assert.deepEqual(compileStoredConfig(sets()).limits, { maxActivePerModel: 8, metadataTimeoutMs: 5000 });
+  const limits = { maxActivePerModel: 3, metadataTimeoutMs: 15000 };
+  assert.deepEqual(compileStoredConfig({ ...sets(), limits }).limits, limits);
+  for (const retired of [{ maxPendingStarts: 32 }, { maxCreationsPerParent: 64 }]) {
+    invalid({ ...sets(), limits: { ...limits, ...retired } });
+  }
 });
 const fullEntry = (id = 'one', name = 'One', candidates = [candidate('fixed')], extra) => ({ id, name, candidates, ...extra });
-test('v5 compiles current full profiles independently of sibling presets', () => {
+test('v6 compiles current full profiles independently of sibling presets', () => {
   const first = fullEntry('one', '  手动选择  ', [candidate('shared-id')], { defaultCandidateId: 'shared-id' });
   const second = fullEntry('two', 'Two', [{ ...candidate('shared-id'), model: 'another-model', effort: 'high' }, candidate('only-two')], { defaultCandidateId: 'only-two' });
   const raw = sets([first, second]);
@@ -33,7 +42,7 @@ test('v5 compiles current full profiles independently of sibling presets', () =>
   raw.activeConfigId = 'two'; assert.deepEqual(compileStoredConfig(raw).candidates, second.candidates);
 });
 
-test('v5 requires a local default only for an enabled active preset; every supplied default must be local', () => {
+test('v6 requires a local default only for an enabled active preset; every supplied default must be local', () => {
   const raw = sets([fullEntry('one', 'One', [candidate()], { defaultCandidateId: 'fixed' }), fullEntry('two', 'Two', [])]);
   assert.deepEqual(normalizeConfigSets(raw).configs[1], fullEntry('two', 'Two', []));
   raw.activeConfigId = 'two'; invalid(raw);
@@ -49,7 +58,7 @@ test('v5 requires a local default only for an enabled active preset; every suppl
   assert.equal(compileStoredConfig({ ...raw, enabled: true }).defaultCandidateId, 'only-two');
 });
 
-test('v5 forbids overrides and validates complete inactive profiles without evaluating getters', () => {
+test('v6 forbids overrides and validates complete inactive profiles without evaluating getters', () => {
   const raw = () => sets([fullEntry('one', 'One', [candidate()], { defaultCandidateId: 'fixed' }), fullEntry('two', 'Two', [candidate('other')])]);
   for (const key of ['overrides', 'policy', 'limits', 'enabled', 'provider', 'model', 'effort']) {
     const value = raw(); value.configs[1][key] = undefined; invalid(value);
@@ -64,7 +73,7 @@ test('v5 forbids overrides and validates complete inactive profiles without eval
   invalid(accessor); assert.equal(reads, 0);
 });
 
-test('v5 permits 32 separate 128-profile presets', () => {
+test('v6 permits 32 separate 128-profile presets', () => {
   const candidates = Array.from({ length: 128 }, (_, index) => candidate('candidate-' + index));
   const configs = Array.from({ length: 32 }, (_, index) => fullEntry('preset-' + index, 'Preset ' + index,
     candidates.map(profile => ({ ...profile, name: 'Label ' + index + ' ' + profile.id })), { defaultCandidateId: candidates[index].id }));
@@ -102,7 +111,7 @@ test('strict storage rejects global defaults and per-preset settings', () => {
   for (const key of ['policy', 'candidates', 'provider', 'model', 'effort', 'enabled', 'limits', 'auditFile', 'unknown']) invalid(sets([{ ...entry(), [key]: undefined }]));
   for (const overrides of [null, {}, 'text', Array(1), Array(3).fill({ id: 'fixed', name: 'Repeated' })]) invalid(sets([entry('one', 'One', { overrides })]));
   for (const enabled of [null, 1, 'true']) invalid({ ...sets(), enabled });
-  for (const limits of [{ maxPendingStarts: 0 }, { metadataTimeoutMs: 600001 }]) invalid({ ...sets(), limits });
+  for (const limits of [{ maxActivePerModel: 0 }, { metadataTimeoutMs: 600001 }]) invalid({ ...sets(), limits });
 });
 
 test('descriptor-first validation never evaluates accessors, including inactive profiles', () => {

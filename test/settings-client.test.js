@@ -23,7 +23,7 @@ const native = () => ({ groups: [{ id: 'p', models: [
   { id: 'plain' }
 ] }], failures: [] });
 async function harness(testContext, overrides = {}) {
-  const ui = { schemaVersion: 5, enabled: true, activeConfigId: 'a',
+  const ui = { schemaVersion: 6, enabled: true, activeConfigId: 'a',
     limits: { ...copy(plugin.emptyDraft().limits), maxActivePerModel: 3 }, configs: [
       { id: 'a', name: 'Alpha preset', candidates: [{ id: 'old', name: 'Existing', ...low, description: 'Keep until confirmed' }], defaultCandidateId: 'old' },
       { id: 'b', name: 'Beta preset', candidates: [{ id: 'beta', name: 'Other preset profile', ...high, description: 'Never overwrite' }], defaultCandidateId: 'beta' }
@@ -64,6 +64,110 @@ const page = (nodes, view) => nodes.find(node => node?.props?.['data-router-view
 const backButton = nodes => nodes.find(node => node?.type === 'button' && node.props.className === 'dr-back');
 const findButton = (nodes, key) => nodes.find(node => node?.type === 'button' && node.props.children.includes(t(key)));
 const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); };
+const mountedHealth = () => ({ service: 'mounted', configuration: 'valid', enabled: true, authorization: 'allowlist',
+  allowedRoutes: [{ provider: 'p', model: 'm' }], nativeDefault: { provider: 'other', model: 'native' } });
+const healthText = h => flatten(settings(h).find(row => row?.props?.['data-router-health'])).filter(item => typeof item === 'string').join(' ');
+const check = h => flatten(settings(h).find(row => row?.props?.['data-route-check'] === 'old')).filter(item => typeof item === 'string');
+
+test('only the colon-key owner remote can attest health; native defaults never authorize or change candidates', async context => {
+  const h = await harness(context), before = h.current();
+  h.catalogResponse.health = mountedHealth();
+  await h.catalog.load();
+  assert.equal(h.catalog.getSnapshot().health, undefined);
+  assert.ok(healthText(h).includes(t('serviceUnknown'))); assert.ok(check(h).includes(t('routeUnknown')));
+  const health = mountedHealth(); health.secret = 'not-for-client'; health.allowedRoutes[0].apiKey = 'not-for-client';
+  h.ctx.get = key => {
+    assert.equal(key, 'remote:delegationRouter');
+    return { modelCatalog: async () => ({ ok: true, value: { ...native(), health } }) };
+  };
+  await findButton(settings(h), 'healthRefresh').props.onClick();
+  assert.deepEqual(copy(h.catalog.getSnapshot().health), mountedHealth());
+  for (const label of ['serviceMounted', 'configValid', 'authList', 'nativeScope']) assert.ok(healthText(h).includes(t(label)));
+  assert.ok(healthText(h).includes('other / native')); assert.ok(check(h).includes(t('routeAllowed')));
+  assert.ok(check(h).includes(t('routeMatch')));
+  assert.equal(healthText(h).includes(t('defaultDenied')), false);
+  health.allowedRoutes = [{ provider: 'other', model: 'm' }]; health.nativeDefault = { provider: 'p', model: 'm' };
+  await h.catalog.load(); assert.ok(check(h).includes(t('routeDenied')));
+  assert.ok(healthText(h).includes(t('defaultDenied')));
+  assert.match(settings(h).find(row => row?.props?.['data-router-health']).props.className, /is-error/);
+  for (const authorization of ['parent-only', 'unavailable']) {
+    health.authorization = authorization; health.allowedRoutes = []; await h.catalog.load();
+    assert.equal(healthText(h).includes(t('defaultDenied')), false);
+    assert.ok(check(h).includes(t(authorization === 'parent-only' ? 'routeParent' : 'routeUnknown')));
+    assert.equal(check(h).includes(t('routeAllowed')), false);
+    assert.ok(healthText(h).includes(t(authorization === 'parent-only' ? 'authParent' : 'authUnavailable')));
+  }
+  assert.deepEqual(h.current(), before); assert.equal(h.mutations.length, 0); assert.equal(h.pendingTimers.size, 0);
+});
+
+test('invalid health, stale effort, failed providers and lost connection never report an available route', async context => {
+  const h = await harness(context), before = h.current();
+  let value = { ...native(), health: mountedHealth() };
+  h.ctx.remote.delegationRouter = { modelCatalog: async () => ({ ok: true, value }) };
+  for (const bad of [{ service: 'missing' }, { authorization: 'unknown' }, { allowedRoutes: [] },
+    { allowedRoutes: [{ provider: 'p' }] }, { authorization: 'parent-only' }, { nativeDefault: {} },
+    { allowedRoutes: [...mountedHealth().allowedRoutes, ...mountedHealth().allowedRoutes] }]) {
+    value.health = { ...mountedHealth(), ...bad }; await h.catalog.load();
+    assert.ok(healthText(h).includes(t('serviceUnknown'))); assert.ok(check(h).includes(t('routeUnknown')));
+  }
+  value.health = { ...mountedHealth(), configuration: 'invalid' };
+  value.groups[0].models[0].reasoning.efforts = [{ id: 'high' }];
+  await h.catalog.load(); assert.ok(check(h).includes(t('routeEffort'))); assert.ok(healthText(h).includes(t('configInvalid')));
+  value.groups = []; value.health = { ...mountedHealth(), enabled: false }; await h.catalog.load();
+  assert.ok(check(h).includes(t('routeAbsent'))); assert.ok(healthText(h).includes(t('configMismatch')));
+  value.failures = [{ id: 'p', message: 'sensitive-provider-error' }]; await h.catalog.load();
+  assert.ok(check(h).includes(t('routeUnchecked'))); assert.ok(healthText(h).includes(t('catalogPartial')));
+  assert.doesNotMatch(JSON.stringify(h.catalog.getSnapshot()), /sensitive-provider-error/);
+  const stale = deferred(); h.ctx.remote.delegationRouter.modelCatalog = () => stale.promise;
+  const old = h.catalog.load(); await flush(); assert.equal(h.catalog.getSnapshot().health, undefined);
+  delete h.ctx.remote.delegationRouter; h.catalog.resetConnection(); await h.catalog.inFlight.promise;
+  stale.resolve({ ok: true, value: { ...native(), health: mountedHealth() } }); await old;
+  assert.ok(healthText(h).includes(t('serviceUnknown'))); assert.ok(check(h).includes(t('routeUnknown')));
+  assert.deepEqual(h.current(), before); assert.equal(h.mutations.length, 0);
+});
+
+test('pending model changes do not report an unauthorized default or mistake an empty effort for a mismatch', async context => {
+  const h = await harness(context);
+  const health = mountedHealth();
+  h.ctx.remote.delegationRouter = { modelCatalog: async () => ({ ok: true, value: { ...native(), health } }) };
+  await h.catalog.load();
+  const select = model => h.catalog.select(h.editor, 0, plugin.modelKey({ provider: 'p', model }));
+  assert.ok(select('explicit'));
+  assert.ok(check(h).includes(t('routePendingEffort'))); assert.equal(check(h).includes(t('routeEffort')), false);
+  assert.ok(check(h).includes(t('routeDenied'))); assert.equal(healthText(h).includes(t('defaultDenied')), false);
+  health.allowedRoutes.push({ provider: 'p', model: 'explicit' }); await h.catalog.load();
+  assert.doesNotMatch(settings(h).find(row => row?.props?.['data-route-check'] === 'old').props.className, /dr-text-error/);
+  assert.ok(select('plain')); assert.equal(h.editor.getSnapshot().draft.candidates[0].effort, null);
+  assert.ok(check(h).includes(t('routeMatch'))); assert.equal(h.mutations.length, 0);
+});
+
+test('health checks distinguish pending edits from effective presets and do not trigger writes', async context => {
+  const h = await harness(context);
+  h.ctx.remote.delegationRouter = { modelCatalog: async () => ({ ok: true, value: { ...native(), health: mountedHealth() } }) };
+  await h.catalog.load(); h.editor.edit(next => { next.candidates[0].name = 'Changed'; });
+  await h.catalog.load(); assert.ok(healthText(h).includes(t('configPending')));
+  assert.equal(h.mutations.length, 0); assert.equal(h.pendingTimers.size, 1);
+  await h.flushTimers(); assert.equal(h.mutations.length, 1); assert.ok(healthText(h).includes(t('configValid')));
+  assert.equal(h.mutations[0].ops[0].value.schemaVersion, 6);
+  assert.deepEqual(Object.keys(h.mutations[0].ops[0].value.limits).sort(), ['maxActivePerModel', 'metadataTimeoutMs']);
+  assert.equal(Object.hasOwn(h.mutations[0].ops[0].value, 'health'), false);
+});
+
+test('routing off needs a confirmed service setting and never implies native delegation is disabled', async context => {
+  const h = await harness(context, { value: {}, user: {} });
+  assert.equal(settings(h).includes(t('routingOff')), false);
+  h.ctx.remote.delegationRouter = { modelCatalog: async () => ({ ok: true, value: { ...native(), health: { ...mountedHealth(), enabled: false } } }) };
+  await h.catalog.load(); assert.ok(settings(h).includes(t('routingOff')));
+  for (const key of ['workspaceIntro', 'routingScope', 'executionEvidence']) assert.ok(settings(h).includes(t(key)));
+  for (const locale of Object.values(plugin.dictionaries)) {
+    assert.match(locale.workspaceIntro, /routed_subagent/);
+    assert.match(locale.routingScope, /subagent .*subagent_fork.*(当前步骤之前|before the current step)/);
+    assert.match(locale.executionEvidence, /router_status.*(首条请求|first child request)/);
+    assert.match(locale.nativeScope, /不代表授权|Neither grants authorization/);
+  }
+  assert.equal(h.mutations.length, 0);
+});
+
 function mountPlugin(h, mount) {
   const effects = [], registrations = [], requests = [];
   h.ctx.remote.$mount = request => { requests.push(request); return mount(request); };

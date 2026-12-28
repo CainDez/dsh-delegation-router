@@ -14,7 +14,7 @@ let RouterConfig;
 try { ({ RouterConfig } = await import('../src/ui-config.js')); } finally { hook.deregister(); }
 
 const candidate = (id = 'fast', effort = 'low') => ({ id, name: id, provider: 'p', model: 'm', effort, description: '' });
-const ui = ({ enabled = true, limits, ...preset } = {}) => ({ schemaVersion: 5, enabled, limits, activeConfigId: 'main', configs: [
+const ui = ({ enabled = true, limits, ...preset } = {}) => ({ schemaVersion: 6, enabled, limits, activeConfigId: 'main', configs: [
   { id: 'main', name: 'Main', candidates: [candidate(), candidate('deep', 'high')], defaultCandidateId: 'fast', ...preset }
 ] });
 const invalid = raw => assert.throws(() => compilePluginConfig(raw), { code: 'INVALID_CONFIG' });
@@ -33,11 +33,11 @@ test('native schema exposes only the ui entry and auditFile; ui stays volatile r
 
 test('schema describes fixed candidates and the required schema version', () => {
   assert.match(RouterConfig.dict.ui.meta.description, /候选/);
-  assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /schemaVersion [34]/);
-  assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 5/);
+  assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /schemaVersion [345]/);
+  assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 6/);
   assert.match(RouterConfig.dict.ui.meta.description, /delegation_config/);
   assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /生成草稿|草稿池/);
-  assert.match(RouterConfig.dict.ui.meta.description, /全局共享/);
+  assert.match(RouterConfig.dict.ui.meta.description, /单模型并发上限和元数据超时由所有预设共享/);
   assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /policy|别名/);
 });
 
@@ -55,7 +55,7 @@ test('the absent entry initializes a fresh empty configuration; explicit empty s
 });
 
 test('active preset compiles to the identical exact candidate configuration', () => {
-  const raw = ui({ limits: { maxPendingStarts: 1 } });
+  const raw = ui({ limits: { maxActivePerModel: 1 } });
   const result = compilePluginConfig({ ui: raw });
   assert.deepEqual(result.policy, normalizePolicy({ enabled: true, candidates: raw.configs[0].candidates, defaultCandidateId: 'fast', limits: raw.limits }));
   assert.equal(result.policy.defaultCandidateId, 'fast');
@@ -124,7 +124,7 @@ test('disabled presets do not receive implicit candidates or defaults', () => {
   }
 });
 
-const multi = (activeConfigId = 'first') => ({ schemaVersion: 5, enabled: true,
+const multi = (activeConfigId = 'first') => ({ schemaVersion: 6, enabled: true,
   limits: { maxActivePerModel: 1 }, activeConfigId, configs: [
     { id: 'first', name: '任意预设 First', defaultCandidateId: 'fast', candidates: ui().configs[0].candidates },
     { id: 'second', name: '任意预设 Second', defaultCandidateId: 'deep', candidates: [{ ...candidate(), name: 'Preset-specific name' }, candidate('deep', 'high')] },
@@ -173,7 +173,7 @@ test('invalid inactive presets reject without evaluating getters', () => {
 });
 
 test('inactive edits are live-safe during preparation or active child work', () => {
-  const raw = { ui: { schemaVersion: 5, enabled: true, activeConfigId: 'first', configs: [
+  const raw = { ui: { schemaVersion: 6, enabled: true, activeConfigId: 'first', configs: [
     { id: 'first', name: 'First', candidates: [candidate()], defaultCandidateId: 'fast' },
     { id: 'second', name: 'Second', candidates: [candidate('other', 'high')], defaultCandidateId: 'other' },
   ] }, auditFile: 'C:/global/audit.jsonl' };

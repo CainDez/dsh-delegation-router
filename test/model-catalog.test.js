@@ -204,26 +204,30 @@ test('dispose fences late RPC success and late transport error without notifying
   }
 });
 
-test('native refusal and transport messages stay readable while old options become unselectable', async () => {
+test('native refusals and transport failures report safe diagnostics while old options become unselectable', async () => {
   for (const fail of [async () => ({ ok: false, error: { code: 'native/catalog-unavailable', message: 'original provider detail' } }), async () => { throw Error('original transport detail'); }]) {
     const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
     const before = copy(editor.getSnapshot()); h.setResponse(fail); assert.equal(await catalog.load(), false);
-    assert.match(catalog.getSnapshot().error, /original (provider|transport) detail/); assert.equal(catalog.getSnapshot().groups.length, 0);
+    assert.equal(catalog.getSnapshot().errorCode, 'catalog/unavailable'); assert.equal(catalog.getSnapshot().groups.length, 0);
     assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), false); assert.deepEqual(copy(editor.getSnapshot()), before);
-    assert.ok(page(editor, catalog).some(node => typeof node === 'string' && /original (provider|transport) detail/.test(node)));
+    const nodes = page(editor, catalog);
+    assert.ok(nodes.includes(t('catalogFailed'))); assert.ok(nodes.includes(t('serviceUnknown')));
+    assert.doesNotMatch(JSON.stringify([catalog.getSnapshot(), nodes]), /original (provider|transport) detail/);
     editor.dispose(); catalog.dispose();
   }
 });
 
-test('partial failures preserve exact id/name/message and successful groups remain selectable', async () => {
+test('partial failures retain id and name but redact errors; successful groups remain selectable', async () => {
   const h = harness(configured()), value = nativeCatalog(); value.failures = [{ id: 'failed', name: 'Failed Provider', message: 'original partial diagnostic', extra: 'discard' }];
   h.setResponse(async () => ok(value)); const catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
-  assert.deepEqual(copy(catalog.getSnapshot().failures), [{ id: 'failed', name: 'Failed Provider', message: 'original partial diagnostic' }]);
+  assert.deepEqual(copy(catalog.getSnapshot().failures), [{ id: 'failed', name: 'Failed Provider', message: 'Model catalog unavailable for this provider.' }]);
   assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), true);
   editor.edit(next => Object.assign(next.candidates[0], { provider: 'failed', model: 'retained-model', effort: 'old' }));
   const before = copy(editor.getSnapshot().draft); const nodes = page(editor, catalog);
   assert.ok(nodes.includes(t('catalogUnverified'))); assert.equal(nodes.includes(t('catalogMissing')), false);
-  assert.ok(nodes.includes('Failed Provider (failed): original partial diagnostic')); assert.deepEqual(copy(editor.getSnapshot().draft), before);
+  assert.ok(nodes.includes('Failed Provider (failed)')); assert.ok(nodes.includes(t('catalogPartial')));
+  assert.doesNotMatch(nodes.filter(node => typeof node === 'string').join(' '), /original partial diagnostic/);
+  assert.deepEqual(copy(editor.getSnapshot().draft), before);
   editor.dispose(); catalog.dispose();
 });
 
@@ -237,17 +241,16 @@ test('catalog load, refresh, missing model and effort changes never rewrite save
   editor.dispose(); catalog.dispose();
 });
 
-test('unknown persistent candidate fields stay read-only: original viewable, no selection or save overwrite', async () => {
+test('unknown persistent candidate fields stay read-only: no raw values, selection or save overwrite', async () => {
   const ui = configured(); ui.candidates[0].unknownField = 'preserve';
   const h = harness(ui), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   const state = editor.getSnapshot();
   assert.equal(state.invalidSource, true);
-  assert.deepEqual(copy(state.invalidOriginal), singlePreset(ui));
+  assert.doesNotMatch(JSON.stringify(state), /unknownField/);
   const nodes = page(editor, catalog);
-  // The alert is one sentence (title + reason) next to the untouched original document.
   assert.ok(nodes.some(node => typeof node === 'string' && node.includes(t('invalidSource'))), t('invalidSource'));
   assert.ok(nodes.some(node => node?.props?.role === 'alert'), 'role=alert');
-  assert.ok(nodes.includes(JSON.stringify(singlePreset(ui), null, 2)));
+  assert.doesNotMatch(nodes.filter(node => typeof node === 'string').join(' '), /unknownField/);
   assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), false);
   assert.equal(catalog.setEffort(editor, 0, JSON.stringify('brief')), false);
   assert.equal(editor.edit(next => { next.enabled = true; }), false);
