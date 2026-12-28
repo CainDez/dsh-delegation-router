@@ -1,5 +1,6 @@
 import { fail } from './errors.js';
-const RECORD_FIELDS = new Set(['decisionId','parentId','policyRevision','modelId','candidateId','provider','model','effort','kind','status','time','childId','code','settlement','entry','routingReason']);
+import { isConfigId, isLevel } from './config.js';
+const RECORD_FIELDS = new Set(['decisionId','parentId','policyRevision','modelId','candidateId','provider','model','effort','kind','status','time','childId','code','settlement','entry','routingReason','roleId','level']);
 /** Synchronous reservation transitions are atomic on the host's JS event loop. */
 export class ReservationLedger {
   parents = new Map();
@@ -13,11 +14,13 @@ export class ReservationLedger {
       if (!r || typeof r.decisionId !== 'string' || !r.decisionId || typeof r.parentId !== 'string' || !r.parentId || !Object.hasOwn(transitions,r.status)) fail('AUDIT_CORRUPT', 'Invalid audit record');
       if (typeof r.candidateId !== 'string' || !r.candidateId || r.candidateId.length > 120 || r.kind !== 'subagent' || Object.keys(r).some(key => !RECORD_FIELDS.has(key))) fail('AUDIT_FORMAT_UNSUPPORTED','Invalid fixed-candidate audit record fields');
       if (r.entry === undefined ? r.routingReason !== undefined : !['subagent','subagent_fork'].includes(r.entry) || !['default-candidate','explicit-candidate'].includes(r.routingReason)) fail('AUDIT_FORMAT_UNSUPPORTED','Invalid native routing audit attribution');
+      if ((Object.hasOwn(r,'roleId') || Object.hasOwn(r,'level')) &&
+          (r.entry !== undefined || !isConfigId(r.roleId) || !isLevel(r.level))) fail('AUDIT_FORMAT_UNSUPPORTED','Invalid role-level audit attribution');
       const previous=decisions.get(r.decisionId);
       if (!previous && r.status!=='intent') fail('AUDIT_CORRUPT','Decision history must begin with intent');
       if (previous) {
         if(!transitions[previous.status].has(r.status)) fail('AUDIT_CORRUPT','Invalid audit state transition');
-        for(const field of ['parentId','policyRevision','modelId','provider','model','effort','kind','candidateId','entry','routingReason']) if(previous[field]!==r[field]) fail('AUDIT_CORRUPT','Audit decision identity changed');
+        for(const field of ['parentId','policyRevision','modelId','provider','model','effort','kind','candidateId','entry','routingReason','roleId','level']) if(previous[field]!==r[field]) fail('AUDIT_CORRUPT','Audit decision identity changed');
         if(previous.childId!==undefined && previous.childId!==r.childId && r.status!=='unknown') fail('AUDIT_CORRUPT','Audit child identity changed');
       }
       decisions.set(r.decisionId, r);

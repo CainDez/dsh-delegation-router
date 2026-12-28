@@ -1,5 +1,8 @@
 const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
 const MAX_CONFIGS = 32;
+export const MAX_LEVELS = 8;
+export const isConfigId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(value);
+export const isLevel = value => Number.isSafeInteger(value) && value >= 1 && value <= MAX_LEVELS;
 
 function invalid(message) {
   throw Object.assign(new Error(message), { code: 'INVALID_CONFIG' });
@@ -41,7 +44,7 @@ function keys(value, allowed, label) {
   for (const key of Object.keys(value)) if (!allowed.includes(key)) invalid('Unknown ' + label + ' key: ' + key);
 }
 function configId(value, label) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(value)) invalid('Invalid ' + label);
+  if (!isConfigId(value)) invalid('Invalid ' + label);
   return value;
 }
 function text(value, label, max = 200) {
@@ -73,7 +76,40 @@ function normalizeLimits(raw = {}) {
   });
 }
 
-function profiles({ candidates: rows, defaultCandidateId }, enabled) {
+// Levels are ordinal within a role. Storing an ordered array rather than a
+// second numeric key makes gaps and duplicate ordinals unrepresentable.
+function normalizeRoles(rows, candidateIds) {
+  if (!Array.isArray(rows) || rows.length > 32) invalid('Expected at most 32 roles per preset');
+  const ids = new Set(), names = new Set();
+  return Object.freeze(rows.map(row => {
+    keys(row, ['id', 'name', 'description', 'handoff', 'levels'], 'role');
+    const id = configId(row.id, 'role id');
+    const name = text(row.name, 'role name', 120);
+    if (ids.has(id) || names.has(name.toLowerCase())) invalid('Duplicate role id or name: ' + id);
+    ids.add(id); names.add(name.toLowerCase());
+    const role = { id, name };
+    for (const field of ['description', 'handoff']) {
+      if (row[field] !== undefined) role[field] = row[field] === '' ? '' : text(row[field], 'role ' + field, 500);
+    }
+    if (!Array.isArray(row.levels) || !row.levels.length || row.levels.length > MAX_LEVELS) {
+      invalid(`Role ${id} requires 1–${MAX_LEVELS} levels`);
+    }
+    const labels = new Set();
+    role.levels = Object.freeze(row.levels.map((item, index) => {
+      keys(item, ['name', 'criteria', 'candidateId'], 'role level');
+      const location = `${id} L${index + 1}`;
+      const name = text(item.name, location + ' name', 80);
+      if (labels.has(name.toLowerCase())) invalid('Duplicate level name at ' + location);
+      labels.add(name.toLowerCase());
+      const criteria = text(item.criteria, location + ' criteria', 500);
+      if (!candidateIds.has(item.candidateId)) invalid(location + ' must reference a candidate in the same preset');
+      return Object.freeze({ name, criteria, candidateId: item.candidateId });
+    }));
+    return Object.freeze(role);
+  }));
+}
+
+function profiles({ candidates: rows, defaultCandidateId, roles }, enabled) {
   if (!Array.isArray(rows) || rows.length > 128 || (enabled && !rows.length)) invalid('Invalid candidates list');
   const ids = new Set();
   const candidates = rows.map(candidate => {
@@ -89,13 +125,14 @@ function profiles({ candidates: rows, defaultCandidateId }, enabled) {
     return Object.freeze(result);
   });
   if ((enabled || defaultCandidateId !== undefined) && !ids.has(defaultCandidateId)) invalid('defaultCandidateId must explicitly reference a candidate id');
-  return { candidates: Object.freeze(candidates), ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) };
+  return { candidates: Object.freeze(candidates), ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }),
+    ...(roles === undefined ? {} : { roles: normalizeRoles(roles, ids) }) };
 }
 
 // Runtime policy is a projection, never a second storage schema.
 export function normalizePolicy(raw = { candidates: [] }) {
   safeData(raw);
-  keys(raw, ['enabled', 'candidates', 'defaultCandidateId', 'limits'], 'policy');
+  keys(raw, ['enabled', 'candidates', 'defaultCandidateId', 'roles', 'limits'], 'policy');
   const { enabled = false } = raw;
   if (typeof enabled !== 'boolean') invalid('Invalid enabled');
   return Object.freeze({ enabled, ...profiles(raw, enabled), limits: normalizeLimits(raw.limits) });
@@ -114,7 +151,7 @@ function namedConfigs(raw) {
   if (typeof enabled !== 'boolean') invalid('Invalid enabled');
   const ids = new Set(), names = new Set();
   const configs = raw.configs.map(entry => {
-    keys(entry, ['id', 'name', 'defaultCandidateId', 'candidates'], 'configuration preset');
+    keys(entry, ['id', 'name', 'defaultCandidateId', 'candidates', 'roles'], 'configuration preset');
     const id = configId(entry.id, 'configuration id'), name = configName(entry.name);
     if (ids.has(id)) invalid('Duplicate configuration id: ' + id);
     if (names.has(name.toLowerCase())) invalid('Duplicate configuration name: ' + name);
@@ -131,8 +168,9 @@ export function normalizeConfigSets(raw = initialConfig()) {
 }
 
 function activePolicy({ enabled, limits, activeConfigId, configs }) {
-  const { candidates, defaultCandidateId } = configs.find(entry => entry.id === activeConfigId);
-  return Object.freeze({ enabled, candidates, ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }), limits });
+  const { candidates, defaultCandidateId, roles } = configs.find(entry => entry.id === activeConfigId);
+  return Object.freeze({ enabled, candidates, ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }),
+    ...(roles === undefined ? {} : { roles }), limits });
 }
 
 export function compilePluginConfig(raw = {}) {

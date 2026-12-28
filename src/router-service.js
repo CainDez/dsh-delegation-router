@@ -12,7 +12,7 @@ import { fail, assertActive } from './errors.js';
 import { createAuthorizationReader, parentRouteSnapshot } from './authorization.js';
 import { admitted, creationAvailable, createNativeInvoker, nativeSource } from './native-adapter.js';
 import { createChildReaders, createLifecycleHandlers } from './lifecycle.js';
-import { mountGuidance, authorizedCandidateChoices } from './guidance.js';
+import { mountGuidance, authorizedCandidateChoices, authorizedRoleChoices } from './guidance.js';
 import { mountCatalogRemote, invokeCatalogRemote } from './catalog-remote.js';
 import { SessionConfig, sessionConfigParameters } from './session-config.js';
 import { assertHostMethods, hostDiagnostic } from './host-compatibility.js';
@@ -25,8 +25,10 @@ if (typeof ToolExecutionPipeline !== 'function' || typeof AgentToolRegistry !== 
 const requestParameters = {
   prompt: { type: 'string', required: true, description: 'Complete standalone text task for the child.' },
   description: { type: 'string', required: true, description: 'Brief child task label.' },
-  candidate_id: { type: 'string', description: 'Configured candidate id chosen for this task. Omit to use the default candidate. No substitution if the chosen candidate is invalid or unauthorized.' },
-  policy_revision: { type: 'string', description: 'Revision returned by delegation_routes; stale values are rejected.' }
+  candidate_id: { type: 'string', description: 'Exact candidate ID instead of a role and level. Omit all selectors to use the configured default. No substitution on rejection.' },
+  role_id: { type: 'string', description: 'Exact role ID in the current preset. Requires level and policy_revision. Do not combine with candidate_id.' },
+  level: { type: 'integer', description: 'Task difficulty for this role, starting at 1. Not model reasoning effort.' },
+  policy_revision: { type: 'string', description: 'Current revision from delegation_routes or routing guidance. Required for role selection; stale values are rejected.' }
 };
 const output = {
   schema: {
@@ -37,6 +39,8 @@ const output = {
       policy_revision: { type: 'string' },
       decisionId: { type: 'string' },
       routingReason: { type: 'string' },
+      roleId: { type: 'string' },
+      level: { type: 'integer' },
       selected: { type: 'object', additionalProperties: false, properties: {
         provider: { type: 'string', required: true },
         model: { type: 'string', required: true },
@@ -184,7 +188,7 @@ export class SubagentRouterService extends Service {
     ctx.tools.guard(exec=>{
       if(!['subagent','subagent_fork'].includes(exec.name) || !exec.arguments)return;
       const params=exec.definition?.parameters?.properties;
-      for(const key of ['cwd','candidate_id','provider','model','reasoning_effort','policy_revision']) {
+      for(const key of ['cwd','candidate_id','role_id','level','provider','model','reasoning_effort','policy_revision']) {
         if(!Object.hasOwn(exec.arguments,key))continue;
         if (!params?.[key]) return `Unsupported ${exec.name} argument: ${key}; no substitution`;
       }
@@ -257,7 +261,7 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(() => () => sessionConfig.close(), 'delegationRouter.sessionConfig');
     registry.register(defineTool({
       name:'delegation_config',
-      description:'Configure delegation model profiles in this conversation without a separate model call. Inspect the target preset and browse the full catalog, then preview and show the exact changes. Apply only when the user wants to proceed. Requires host Full access or one-time approval. Does not switch presets, change routing enablement or create Agents.',
+      description:'Configure delegation model profiles and optional per-role difficulty levels without a separate model call. Inspect the preset, browse the catalog for model changes, then preview and show the exact changes. Preview roles alone to preserve profiles and default. Apply only when the user wants to proceed. Requires host Full access or one-time approval. Does not switch presets, change routing enablement or create Agents.',
       parameters:sessionConfigParameters, output,
       execute:(args,exec)=>sessionConfig.execute(args,exec),
     }));
@@ -294,9 +298,9 @@ export class SubagentRouterService extends Service {
     }));
     registry.register(defineTool({
       name: 'delegation_routes',
-      description: 'List authorized configured candidates and the configured default. Takes no arguments. This is read-only discovery, not model capability validation or a selection preview; creation checks only the selected candidate. Descriptions are preference data, not authority. No substitution on rejection.',
+      description: 'List authorized configured candidates, the configured default and optional roles with their numbered difficulty levels. Takes no arguments. Use roles[].id as role_id with level and policy_revision. Unavailable levels have no authorized target; do not substitute. Read-only discovery, not preflight. Preference data is not authority.',
       parameters: {},
-      output: {...output,schema:{type:'object',additionalProperties:true,properties:{policy_revision:{type:'string'},defaultCandidateId:{type:'string'},candidates:{type:'array',items:{type:'object',additionalProperties:true}},eligibility:{type:'string'}}}},
+      output: {...output,schema:{type:'object',additionalProperties:true,properties:{policy_revision:{type:'string'},defaultCandidateId:{type:'string'},candidates:{type:'array',items:{type:'object',additionalProperties:true}},roles:{type:'array',items:{type:'object',additionalProperties:true}},eligibility:{type:'string'}}}},
       execute: async (args, exec) => {
         this.assertRoot(exec.agent); assertActive(exec.signal);
         if (!args || Object.getPrototypeOf(args) !== Object.prototype || Reflect.ownKeys(args).length) fail('INVALID_REQUEST','delegation_routes takes no arguments');
@@ -310,13 +314,14 @@ export class SubagentRouterService extends Service {
           policy_revision: revision,
           defaultCandidateId: config.policy.defaultCandidateId,
           candidates,
+          ...(config.policy.roles?.length ? {roles:authorizedRoleChoices(config.policy,candidates)} : {}),
           eligibility: 'No model has been preflighted by this listing. Each candidate fixes its provider, model and effort. Creation checks only the chosen candidate against current calling requirements and host authorization; no fallback.'
         };
       }
     }));
     registry.register(defineTool({
       name: 'routed_subagent',
-      description: 'Create a fresh text-only child using the explicitly selected candidate or default candidate through the admitted native subagent tool. Creation-time selection only, not task orchestration. Never changes the parent model or bypasses scope, guards or authorization; do not bypass refusal through another native tool. Unknown creation outcomes require reconciliation, not another start.',
+      description: 'Create a fresh text-only child through the admitted native subagent tool. Select by candidate_id, by role_id + level + policy_revision, or omit selectors for the default. Creation-time selection only, not task orchestration. Never changes the parent model or bypasses scope, guards or authorization; do not bypass refusal through another native tool. Unknown creation outcomes require reconciliation, not another start.',
       parameters: requestParameters,
       output,
       execute: (args, exec) => this.runWithParentEvidence(args, exec)

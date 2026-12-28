@@ -118,6 +118,7 @@ export async function decisionSnapshot(parent,records,{limit=20,readChildRoute,r
     result.push(Object.freeze({decisionId:record.decisionId,policyRevision:record.policyRevision,kind:record.kind,
       status,selected,accepted:accepted.has(record.decisionId),observed,firstRequestMatches,
       ...(record.entry ? {entry:record.entry,routingReason:record.routingReason} : {}),
+      ...(record.roleId ? {roleId:record.roleId,level:record.level,routingReason:'role-level'} : {}),
       settled:!unknown && record.status==='settled',unknown,
       ...(typeof record.candidateId==='string'?{candidateId:record.candidateId}:{}),
       ...(typeof record.childId==='string'?{childId:record.childId}:{}),

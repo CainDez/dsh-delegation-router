@@ -9,7 +9,7 @@ const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const CATALOG_PAGE = 50;
 const ACTION_FIELDS = {
   inspect: ['preset_id'], catalog: ['provider', 'query', 'offset'],
-  preview: ['preset_id', 'candidates', 'default_candidate_id'], apply: ['preview_id'],
+  preview: ['preset_id', 'candidates', 'default_candidate_id', 'roles'], apply: ['preview_id'],
 };
 
 const candidateFields = {
@@ -19,15 +19,34 @@ const candidateFields = {
   description: { type: 'string' },
 };
 
+// DSH's defineTool DSL rejects JSON Schema length, pattern and item limits.
+// normalizeConfigSets enforces them on the complete resulting preset.
+const roleLevelFields = {
+  name: { type: 'string', required: true, description: 'Unique level name within this role, 1–80 characters.' },
+  criteria: { type: 'string', required: true, description: 'How to identify this difficulty, 1–500 characters.' },
+  candidateId: { type: 'string', required: true, description: 'Exact candidate ID in the resulting target preset.' },
+};
+
+const roleFields = {
+  id: { type: 'string', required: true, description: 'Stable ID, 1–120 ASCII letters, digits or ._-; start with a letter or digit.' },
+  name: { type: 'string', required: true, description: 'Unique role name within this preset, 1–120 characters.' },
+  description: { type: 'string', description: 'Scope of this role, up to 500 characters.' },
+  handoff: { type: 'string', description: 'Escalation or handoff guidance, up to 500 characters.' },
+  levels: { type: 'array', required: true, description: '1–8 levels ordered by increasing difficulty. Use just one if undivided.',
+    items: { type: 'object', additionalProperties: false, properties: roleLevelFields } },
+};
+
 export const sessionConfigParameters = {
   action: { type: 'string', required: true, enum: Object.keys(ACTION_FIELDS) },
   preset_id: { type: 'string', description: 'inspect/preview: exact preset ID; defaults to the active preset.' },
   provider: { type: 'string', description: 'catalog: optional exact provider ID.' },
   query: { type: 'string', description: 'catalog: optional case-insensitive model ID/name search. Omit filters to read the full host catalog.' },
   offset: { type: 'integer', description: 'catalog: continue at nextOffset, if returned.' },
-  candidates: { type: 'array', description: 'preview: complete replacement list; omitted existing IDs will be removed. Retain existing IDs for edits.',
+  candidates: { type: 'array', description: 'preview: complete replacement list; retain IDs for edits, omitted IDs are removed. Send with default_candidate_id, or omit both to keep them.',
     items: { type: 'object', additionalProperties: false, properties: candidateFields } },
-  default_candidate_id: { oneOf: [{ type: 'string' }, { type: 'null' }], description: 'preview: explicitly send a local candidate ID, or null to clear when allowed.' },
+  default_candidate_id: { oneOf: [{ type: 'string' }, { type: 'null' }], description: 'preview: when replacing candidates, send a local candidate ID, or null to clear when allowed.' },
+  roles: { type: 'array', description: 'preview: complete replacement of this preset’s role mappings (up to 32). Omit to retain existing mappings, or use [] to clear. May be sent alone.',
+    items: { type: 'object', additionalProperties: false, properties: roleFields } },
   preview_id: { type: 'string', description: 'apply: exact unexpired preview ID from this conversation; requires Full access or one-time approval.' },
 };
 
@@ -43,9 +62,16 @@ function requestOf(args) {
     }
   }
   if (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 0)) fail('INVALID_CONFIG_REQUEST', 'Invalid catalog offset.');
-  if (action === 'preview' && (!Array.isArray(args.candidates) || !Object.hasOwn(args, 'default_candidate_id') ||
-    (args.default_candidate_id !== null && typeof args.default_candidate_id !== 'string'))) {
-    fail('INVALID_CONFIG_REQUEST', 'Preview requires a complete candidates list and an explicit default_candidate_id (ID or null).');
+  if (action === 'preview') {
+    const candidates = Object.hasOwn(args, 'candidates'), defaultId = Object.hasOwn(args, 'default_candidate_id');
+    const roles = Object.hasOwn(args, 'roles');
+    if (candidates !== defaultId || (candidates && (!Array.isArray(args.candidates) ||
+      (args.default_candidate_id !== null && typeof args.default_candidate_id !== 'string')))) {
+      fail('INVALID_CONFIG_REQUEST', 'Preview requires candidates and an explicit default_candidate_id (ID or null) together.');
+    }
+    if ((!roles && !candidates) || (roles && !Array.isArray(args.roles))) {
+      fail('INVALID_CONFIG_REQUEST', 'Preview requires a roles array, a candidates/default_candidate_id pair, or both.');
+    }
   }
   if (action === 'apply' && args.preview_id === undefined) fail('INVALID_CONFIG_REQUEST', 'Apply requires the exact preview_id.');
   return args;
@@ -55,6 +81,38 @@ function targetOf(sets, id = sets.activeConfigId) {
   const preset = sets.configs.find(row => row.id === id);
   if (!preset) fail('PRESET_NOT_FOUND', 'The exact preset ID does not exist; no fallback preset was selected.');
   return preset;
+}
+
+function roleChangesOf(before, after) {
+  const old = new Map((before ?? []).map(role => [role.id, role]));
+  const next = new Map((after ?? []).map(role => [role.id, role]));
+  const orderBefore = [...old.keys()], orderAfter = [...next.keys()];
+  const changed = [];
+  for (const [id, role] of next) {
+    const previous = old.get(id);
+    if (!previous || isDeepStrictEqual(previous, role)) continue;
+    const entry = { id };
+    for (const field of ['name', 'description', 'handoff']) {
+      const before = previous[field] ?? null, after = role[field] ?? null;
+      if (before !== after) entry[field] = { before, after };
+      else if (Object.hasOwn(previous, field) !== Object.hasOwn(role, field)) {
+        entry[field] = { before, after, present: { before: Object.hasOwn(previous, field), after: Object.hasOwn(role, field) } };
+      }
+    }
+    const levels = [];
+    for (let index = 0; index < Math.max(previous.levels.length, role.levels.length); index++) {
+      const oldLevel = previous.levels[index] ?? null, newLevel = role.levels[index] ?? null;
+      if (!isDeepStrictEqual(oldLevel, newLevel)) levels.push({ level: index + 1, before: oldLevel, after: newLevel });
+    }
+    if (levels.length) entry.levels = levels;
+    changed.push(entry);
+  }
+  return {
+    added: [...next.values()].filter(role => !old.has(role.id)), changed,
+    removed: [...old.values()].filter(role => !next.has(role.id)),
+    ...(!isDeepStrictEqual(orderBefore, orderAfter) ? { order: { before: orderBefore, after: orderAfter } } : {}),
+    ...((before === undefined) !== (after === undefined) ? { present: { before: before !== undefined, after: after !== undefined } } : {}),
+  };
 }
 
 function changesOf(before, after) {
@@ -68,11 +126,12 @@ function changesOf(before, after) {
     removed: before.candidates.filter(profile => !next.has(profile.id)),
     default: { before: before.defaultCandidateId ?? null, after: after.defaultCandidateId ?? null },
     ...(!isDeepStrictEqual(orderBefore, orderAfter) ? { order: orderAfter } : {}),
+    ...(!isDeepStrictEqual(before.roles, after.roles) ? { roles: roleChangesOf(before.roles, after.roles) } : {}),
   };
 }
 
 async function validateCatalog(llm, candidates, signal) {
-  if (!candidates.length) return;
+  if (!candidates?.length) return;
   const modelIdsByProvider = new Map();
   for (const { provider, model } of candidates) {
     if (!modelIdsByProvider.has(provider)) modelIdsByProvider.set(provider, new Set());
@@ -159,28 +218,37 @@ export class SessionConfig {
       enabled: sets.enabled ?? false, presets: sets.configs.map(({ id, name }) => ({ id, name: name.trim() })), preset: { ...preset, name: title } };
 
     this.#previews.delete(agent);
-    const defaultCandidateId = args.default_candidate_id ?? undefined;
-    const proposed = { id: preset.id, name: preset.name, candidates: args.candidates,
-      ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) };
+    const replaceCandidates = Object.hasOwn(args, 'candidates'), replaceRoles = Object.hasOwn(args, 'roles');
+    const proposed = { ...preset };
+    if (replaceCandidates) {
+      proposed.candidates = args.candidates;
+      if (args.default_candidate_id === null) delete proposed.defaultCandidateId;
+      else proposed.defaultCandidateId = args.default_candidate_id;
+    }
+    if (replaceRoles) proposed.roles = args.roles;
     const next = { ...sets, configs: sets.configs.map(row => row.id === preset.id ? proposed : row) };
-    // Detach the proposed candidates without normalizing unrelated user settings.
+    // Validate the resulting entire preset map (including references) but adopt only the submitted fields.
     const replacement = targetOf(normalizeConfigSets(next), preset.id);
-    proposed.candidates = replacement.candidates;
-    const changes = changesOf(preset, replacement);
+    if (replaceCandidates) proposed.candidates = replacement.candidates;
+    if (replaceRoles) proposed.roles = replacement.roles;
+    const changes = changesOf(preset, proposed);
+    const candidatesChanged = changes.added.length || changes.changed.length || changes.removed.length || changes.order;
+    const defaultChanged = changes.default.before !== changes.default.after;
     const target = { id: preset.id, name: title };
-    if (!changes.added.length && !changes.changed.length && !changes.removed.length && !changes.order && changes.default.before === changes.default.after) {
+    if (!candidatesChanged && !defaultChanged && !changes.roles) {
       return { action: 'preview', state: 'no-change', target, changes };
     }
     const reason = `保存委派预设 ${JSON.stringify(target.name)} (${target.id}) 的一次性变更；不修改其他预设、开关或配额。\n${JSON.stringify(changes)}`;
     if (Buffer.byteLength(reason, 'utf8') > 16384) fail('CONFIG_PREVIEW_TOO_LARGE', 'The exact approval summary is too large. Split the edits into smaller changes.');
     const pending = {};
     this.#previews.set(agent, pending);
-    await validateCatalog(this.llm, replacement.candidates, signal);
+    const candidates = candidatesChanged || defaultChanged ? proposed.candidates : undefined;
+    await validateCatalog(this.llm, candidates, signal);
     this.#admit(exec, signal);
     if (this.#previews.get(agent) !== pending) fail('CONFIG_PREVIEW_STALE', 'A newer preview replaced this request.');
     this.#assertUnchanged(base);
     const id = randomUUID();
-    this.#previews.set(agent, { id, base, reason, target, next, candidates: replacement.candidates, expiresAt: this.now() + PREVIEW_TTL_MS });
+    this.#previews.set(agent, { id, base, reason, target, next, candidates, expiresAt: this.now() + PREVIEW_TTL_MS });
     return { action: 'preview', state: 'not-saved', previewId: id, target, changes, expiresInSeconds: PREVIEW_TTL_MS / 1000 };
   }
 

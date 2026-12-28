@@ -72,7 +72,44 @@ window.__ModuleLoader__.load({
   "managePresetOps": "管理预设",
   "configSetProtected": "当前修改尚未确认，暂时不能管理或切换预设。",
   "presetModels": "当前预设的委派模型",
-  "presetModelsHelp": "routed_subagent 未指定档案时使用星标项。目录匹配不代表获准创建。",
+  "presetModelsHelp": "routed_subagent 既未指定档案也未按职责分级时，使用星标项。目录匹配不代表获准创建。",
+  "roles": "职责与难度",
+  "rolesHelp": "主智能体根据职责和任务难度选级。难度不是模型的推理档位。档案可重复使用，推荐不改变星标或授权。",
+  "rolesEmpty": "按职责和任务难度推荐档案，供主智能体选用。留空时仍可指定档案或使用星标。",
+  "noRoleMapping": "未分配职责",
+  "rolesNeedProfiles": "先在下方添加委派模型，再设置职责。",
+  "addRole": "添加职责",
+  "editRole": "编辑职责",
+  "removeRole": "删除职责",
+  "removeRoleWarning": "将删除此职责下的所有等级，自动保存后无法撤销。",
+  "roleId": "职责 ID",
+  "roleName": "职责名称",
+  "roleDescription": "职责说明（可选）",
+  "roleDescriptionHint": "负责哪些任务，交付什么结果？",
+  "roleHandoff": "升级与交回（可选）",
+  "roleHandoffHint": "何时提升难度或交回主智能体？",
+  "levels": "难度等级",
+  "levelsHelp": "由易到难自动编号；不细分时只保留 L1。删除后，后续等级会依次前移。",
+  "addLevel": "添加等级",
+  "removeLevel": "删除等级",
+  "removeLevelWarning": "删除后，后续等级将依次前移。自动保存后无法撤销。",
+  "levelName": "等级名称",
+  "levelCriteria": "判断条件",
+  "levelCriteriaHint": "哪些任务适合这个等级？",
+  "recommendedProfile": "推荐档案",
+  "chooseProfile": "选择本预设的档案",
+  "profileInUse": "以下等级使用此档案，修改会影响这些推荐。移除前，请先更改推荐或删除对应职责：",
+  "invalidRoles": "每个预设最多设置 32 个职责，须使用数组。",
+  "invalidRoleShape": "职责或等级的字段不符合要求。",
+  "invalidRoleId": "职责 ID 必须唯一，限 1–120 个字符，以英文字母或数字开头，可含点、下划线和连字符。",
+  "invalidRoleName": "请填写职责名称，最多 120 个字符，不含首尾空白或控制符。",
+  "duplicateRole": "同一预设的职责名称不能重复（不区分大小写）。",
+  "invalidRoleNotes": "每项说明最多 500 个字符，不含首尾空白或控制符。",
+  "invalidLevels": "每个职责须有 1–8 个难度等级。",
+  "invalidLevelName": "请填写等级名称，最多 80 个字符，不含首尾空白或控制符。",
+  "duplicateLevel": "同一职责的等级名称不能重复（不区分大小写）。",
+  "invalidCriteria": "请填写判断条件，最多 500 个字符，不含首尾空白或控制符。",
+  "invalidReference": "推荐档案未选择或不存在，请从本预设中选择。",
   "addCandidate": "添加模型",
   "noCandidates": "这个预设还没有委派模型",
   "noCandidatesHelp": "添加后，主智能体才能按档案委派。",
@@ -119,7 +156,7 @@ window.__ModuleLoader__.load({
   "configNameHint": "输入预设名（1–120 个字符）",
   "newConfig": "新建",
   "copyConfig": "复制当前预设",
-  "configSetLimit": "新建沿用当前预设的模型、档位和默认项，但清空分工说明；复制保留全部内容。",
+  "configSetLimit": "新建沿用当前预设的模型、档位和默认项，但清空分工说明和职责；复制保留全部内容。",
   "invalidConfigName": "预设名须为 1–120 个字符，不能含控制符或与其他预设重名（不区分大小写）。",
   "renameConfig": "重命名",
   "switchConfig": "设为当前",
@@ -140,7 +177,7 @@ window.__ModuleLoader__.load({
   "maxActivePerModel": "每模型并发上限（含创建中）",
   "metadataTimeoutMs": "元数据与预检超时（毫秒）",
   "authority": "候选说明仅为选型资料，不授予能力、权限或安排任务。非法提案将被拒绝，不自动换模型。当前创建仅传文本，不转发图片。",
-  "summary": "在设置 → 委派路由 中管理预设、委派模型、配额与超时。",
+  "summary": "在设置 → 委派路由 中管理预设、职责与难度、委派模型、配额与超时。",
   "invalidDraft": "请补全每个候选的名称、唯一 ID、模型和单个档位；启用前必须明确选择有效默认候选。"
     };
     const en = {
@@ -205,7 +242,44 @@ window.__ModuleLoader__.load({
   "managePresetOps": "Manage presets",
   "configSetProtected": "Current changes are not confirmed; presets cannot be managed or switched yet.",
   "presetModels": "Delegation models of the current preset",
-  "presetModelsHelp": "routed_subagent uses the starred profile when none is specified. A catalog match is not authorization.",
+  "presetModelsHelp": "routed_subagent uses the star only when neither a profile nor a role and level are specified. A catalog match is not authorization.",
+  "roles": "Roles and difficulty",
+  "rolesHelp": "The parent agent judges the role and task difficulty, not model effort. Profiles can be reused. Recommendations do not change the star or grant access.",
+  "rolesEmpty": "Recommend profiles by role and task difficulty. Leave this empty to choose profiles directly or use the star.",
+  "noRoleMapping": "No role assigned",
+  "rolesNeedProfiles": "Add a delegation model below before setting up a role.",
+  "addRole": "Add role",
+  "editRole": "Edit role",
+  "removeRole": "Delete role",
+  "removeRoleWarning": "This removes all levels in the role. Automatic saving makes this permanent.",
+  "roleId": "Role ID",
+  "roleName": "Role name",
+  "roleDescription": "Responsibilities (optional)",
+  "roleDescriptionHint": "Which tasks and deliverables does this role cover?",
+  "roleHandoff": "Escalation and handoff (optional)",
+  "roleHandoffHint": "When should work move up a level or return to the parent?",
+  "levels": "Difficulty levels",
+  "levelsHelp": "Levels run from easiest to hardest. Keep just L1 for a single tier. Removing a level renumbers those that follow.",
+  "addLevel": "Add level",
+  "removeLevel": "Delete level",
+  "removeLevelWarning": "Later levels will be renumbered. You cannot undo this after autosave.",
+  "levelName": "Level name",
+  "levelCriteria": "Decision criteria",
+  "levelCriteriaHint": "What makes a task fit this level?",
+  "recommendedProfile": "Recommended profile",
+  "chooseProfile": "Choose a profile from this preset",
+  "profileInUse": "Editing this profile affects the recommendations below. Before removing it, change the recommendations or delete the roles:",
+  "invalidRoles": "Use a list of at most 32 roles per preset.",
+  "invalidRoleShape": "A role or level contains unsupported fields.",
+  "invalidRoleId": "Role IDs must be unique, use 1–120 letters, digits, dots, underscores or hyphens, and start with a letter or digit.",
+  "invalidRoleName": "Enter a role name of 1–120 characters without surrounding whitespace or control characters.",
+  "duplicateRole": "Role names must be unique within this preset (case-insensitive).",
+  "invalidRoleNotes": "Responsibilities and handoff each allow up to 500 characters without surrounding whitespace or control characters.",
+  "invalidLevels": "Each role needs 1–8 difficulty levels.",
+  "invalidLevelName": "Enter a level name of 1–80 characters without surrounding whitespace or control characters.",
+  "duplicateLevel": "Level names must be unique within this role (case-insensitive).",
+  "invalidCriteria": "Enter decision criteria of 1–500 characters without surrounding whitespace or control characters.",
+  "invalidReference": "The recommended profile is missing. Select a profile from this preset.",
   "addCandidate": "Add model",
   "noCandidates": "This preset has no delegation models yet",
   "noCandidatesHelp": "Add one so the parent agent can delegate by profile.",
@@ -252,7 +326,7 @@ window.__ModuleLoader__.load({
   "configNameHint": "Enter a preset name (1–120 characters)",
   "newConfig": "New",
   "copyConfig": "Copy current preset",
-  "configSetLimit": "New keeps the current preset’s models, efforts and default but clears role notes; copy keeps everything.",
+  "configSetLimit": "New keeps the current preset’s models, efforts and default but clears role notes and roles. Copy keeps everything.",
   "invalidConfigName": "Use 1–120 characters without control characters or duplicate names (case-insensitive).",
   "renameConfig": "Rename",
   "switchConfig": "Make current",
@@ -273,18 +347,23 @@ window.__ModuleLoader__.load({
   "maxActivePerModel": "Maximum active children per model (including starts)",
   "metadataTimeoutMs": "Metadata and preflight timeout (milliseconds)",
   "authority": "Candidate descriptions are selection data, not capability, authorization or task assignments. Invalid proposals are rejected without switching models. Creation is text-only and does not forward images.",
-  "summary": "Manage presets, delegation models, quotas and timeouts in Settings → Delegation Router.",
+  "summary": "Manage presets, roles, difficulty levels, delegation models, quotas and timeouts in Settings → Delegation Router.",
   "invalidDraft": "Complete each candidate name, unique ID, model and single effort; explicitly choose a valid default candidate before enabling."
     };
 
     const defaultLimits = { maxActivePerModel: 8, metadataTimeoutMs: 5000 };
     const emptyDraft = () => ({ enabled: false, candidates: [], limits: { ...defaultLimits } });
     const PLUGIN_KEYS = ['ui', 'auditFile'];
-    const UI_KEYS = ['enabled', 'candidates', 'defaultCandidateId', 'limits'];
+    const UI_KEYS = ['enabled', 'candidates', 'defaultCandidateId', 'roles', 'limits'];
     const CANDIDATE_KEYS = ['id', 'name', 'provider', 'model', 'effort', 'description'];
     const LIMIT_KEYS = Object.keys(defaultLimits);
     const CONFIG_SET_KEYS = ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs'];
-    const CONFIG_ROW_KEYS = ['id', 'name', 'defaultCandidateId', 'candidates'];
+    const CONFIG_ROW_KEYS = ['id', 'name', 'defaultCandidateId', 'candidates', 'roles'];
+    const ROLE_KEYS = ['id', 'name', 'description', 'handoff', 'levels'];
+    const LEVEL_KEYS = ['name', 'criteria', 'candidateId'];
+    const MAX_ROLES = 32, MAX_LEVELS = 8, MAX_CANDIDATES = 128;
+    const blankLevel = () => ({ name: '', criteria: '', candidateId: '' });
+    const isBlankLevel = level => !level.name && !level.criteria && !level.candidateId;
     const configName = value => typeof value === 'string' ? value.trim() : '';
     const validConfigName = value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !/[\x00-\x1f\x7f]/.test(value);
 
@@ -307,8 +386,51 @@ window.__ModuleLoader__.load({
       (row.effort === null || validText(row.effort, 200) && row.effort !== 'default') &&
       (row.description === undefined || row.description === '' || validText(row.description, 1000));
     const limitValid = (key, value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= (key === 'metadataTimeoutMs' ? 600000 : 1000000));
+    // Return only a locale key and positions: even a malformed inactive preset
+    // can be diagnosed without exposing values from an unsupported document.
+    const supportedFields = (item, keys) => item && typeof item === 'object' && !Array.isArray(item) && Object.keys(item).every(key => keys.includes(key));
+    function roleIssue(roles, candidateIds) {
+      if (roles === undefined) return;
+      if (!Array.isArray(roles) || roles.length > MAX_ROLES) return { key: 'invalidRoles' };
+      const ids = new Set(), names = new Set();
+      for (const [roleIndex, role] of roles.entries()) {
+        const issue = (key, field, levelIndex) => ({ key, roleIndex, field, levelIndex });
+        if (!supportedFields(role, ROLE_KEYS)) return issue('invalidRoleShape');
+        if (typeof role.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(role.id) || ids.has(role.id)) return issue('invalidRoleId');
+        if (!validText(role.name, 120)) return issue('invalidRoleName', 'name');
+        if (names.has(role.name.toLowerCase())) return issue('duplicateRole', 'name');
+        ids.add(role.id); names.add(role.name.toLowerCase());
+        for (const key of ['description', 'handoff']) {
+          if (role[key] !== undefined && role[key] !== '' && !validText(role[key], 500)) return issue('invalidRoleNotes', key);
+        }
+        if (!Array.isArray(role.levels) || !role.levels.length || role.levels.length > MAX_LEVELS) return issue('invalidLevels');
+        const labels = new Set();
+        for (const [index, level] of role.levels.entries()) {
+          if (!supportedFields(level, LEVEL_KEYS)) return issue('invalidRoleShape', undefined, index);
+          if (!validText(level.name, 80)) return issue('invalidLevelName', 'name', index);
+          if (labels.has(level.name.toLowerCase())) return issue('duplicateLevel', 'name', index);
+          labels.add(level.name.toLowerCase());
+          if (!validText(level.criteria, 500)) return issue('invalidCriteria', 'criteria', index);
+          if (!candidateIds.has(level.candidateId)) return issue('invalidReference', 'candidateId', index);
+        }
+      }
+    }
+    function sourceRoleIssue(ui) {
+      if (ui?.schemaVersion !== 6 || !Array.isArray(ui.configs) || ui.configs.length > 32) return;
+      for (const [presetIndex, row] of ui.configs.entries()) {
+        if (row?.roles === undefined || !Array.isArray(row.candidates) || row.candidates.length > MAX_CANDIDATES) continue;
+        const issue = roleIssue(row.roles, new Set(row.candidates.map(item => item?.id)));
+        if (issue) return { ...issue, presetIndex };
+      }
+    }
+    function profileReferences(draft, id) {
+      return (draft.roles ?? []).flatMap(role => {
+        const levels = role.levels.flatMap((level, index) => level.candidateId === id ? ['L' + (index + 1)] : []);
+        return levels.length ? [(role.name || role.id) + ' · ' + levels.join(', ')] : [];
+      });
+    }
     function validDraft(ui) {
-      if (!Array.isArray(ui.candidates) || ui.candidates.length > 128) return false;
+      if (!Array.isArray(ui.candidates) || ui.candidates.length > MAX_CANDIDATES) return false;
       const limits = ui.limits;
       for (const key of Object.keys(ui)) if (!UI_KEYS.includes(key)) return false;
       if (ui.enabled !== undefined && typeof ui.enabled !== 'boolean') return false;
@@ -323,11 +445,12 @@ window.__ModuleLoader__.load({
         if (!validText(candidate.id,120) || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(candidate.id) || ids.has(candidate.id) || !rowComplete(candidate)) return false;
         ids.add(candidate.id);
       }
-      return (!ui.enabled || ids.has(ui.defaultCandidateId)) && (ui.defaultCandidateId === undefined || ids.has(ui.defaultCandidateId));
+      return (!ui.enabled || ids.has(ui.defaultCandidateId)) && (ui.defaultCandidateId === undefined || ids.has(ui.defaultCandidateId)) && !roleIssue(ui.roles, ids);
     }
     function projectConfigSet(value) {
-      const { candidates, defaultCandidateId } = value.configs.find(row => row.id === value.activeConfigId);
+      const { candidates, defaultCandidateId, roles } = value.configs.find(row => row.id === value.activeConfigId);
       return { enabled: value.enabled ?? false, candidates: clone(candidates), limits: { ...defaultLimits, ...value.limits },
+        ...(roles === undefined ? {} : { roles: clone(roles) }),
         ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }) };
     }
     function validConfigSets(value) {
@@ -340,7 +463,7 @@ window.__ModuleLoader__.load({
             typeof row.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(row.id) || ids.has(row.id) || !validConfigName(row.name)) return false;
         const name = configName(row.name).toLowerCase();
         if (names.has(name) || !validDraft({ enabled: row.id === value.activeConfigId && !!value.enabled,
-          candidates: row.candidates, defaultCandidateId: row.defaultCandidateId, limits: value.limits })) return false;
+          candidates: row.candidates, defaultCandidateId: row.defaultCandidateId, roles: row.roles, limits: value.limits })) return false;
         ids.add(row.id); names.add(name);
       }
       return ids.has(value.activeConfigId);
@@ -594,7 +717,9 @@ window.__ModuleLoader__.load({
         // Unsupported documents may contain credentials. Leave the source in the host form.
         const invalidVersion = Number.isSafeInteger(badDoc?.ui?.schemaVersion) ? badDoc.ui.schemaVersion : undefined;
         const canRenameConfig = this.canRenameConfig();
-        this.snapshot = { revision: this.baseRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.storedDraft(), canManageConfigs: canRenameConfig && !this.renamePending, canRenameConfig, renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: badDoc !== undefined, invalidVersion, auditFile: badDoc === undefined ? this.host?.value?.auditFile : undefined, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
+        this.snapshot = { revision: this.baseRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.storedDraft(), canManageConfigs: canRenameConfig && !this.renamePending, canRenameConfig, renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: badDoc !== undefined, invalidVersion,
+          roleIssue: badDoc !== undefined ? sourceRoleIssue(badDoc?.ui) : roleIssue(this.draft.roles, new Set(this.draft.candidates.map(row => row.id))),
+          auditFile: badDoc === undefined ? this.host?.value?.auditFile : undefined, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
         for (const listener of this.listeners) listener();
       }
       subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
@@ -626,6 +751,7 @@ window.__ModuleLoader__.load({
         next.enabled = this.draft.enabled; next.limits = clone(this.draft.limits);
         const current = next.configs.find(item => item.id === next.activeConfigId);
         current.candidates = clone(this.draft.candidates);
+        if (this.draft.roles === undefined) delete current.roles; else current.roles = clone(this.draft.roles);
         if (this.draft.defaultCandidateId === undefined) delete current.defaultCandidateId; else current.defaultCandidateId = this.draft.defaultCandidateId;
         return next;
       }
@@ -657,7 +783,8 @@ window.__ModuleLoader__.load({
           const source = next.configs.find(row => row.id === next.activeConfigId);
           const candidates = clone(source.candidates);
           if (!copyCurrent) for (const candidate of candidates) candidate.description = '';
-          next.configs.push({ id, name: configName(name), ...(source.defaultCandidateId === undefined ? {} : { defaultCandidateId: source.defaultCandidateId }), candidates });
+          next.configs.push({ id, name: configName(name), ...(source.defaultCandidateId === undefined ? {} : { defaultCandidateId: source.defaultCandidateId }), candidates,
+            ...(source.roles === undefined ? {} : { roles: copyCurrent ? clone(source.roles) : [] }) });
           next.activeConfigId = id;
         });
       }
@@ -685,10 +812,34 @@ window.__ModuleLoader__.load({
           next.configs = next.configs.filter(row => row.id !== id);
         });
       }
+      addRole() {
+        const roles = this.draft.roles ?? [];
+        if (roles.length >= MAX_ROLES || !this.draft.candidates.some(rowComplete)) return false;
+        const original = this.configSet.configs.find(row => row.id === this.configSet.activeConfigId).roles ?? [];
+        const reserved = new Set([...roles, ...original].map(row => row.id));
+        let index = 1; while (reserved.has('role-' + index)) index++;
+        // Never infer a recommendation from the first candidate or the star.
+        return this.edit(next => { (next.roles ??= []).push({ id: 'role-' + index, name: '', levels: [blankLevel()] }); });
+      }
+      discardBlankRole(role) {
+        if (this.composing || !this.draft.roles?.includes(role) || role.name || role.description || role.handoff || !role.levels.every(isBlankLevel)) return;
+        // The public snapshot includes unsaved rows. Only the baseline distinguishes new roles.
+        const original = this.configSet.configs.find(row => row.id === this.configSet.activeConfigId);
+        if (!original.roles?.some(row => row.id === role.id)) this.removeRole(role.id);
+      }
+      removeRole(id) {
+        if (!this.draft.roles?.some(row => row.id === id)) return false;
+        const original = this.configSet.configs.find(row => row.id === this.configSet.activeConfigId);
+        return this.edit(next => {
+          next.roles = next.roles.filter(row => row.id !== id);
+          // Discarding the first unfinished role is a no-op on legacy presets.
+          if (!next.roles.length && original.roles === undefined) delete next.roles;
+        });
+      }
       candidateRows() { return this.draft.candidates; }
       addCandidate() {
         const rows = this.candidateRows();
-        if (rows.length >= 128) return false;
+        if (rows.length >= MAX_CANDIDATES) return false;
         const persisted = configSetFrom(this.host.value, this.t('initialConfig'));
         const original = persisted.configs.find(config => config.id === this.configSet.activeConfigId)?.candidates ?? [];
         const reserved = new Set([...rows, ...original].map(candidate => candidate.id));
@@ -697,12 +848,12 @@ window.__ModuleLoader__.load({
         return this.edit(next => next.candidates.push({ id: 'candidate-' + index, name: '', provider: '', model: '', effort: '', description: '' }));
       }
       removeCandidate(id) {
-        if (!this.candidateRows().some(row => row.id === id)) return false;
+        if (!this.candidateRows().some(row => row.id === id) || profileReferences(this.draft, id).length) return false;
         return this.edit(next => { next.candidates = next.candidates.filter(row => row.id !== id); });
       }
       discardIncompleteCandidate(id) {
         const row = this.candidateRows().find(item => item.id === id);
-        if (!this.editable() || !row || rowComplete(row) || projectConfigSet(this.configSet).candidates.some(item => item.id === id)) return;
+        if (!this.editable() || !row || rowComplete(row) || profileReferences(this.draft, id).length || projectConfigSet(this.configSet).candidates.some(item => item.id === id)) return;
         this.draft = { ...this.draft, candidates: this.candidateRows().filter(item => item.id !== id) };
         this.composing = false;
         this.dirty = stable(this.draft) !== stable(projectConfigSet(this.configSet));
@@ -811,10 +962,8 @@ window.__ModuleLoader__.load({
     }
 
     // ── Settings section ──
-    // The plugin UI is a native settings.section page: one nav row, three
-    // sub-pages, and immediate-commit editing on top of RouterEditor. Every
-    // class is scoped to .dr-root and built on host design tokens, so light
-    // and dark follow the host without probing the theme.
+    // Native settings.section page with one nav row and automatic saving
+    // through RouterEditor. Host design tokens follow light and dark modes.
     const SECTION_ID = 'delegation-router';
     const ICONS = {
       plus: ['M12 5l0 14', 'M5 12l14 0'],
@@ -885,13 +1034,26 @@ window.__ModuleLoader__.load({
       '.dr-star.on { color: var(--dr-accent); }',
       '.dr-row-main { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; padding: 4px 8px; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }',
       '.dr-row-main:hover { background: var(--dr-hover); }',
-      '.dr-row-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }',
+      '.dr-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-weight: 500; }',
       '.dr-row-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
       '.dr-row-meta { color: var(--dr-text-2); font: 12px/1.5 var(--ds-font-family-code, monospace); overflow-wrap: anywhere; }',
       '.dr-row-desc { color: var(--dr-text-2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }',
       '.dr-row-chevron { margin-right: 4px; color: var(--dr-text-3); pointer-events: none; }',
       '.dr-tag { display: inline-flex; align-items: center; flex: none; padding: 0 6px; border-radius: 4px; background: var(--dr-hover); color: var(--dr-text-2); font-size: 12px; line-height: 20px; font-weight: 500; }',
       '.dr-tag-strong { background: color-mix(in srgb, var(--dr-accent) 14%, transparent); color: var(--dr-link); }',
+      '.dr-role-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; padding: 10px 14px; text-align: start; border: 0; background: transparent; overflow-wrap: anywhere; cursor: pointer; }',
+      '.dr-role-content { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }',
+      '.dr-role-row + .dr-role-row, .dr-level { border-top: 1px solid var(--dr-border-soft); }',
+      '.dr-role-row:hover { background: var(--dr-hover); }',
+      '.dr-role-row:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: -3px; }',
+      '.dr-role-title { display: grid; flex: 1 1 124px; min-width: 0; }',
+      '.dr-role-levels { flex: 4 1 290px; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); gap: 8px 12px; }',
+      '.dr-role-cell { display: grid; align-content: start; gap: 2px; min-width: 0; font-size: 13px; }',
+      '.dr-level { display: grid; gap: 8px; padding-top: 10px; min-width: 0; }',
+      '.dr-role-editor, .dr-role-editor .dr-sec-head { min-width: 0; overflow-wrap: anywhere; }',
+      '.dr-role-editor .dr-textarea { min-height: 64px; }',
+      '.dr-role-editor [aria-invalid=true] { border-color: var(--dr-error); }',
+      '.dr-role-editor :focus-visible, .dr-root [data-role-matrix] .dr-btn:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: 2px; }',
       '.dr-empty { display: grid; justify-items: center; gap: 6px; padding: 28px 16px; border: 1px dashed var(--dr-border); border-radius: 12px; text-align: center; }',
       '.dr-empty-title { font-weight: 500; }',
       '.dr-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }',
@@ -966,12 +1128,12 @@ window.__ModuleLoader__.load({
         ICONS[name].map((d, index) => h('path', { key: index, d })));
     }
     function incompleteReason(state) {
-      if (state.draft.candidates.some(row => !rowComplete(row)) || state.draft.candidates.length > 128) return 'incompleteCandidate';
+      if (state.draft.candidates.some(row => !rowComplete(row)) || state.draft.candidates.length > MAX_CANDIDATES) return 'incompleteCandidate';
       const ids = new Set(state.draft.candidates.map(row => row.id));
       if (state.draft.defaultCandidateId !== undefined && !ids.has(state.draft.defaultCandidateId)) return 'incompleteDefault';
       if (state.draft.enabled && state.draft.defaultCandidateId === undefined) return 'incompleteDefault';
       if (LIMIT_KEYS.some(key => !limitValid(key, state.draft.limits?.[key]))) return 'incompleteLimits';
-      return 'invalidDraft';
+      return state.roleIssue?.key ?? 'invalidDraft';
     }
     function statusInfo(editor, state) {
       if (state.status !== 'ready') return { key: state.status === 'loading' ? 'loading' : 'unavailable' };
@@ -993,14 +1155,19 @@ window.__ModuleLoader__.load({
       const status = statusInfo(editor, state);
       const message = t(status.key);
       const showError = state.error && state.error !== message && !state.invalidSource;
+      const issue = state.roleIssue;
+      const issueText = issue && [issue.presetIndex !== undefined && t('activeConfig') + ' #' + (issue.presetIndex + 1),
+        issue.roleIndex !== undefined && t('roles') + ' #' + (issue.roleIndex + 1),
+        issue.levelIndex !== undefined && 'L' + (issue.levelIndex + 1), t(issue.key)].filter(Boolean).join(' · ');
       return h('div', {
         className: cx('dr-status', (state.error || state.invalidSource || state.conflicted) && 'is-error', ['saved', 'autosave'].includes(status.key) && 'is-quiet'),
         'data-autosave': true
       }, h('div', { className: 'dr-status-row' },
         h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' },
-          message, status.reason ? ' ' + t(status.reason) : null)),
+          message, status.reason ? ' ' + (status.reason === issue?.key ? issueText : t(status.reason)) : null)),
         state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, t('invalidSourceTitle') +
           (state.invalidVersion === undefined ? '' : ' (ui.schemaVersion: ' + state.invalidVersion + ')') + ' · ' + t('invalidSource')) : null,
+        issueText && status.reason !== issue.key ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, issueText) : null,
         state.receiptUnverified || state.savedButNotLive || state.error && state.dirty ? h('p', { role: 'status', className: 'dr-hint' }, t('configNotConfirmed')) : null,
         showError ? h('p', { role: 'alert', className: 'dr-hint' }, state.error) : null);
     }
@@ -1014,8 +1181,9 @@ window.__ModuleLoader__.load({
         this.getSnapshot = () => this.snapshot;
       }
       update(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const listener of this.listeners) listener(); }
-      go(view) { this.update({ view, editing: undefined, newName: '', renameId: undefined, renameName: '', deleteId: undefined }); }
-      open(row, presetId) { this.update({ view: 'main', editing: { id: row.id, presetId, isNew: !row.model } }); }
+      go(view) { this.update({ view, editing: undefined, role: undefined, newName: '', renameId: undefined, renameName: '', deleteId: undefined }); }
+      openRole(id, presetId) { this.update({ view: 'role', role: { id, presetId }, editing: undefined }); }
+      open(row, presetId) { this.update({ view: 'main', role: undefined, editing: { id: row.id, presetId, isNew: !row.model } }); }
     }
     function Button({ label, iconName, variant, disabled, ariaLabel, onClick }) {
       return h('button', { type: 'button', className: cx('dr-btn', variant && 'dr-btn-' + variant), disabled: !!disabled, 'aria-label': ariaLabel, onClick }, iconName ? icon(iconName) : null, label);
@@ -1081,11 +1249,13 @@ window.__ModuleLoader__.load({
       return h('span', { className: cx('dr-hint', (auth === 'routeDenied' || match === 'routeEffort') && 'dr-text-error'),
         'data-route-check': row.id }, t(match), ' · ', t(auth));
     }
-    function ModelRow({ row, snapshot, isDefault, disabled, t, onOpen, onDefault }) {
+    function ModelRow({ row, snapshot, isDefault, unmapped, disabled, t, onOpen, onDefault }) {
       return h('div', { className: 'dr-row' },
         h('button', { type: 'button', className: cx('dr-star', isDefault && 'on'), 'aria-label': t('setDefault') + ' · ' + (row.name || row.id), 'aria-pressed': !!isDefault, disabled: !!disabled, onClick: onDefault }, icon(isDefault ? 'starFilled' : 'star', null, isDefault)),
         h('button', { type: 'button', className: 'dr-row-main', 'data-candidate': row.id, onClick: onOpen },
-          h('span', { className: 'dr-row-name' }, h('span', null, row.name || row.id), isDefault ? h('span', { className: 'dr-tag' }, t('defaultBadge')) : null),
+          h('span', { className: 'dr-row-name' }, h('span', null, row.name || row.id),
+            isDefault ? h('span', { className: 'dr-tag' }, t('defaultBadge')) : null,
+            unmapped ? h('span', { className: 'dr-tag' }, t('noRoleMapping')) : null),
           h('span', { className: 'dr-row-meta' }, routeLabel(row, t) || t('chooseModelPlaceholder')),
           h(CandidateHealth, { row, snapshot, t }),
           row.description ? h('span', { className: 'dr-row-desc' }, row.description) : null),
@@ -1095,8 +1265,9 @@ window.__ModuleLoader__.load({
       const viewToken = editor.viewToken();
       const { isNew } = editing;
       const isDefault = row.id === state.draft.defaultCandidateId;
+      const references = profileReferences(state.draft, row.id);
       const dangling = state.draft.defaultCandidateId !== undefined && !state.draft.candidates.some(item => item.id === state.draft.defaultCandidateId);
-      const writable = () => !disabled && editor.matchesView(viewToken);
+      const writable = () => !disabled && ui.getSnapshot().editing === editing && editor.candidateRows()[index]?.id === row.id && editor.matchesView(viewToken);
       const patch = values => { if (writable()) return editor.edit(next => { Object.assign(next.candidates[index], values); }); return false; };
       const composing = value => () => { if (writable()) editor.setComposing(value); };
       const model = catalog?.find(row.provider, row.model);
@@ -1109,7 +1280,7 @@ window.__ModuleLoader__.load({
         if (writable()) editor.discardIncompleteCandidate(row.id);
         ui.update({ editing: undefined });
       };
-      const remove = () => { if (writable() && editor.removeCandidate(row.id)) ui.update({ editing: undefined }); };
+      const remove = () => { if (!references.length && writable() && editor.removeCandidate(row.id)) ui.update({ editing: undefined }); };
       const modelOptions = catalogState.groups.filter(group => group.models.length).map(group => h('optgroup', { key: group.id, label: group.name + ' (' + group.id + ')', disabled: catalogState.failures.some(failure => failure.id === group.id) },
         group.models.map(item => h('option', { key: item.id, value: modelKey({ provider: group.id, model: item.id }), title: group.id + ' / ' + item.id }, item.name === item.id ? item.id : item.name + ' — ' + item.id))));
       const unverified = catalogState.status !== 'ready' || catalogState.failures.some(failure => failure.id === row.provider);
@@ -1124,6 +1295,7 @@ window.__ModuleLoader__.load({
           h('h3', { className: 'dr-editor-title' }, t(isNew ? 'addCandidateTitle' : 'editCandidateTitle')),
           h('p', { className: 'dr-hint' }, t('editorScope')),
           h('p', { className: 'dr-hint' }, t('autosave'))),
+        references.length ? h('p', { role: 'status', className: 'dr-hint' }, t('profileInUse'), ' ', references.join(' / ')) : null,
         h(CatalogPanel, { catalog, state: catalogState, blocked: disabled, t }),
         h(CandidateHealth, { row, snapshot: catalogState, t }),
         h('div', { className: 'dr-field' },
@@ -1153,12 +1325,152 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dr-status-row' }, h('span', { className: 'dr-status-text' }, t('incompleteDefault')),
             h(Button, { label: t('clearDefault'), variant: 'sm', disabled, onClick: () => { if (writable()) editor.edit(next => { next.defaultCandidateId = undefined; }); } }))) : null,
         h('div', { className: 'dr-editor-foot' },
-          h(Button, { label: t('remove'), iconName: 'trash', variant: 'danger', disabled, onClick: remove }),
+          h(Button, { label: t('remove'), iconName: 'trash', variant: 'danger', disabled: disabled || references.length > 0, onClick: remove }),
           h('span', { className: 'dr-hint' }, isDefault ? t('editorDefaultNote') : ''),
           h(Button, { label: t('backToModelList'), variant: 'sm', onClick: backToList })));
     }
-    const fieldsDisabled = state => state.status !== 'ready' || !state.writable || state.saving || state.reloading || state.connectionReset ||
-      state.receiptUnverified || state.invalidSource || state.conflicted || state.renamePending;
+    // Keep focused text fields read-only during a save. A missing receipt after it ends still locks all fields.
+    const textFieldsDisabled = state => state.status !== 'ready' || !state.writable || state.reloading || state.connectionReset ||
+      (state.receiptUnverified && !state.saving) || state.invalidSource || state.conflicted || state.renamePending;
+    const fieldsDisabled = state => state.saving || textFieldsDisabled(state);
+    function RoleMatrix({ editor, ui, state, t }) {
+      const { roles = [], candidates } = state.draft;
+      const profiles = new Map(candidates.map(item => [item.id, item]));
+      const names = new Map();
+      for (const item of candidates) names.set(item.name, (names.get(item.name) || 0) + 1);
+      const viewToken = editor.viewToken(), presetId = state.configSet.activeConfigId, view = ui.getSnapshot();
+      const hasProfiles = candidates.some(rowComplete);
+      const disabled = fieldsDisabled(state) || !hasProfiles || roles.length >= MAX_ROLES;
+      const add = () => {
+        if (!disabled && ui.getSnapshot() === view && editor.matchesView(viewToken) && editor.addRole()) ui.openRole(editor.getSnapshot().draft.roles.at(-1).id, presetId);
+      };
+      const cell = (level, index) => {
+        const profile = profiles.get(level.candidateId);
+        const label = profile ? (profile.name || profile.id) + (names.get(profile.name) > 1 ? ' · ' + profile.id : '') : t('chooseProfile');
+        return h('span', { key: index, className: 'dr-role-cell', title: [level.criteria, profile && routeLabel(profile, t)].filter(Boolean).join(' · ') },
+          h('span', { className: 'dr-hint' }, h('span', { className: 'dr-tag dr-tag-strong' }, 'L' + (index + 1)), ' ', level.name),
+          h('span', { className: profile ? undefined : 'dr-text-error' }, label));
+      };
+      return h('section', { className: 'dr-sec', 'aria-label': t('roles'), 'data-role-matrix': true },
+        h('div', { className: 'dr-sec-head' },
+          h('h3', { className: 'dr-sec-title' }, t('roles'), ' · ' + roles.length + '/' + MAX_ROLES),
+          h(Button, { label: t('addRole'), variant: 'sm', iconName: 'plus', disabled, onClick: add })),
+        h('p', { className: 'dr-hint' }, t(!hasProfiles ? 'rolesNeedProfiles' : !roles.length ? 'rolesEmpty' : 'rolesHelp')),
+        roles.length ? h('div', { className: 'dr-list' }, roles.map(role =>
+          h('button', { key: role.id, type: 'button', className: 'dr-role-row', 'data-role-id': role.id, title: t('editRole'),
+            'aria-label': [t('editRole'), role.name || role.id, t('levels') + ': ' + role.levels.length].join(' · '),
+            onClick: () => { if (ui.getSnapshot() === view && editor.matchesView(viewToken, false)) ui.openRole(role.id, presetId); } },
+            h('span', { className: 'dr-role-content' },
+              h('span', { className: 'dr-role-title' }, h('strong', null, role.name || role.id), role.name ? h('span', { className: 'dr-row-meta' }, role.id) : null),
+              h('span', { className: 'dr-role-levels' }, role.levels.map(cell))),
+            icon('chevron', 'dr-row-chevron')))) : null);
+    }
+    function RolePage({ editor, ui, state, view, role, t }) {
+      const viewToken = editor.viewToken(), selection = view.role;
+      const disabled = fieldsDisabled(state);
+      const writable = () => !disabled && ui.getSnapshot().role === selection && editor.matchesView(viewToken);
+      const currentRole = () => editor.getSnapshot().draft.roles?.find(item => item.id === role.id);
+      const edit = update => {
+        if (!writable() || currentRole()?.levels.length !== role.levels.length) return false;
+        return editor.edit(next => update(next.roles.find(item => item.id === role.id)));
+      };
+      // A level has no persisted ID. Invalidate old position-based handlers
+      // even if removing and adding a level restores the previous length.
+      const changeLevels = update => {
+        if (edit(row => update(row.levels))) ui.openRole(role.id, selection.presetId);
+      };
+      const composing = value => () => { if (writable()) editor.setComposing(value); };
+      const patch = (field, index) => event => {
+        const value = event.target.value;
+        edit(row => { (index === undefined ? row : row.levels[index])[field] = value; });
+      };
+      const issue = state.roleIssue;
+      const invalid = (field, index) => {
+        if (issue?.field !== field) return false;
+        const affected = state.draft.roles[issue.roleIndex];
+        if (issue.key === 'duplicateRole') return index === undefined && affected.name.toLowerCase() === role.name.toLowerCase();
+        if (affected !== role) return false;
+        if (issue.key === 'duplicateLevel') return index !== undefined && role.levels[index].name.toLowerCase() === role.levels[issue.levelIndex].name.toLowerCase();
+        return issue.levelIndex === index;
+      };
+      const fieldLabel = (key, index) => (index === undefined ? '' : 'L' + (index + 1) + ' · ') + t(key);
+      const textField = (key, field, maxLength, index, hint) => {
+        const value = (index === undefined ? role : role.levels[index])[field] ?? '';
+        const errorId = invalid(field, index) ? 'dr-role-error-' + field + '-' + (index ?? 'role') : undefined;
+        return h('label', { className: 'dr-field' }, h('span', null, t(key)),
+          h(hint ? 'textarea' : 'input', { className: cx('dr-input', hint && 'dr-textarea'), rows: hint ? 2 : undefined,
+            'aria-label': fieldLabel(key, index), required: field === 'name' || field === 'criteria', 'aria-invalid': !!errorId, 'aria-describedby': errorId,
+            value, maxLength, disabled: textFieldsDisabled(state), readOnly: state.saving, placeholder: hint ? t(hint) : undefined,
+            onCompositionStart: composing(true), onCompositionEnd: composing(false), onChange: patch(field, index) }),
+          errorId ? h('small', { id: errorId, className: 'dr-hint dr-text-error' }, t(issue.key)) : null);
+      };
+      const profiles = state.draft.candidates;
+      const options = profiles.map(row => h('option', { key: row.id, value: row.id, disabled: !rowComplete(row) },
+        (row.name || row.id) + ' · ' + row.id + ' · ' + routeLabel(row, t)));
+      const preset = state.configSet.configs.find(item => item.id === selection.presetId);
+      const removeControl = index => {
+        const level = role.levels[index];
+        const key = level ? 'removeLevel' : 'removeRole';
+        const target = level ? 'L' + (index + 1) + (level.name ? ' · ' + level.name : '') : role.name || role.id;
+        // Confirmation applies only to the exact draft and ordinal that were
+        // shown. Editing, switching or receiving a host revision disarms it.
+        const fresh = () => writable() && currentRole() === role;
+        const remove = () => {
+          if (!fresh()) return;
+          if (level) changeLevels(items => items.splice(index, 1));
+          else if (editor.removeRole(role.id)) ui.go('main');
+        };
+        const pending = selection.removal;
+        if (pending?.token === viewToken && pending.role === role && pending.index === index) {
+          return h('div', { className: 'dr-sec-actions' },
+            h('span', { className: 'dr-confirm-text', role: 'alert' }, target + ' · ' + t(level ? 'removeLevelWarning' : 'removeRoleWarning')),
+            h(Button, { label: t('confirmDeleteConfig'), ariaLabel: t('confirmDeleteConfig') + ' · ' + target, variant: 'danger', disabled, onClick: remove }),
+            h(Button, { label: t('cancelDeleteConfig'), variant: 'sm',
+              onClick: () => { if (ui.getSnapshot().role === selection) ui.openRole(role.id, selection.presetId); } }));
+        }
+        return h(Button, { label: t(key), ariaLabel: fieldLabel(key, index), iconName: level ? undefined : 'trash', variant: 'danger', disabled,
+          onClick: () => {
+            if (!fresh()) return;
+            if (level && isBlankLevel(level)) remove();
+            else ui.update({ role: { ...selection, removal: { token: viewToken, role, index } } });
+          } });
+      };
+      const back = () => {
+        if (ui.getSnapshot().role !== selection || !editor.matchesView(viewToken, false)) return;
+        if (writable()) editor.discardBlankRole(role);
+        ui.go('main');
+      };
+      return h('div', { className: 'dr-page dr-role-editor', 'data-router-view': 'role' },
+        h(SubHead, { title: t('editRole'), desc: preset.name + ' · ' + t('roleId') + ': ' + role.id, t, onBack: back }),
+        h(SaveStatus, { editor, state, t }),
+        h('section', { className: 'dr-card' },
+          textField('roleName', 'name', 120),
+          h('div', { className: 'dr-grid-2' },
+            textField('roleDescription', 'description', 500, undefined, 'roleDescriptionHint'),
+            textField('roleHandoff', 'handoff', 500, undefined, 'roleHandoffHint'))),
+        h('section', { className: 'dr-card' },
+          h('h3', { className: 'dr-sec-title' }, t('levels'), ' · ' + role.levels.length + '/' + MAX_LEVELS),
+          h('p', { className: 'dr-hint' }, t('levelsHelp')),
+          role.levels.map((level, index) => {
+            const missing = !profiles.some(row => row.id === level.candidateId);
+            const errorId = invalid('candidateId', index) ? 'dr-role-error-profile-' + index : undefined;
+            return h('div', { key: index, className: 'dr-level', role: 'group', 'aria-label': 'L' + (index + 1) },
+              h('div', { className: 'dr-sec-head' },
+                h('h4', { className: 'dr-tag dr-tag-strong' }, 'L' + (index + 1)),
+                role.levels.length > 1 ? removeControl(index) : null),
+              h('div', { className: 'dr-grid-2' },
+                textField('levelName', 'name', 80, index),
+                h('label', { className: 'dr-field' }, h('span', null, t('recommendedProfile')),
+                  h('select', { className: 'dr-input', 'aria-label': fieldLabel('recommendedProfile', index), required: true,
+                    'aria-invalid': missing, 'aria-describedby': errorId, disabled, value: level.candidateId, onChange: patch('candidateId', index) },
+                    missing ? h('option', { value: level.candidateId, disabled: true }, t('chooseProfile')) : null, options),
+                  errorId ? h('small', { id: errorId, className: 'dr-hint dr-text-error' }, t('invalidReference')) : null)),
+              textField('levelCriteria', 'criteria', 500, index, 'levelCriteriaHint'));
+          }),
+          h('div', null, h(Button, { label: t('addLevel'), iconName: 'plus', variant: 'sm', disabled: disabled || role.levels.length >= MAX_LEVELS,
+            onClick: () => { if (role.levels.length < MAX_LEVELS) changeLevels(items => items.push(blankLevel())); } }))),
+        h('div', { className: 'dr-sec-actions' }, removeControl()));
+    }
     function MainPage({ editor, catalog, ui, t, state }) {
       const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
       const viewToken = editor.viewToken();
@@ -1170,7 +1482,7 @@ window.__ModuleLoader__.load({
         ? rows.findIndex(row => row.id === editing.id) : -1;
       const editingRow = editingIndex >= 0 ? rows[editingIndex] : undefined;
       const add = () => {
-        if (disabled || rows.length >= 128 || !editor.matchesView(viewToken) || !editor.addCandidate()) return;
+        if (disabled || rows.length >= MAX_CANDIDATES || !editor.matchesView(viewToken) || !editor.addCandidate()) return;
         const next = editor.candidateRows();
         ui.open(next[next.length - 1], configSet.activeConfigId);
       };
@@ -1191,15 +1503,18 @@ window.__ModuleLoader__.load({
         if (!current.enabled && current.defaultCandidateId !== undefined) editor.edit(next => { delete next.defaultCandidateId; });
       };
       const statusBlock = h(SaveStatus, { editor, state, t });
+      const mapped = state.draft.roles?.length ? new Set(state.draft.roles.flatMap(role => role.levels.map(level => level.candidateId))) : undefined;
       const models = editingRow
         ? h(ModelEditor, { editor, catalog, catalogState, ui, t, state, editing, row: editingRow, index: editingIndex, disabled })
         : rows.length
-          ? h('div', { className: 'dr-list' }, rows.map(row => h(ModelRow, { key: row.id, row, snapshot: catalogState, isDefault: row.id === state.draft.defaultCandidateId, disabled, t, onOpen: () => { if (editor.matchesView(viewToken, false)) ui.open(row, configSet.activeConfigId); }, onDefault: makeDefault(row.id) })))
+          ? h('div', { className: 'dr-list' }, rows.map(row => h(ModelRow, { key: row.id, row, snapshot: catalogState,
+            isDefault: row.id === state.draft.defaultCandidateId, unmapped: mapped && !mapped.has(row.id), disabled, t,
+            onOpen: () => { if (editor.matchesView(viewToken, false)) ui.open(row, configSet.activeConfigId); }, onDefault: makeDefault(row.id) })))
           : h('div', { className: 'dr-empty' },
               h('p', { className: 'dr-empty-title' }, t('noCandidates')),
               h('p', { className: 'dr-hint' }, t('noCandidatesHelp')),
               h('div', { className: 'dr-empty-actions' },
-                h(Button, { label: t('addCandidate'), iconName: 'plus', variant: 'primary', disabled: disabled || rows.length >= 128, onClick: add })));
+                h(Button, { label: t('addCandidate'), iconName: 'plus', variant: 'primary', disabled: disabled || rows.length >= MAX_CANDIDATES, onClick: add })));
       return h('div', { className: 'dr-page', 'data-router-view': 'main' },
         h('header', { className: 'dr-head' },
           h('div', { className: 'dr-head-top' },
@@ -1217,11 +1532,12 @@ window.__ModuleLoader__.load({
               onClick: () => { if (row.id !== configSet.activeConfigId) switchTo(row.id); } }, row.name))),
             h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('presets') }, t('managePresetOps'))),
           h('p', { className: 'dr-hint' }, t('configSwitchHelp'))),
+        !state.invalidSource && !editingRow ? h(RoleMatrix, { editor, ui, state, t }) : null,
         state.invalidSource ? null : h('section', { className: 'dr-sec' },
           h('div', { className: 'dr-sec-head' },
-            h('h3', { className: 'dr-sec-title' }, t('presetModels') + ' · ' + rows.length),
+            h('h3', { className: 'dr-sec-title' }, t('presetModels') + ' · ' + rows.length + '/' + MAX_CANDIDATES),
             !editingRow && rows.length > 0 ? h('div', { className: 'dr-sec-actions' },
-              h(Button, { label: t('addCandidate'), iconName: 'plus', variant: 'primary', disabled: disabled || rows.length >= 128, onClick: add })) : null),
+              h(Button, { label: t('addCandidate'), iconName: 'plus', variant: 'primary', disabled: disabled || rows.length >= MAX_CANDIDATES, onClick: add })) : null),
           h('p', { className: 'dr-hint' }, t('presetModelsHelp')),
           !editingRow && !state.draft.enabled && state.draft.defaultCandidateId !== undefined ? h('div', null,
             h(Button, { label: t('clearDefault'), variant: 'sm', disabled, onClick: clearDefault })) : null,
@@ -1324,7 +1640,10 @@ window.__ModuleLoader__.load({
       const root = React.useRef(null);
       React.useEffect(() => { root.current?.scrollIntoView?.({ block: 'start' }); }, [view.view]);
       const shared = { editor, catalog, ui, t, state, view };
-      const page = view.view === 'presets' ? h(PresetsPage, shared)
+      const role = view.view === 'role' && !state.invalidSource && view.role?.presetId === state.configSet.activeConfigId &&
+        state.draft.roles?.find(item => item.id === view.role.id);
+      const page = role ? h(RolePage, { ...shared, role })
+        : view.view === 'presets' ? h(PresetsPage, shared)
         : view.view === 'advanced' ? h(AdvancedPage, shared)
         : h(MainPage, shared);
       return h('div', { className: 'dr-root', 'data-router-workspace': true, ref: root }, h('style', null, STYLE), page);

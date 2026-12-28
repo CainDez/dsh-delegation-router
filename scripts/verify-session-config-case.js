@@ -38,7 +38,11 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
     sessionProjections:{getProjections(){}},
     on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}},
     events:{dispatch:()=>[]}, async waterfall(_target,event,...args){
-      if(event==='approval/request'){assert.equal(args[0].agent,parent);assert.match(args[0].reason,/configured-model/);return 'allowed-once';}
+      if(event==='approval/request'){
+        assert.equal(args[0].agent,parent);
+        assert.match(args[0].reason,state.writes===0 ? /configured-model/ : /"candidateId":"local-model"/);
+        return 'allowed-once';
+      }
       return args.at(-1)();
     },
   };
@@ -73,5 +77,15 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   assert.equal(receipt.state,'saved'); assert.equal(state.writes,1);
   assert.equal(compilePluginConfig(instance.readConfigSource()).policy.candidates[0].effort,null);
   assert.deepEqual(state.audit.map(([event,data])=>[event,data.outcome]),[['approval/asked',undefined],['approval/decided','rejected'],['approval/asked',undefined],['approval/decided','allowed-once']]);
-  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,detachedProfile:true,deniedWrites:0,approvedWrites:1};
+  const roles=[{id:'lookup',name:'Lookup',levels:[{name:'Single level',criteria:'Known source',candidateId:'local-model'}]}];
+  const before=(await success({action:'inspect'})).preset;
+  preview = await success({action:'preview',roles});
+  assert.equal(preview.state,'not-saved');assert.equal(state.writes,1);
+  assert.deepEqual(preview.changes.roles.added,roles);
+  assert.equal((await success({action:'apply',preview_id:preview.previewId})).state,'saved');
+  assert.equal(state.writes,2);
+  assert.deepEqual((await success({action:'inspect'})).preset,{...before,roles});
+  assert.deepEqual(compilePluginConfig(instance.readConfigSource()).policy.roles,roles);
+  assert.deepEqual(state.audit.slice(-2).map(([event,data])=>[event,data.outcome]),[['approval/asked',undefined],['approval/decided','allowed-once']]);
+  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,rolesOnlyRoundTrip:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
 }

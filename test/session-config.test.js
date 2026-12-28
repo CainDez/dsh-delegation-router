@@ -10,6 +10,8 @@ const fixture = () => ({ schemaVersion: 6, enabled: true, limits: { maxActivePer
   configs: [{ id: 'active', name: 'Active', candidates: [before], defaultCandidateId: 'old' },
     { id: 'other', name: 'Other', candidates: [nonReasoning], defaultCandidateId: 'plain' }] });
 const preview = (candidate = newProfile, extra) => ({ action: 'preview', candidates: [candidate], default_candidate_id: candidate.id, ...extra });
+const role = (candidateId, extra) => ({ id: 'review', name: 'Review', levels: [{ name: 'Routine', criteria: 'Review one file', candidateId }], ...extra });
+const apply = plan => ({ action: 'apply', preview_id: plan.previewId });
 
 function harness(raw = fixture()) {
   const calls = [], agent = {}, copies = structuredClone(raw);
@@ -139,6 +141,157 @@ test('no-change previews never rewrite settings; named inactive writes do not sw
   assert.equal(h.state.raw.activeConfigId, 'active');
   assert.deepEqual(compileStoredConfig(h.state.raw), compileStoredConfig(fixture()));
   assert.deepEqual(h.state.raw.configs[1].candidates, [newProfile]);
+});
+
+test('roles-only writes preserve an inactive preset’s missing star, candidates and raw name without accessing the catalog', async () => {
+  const raw = fixture(); raw.configs[0].roles = [role('old')];
+  const previous = role('plain', { description: 'Previous purpose', handoff: 'Send summary' });
+  const { defaultCandidateId: _unused, ...inactive } = raw.configs[1];
+  raw.configs[1] = { ...inactive, name: ' Other ', candidates: [{ ...nonReasoning, description: undefined }], roles: [previous] };
+  const h = harness(raw);
+  h.llm.listProviders = () => assert.fail('roles-only changes must not require the catalog');
+  const params = { preset_id: 'other' };
+  const snapshot = await h.execute({ action: 'inspect', ...params });
+  assert.deepEqual(snapshot.preset, { ...raw.configs[1], name: 'Other' });
+  const escalated = { name: 'Complex', criteria: 'Review multiple components', candidateId: 'plain' };
+  const nextRole = role('plain', { name: 'Code review', levels: [...previous.levels, escalated] });
+  const roles = structuredClone([nextRole]);
+  const plan = await h.execute({ action: 'preview', ...params, roles });
+  assert.equal(plan.state, 'not-saved');
+  assert.deepEqual(plan.target, { id: 'other', name: 'Other' });
+  assert.deepEqual(h.state.raw, raw); assert.equal(h.counts('write'), 0); assert.equal(h.counts('approval'), 0);
+  assert.deepEqual(plan.changes, { added: [], changed: [], removed: [], default: { before: null, after: null }, roles: {
+    added: [], removed: [], changed: [{ id: 'review', name: { before: 'Review', after: 'Code review' },
+      description: { before: 'Previous purpose', after: null }, handoff: { before: 'Send summary', after: null },
+      levels: [{ level: 2, before: null, after: escalated }] }],
+  } });
+  roles[0].levels[1].criteria = 'Changed after preview'; // The submitted array cannot change the approved write.
+  assert.deepEqual(await h.execute(apply(plan)), { action: 'apply', state: 'saved', target: plan.target, revision: 8 });
+  assert.deepEqual(h.state.raw, { ...raw, configs: [raw.configs[0], { ...raw.configs[1], roles: [nextRole] }] });
+  assert.equal(Object.hasOwn(h.state.raw.configs[1], 'defaultCandidateId'), false);
+  assert.deepEqual(h.calls.map(([tag]) => tag), ['approval', 'write']);
+  assert.deepEqual(JSON.parse(h.calls[0][1].reason.split('\n')[1]), plan.changes);
+  assert.deepEqual((await h.execute({ action: 'inspect', ...params })).preset.roles, [nextRole]);
+  const empty = await h.execute({ action: 'preview', ...params, roles: [] });
+  assert.deepEqual(empty.changes.roles, { added: [], changed: [], removed: [nextRole], order: { before: ['review'], after: [] } });
+  assert.equal((await h.execute(apply(empty))).state, 'saved');
+  assert.deepEqual((await h.execute({ action: 'inspect', ...params })).preset.roles, []);
+  const noChange = await h.execute({ action: 'preview', ...params, roles: [] });
+  assert.equal(noChange.state, 'no-change'); assert.equal(noChange.previewId, undefined);
+  assert.deepEqual(h.state.raw.configs[0], raw.configs[0]); assert.equal(h.counts('metadata'), 0); assert.equal(h.counts('write'), 2);
+});
+
+test('legacy candidate replacement retains roles, rejects dangling references, and permits an explicit joint remap', async () => {
+  const raw = fixture(); raw.configs[0].roles = [role('old')];
+  raw.configs[1].roles = [role('plain')];
+  const h = harness(raw);
+  await assert.rejects(h.execute(preview()), { code: 'INVALID_CONFIG' });
+  assert.equal(h.counts('metadata'), 0); assert.equal(h.counts('write'), 0);
+  const candidate = { ...before, name: 'Renamed profile' };
+  const legacy = await h.execute(preview(candidate));
+  assert.equal(Object.hasOwn(legacy.changes, 'roles'), false);
+  assert.equal((await h.execute(apply(legacy))).state, 'saved');
+  assert.deepEqual(h.state.raw.configs[0], { ...raw.configs[0], candidates: [candidate] });
+  const remapped = role('new');
+  const joint = await h.execute(preview(newProfile, { roles: [remapped] }));
+  assert.deepEqual(joint.changes, { added: [newProfile], changed: [], removed: [candidate], default: { before: 'old', after: 'new' }, order: ['new'],
+    roles: { added: [], removed: [], changed: [{ id: 'review', levels: [{ level: 1, before: role('old').levels[0], after: remapped.levels[0] }] }] },
+  });
+  h.state.effort = 'low';
+  await assert.rejects(h.execute(apply(joint)), { code: 'CONFIG_EFFORT_UNAVAILABLE' });
+  assert.equal(h.counts('write'), 1);
+  h.state.effort = 'high';
+  assert.equal((await h.execute(apply(await h.execute(preview(newProfile, { roles: [remapped] }))))).state, 'saved');
+  assert.deepEqual(h.state.raw.configs, [{ ...raw.configs[0], candidates: [newProfile], defaultCandidateId: 'new', roles: [remapped] }, raw.configs[1]]);
+  assert.deepEqual(h.calls.filter(([tag]) => tag === 'metadata'), [
+    ['metadata', 'p', 'm'], ['metadata', 'p', 'm'], ['metadata', 'q', 'reasoner'], ['metadata', 'q', 'reasoner'],
+    ['metadata', 'q', 'reasoner'], ['metadata', 'q', 'reasoner'],
+  ]);
+  const clearAndReplace = await h.execute(preview(nonReasoning, { roles: [] }));
+  assert.equal((await h.execute(apply(clearAndReplace))).state, 'saved');
+  assert.deepEqual(h.state.raw.configs[0], { ...raw.configs[0], candidates: [nonReasoning], defaultCandidateId: 'plain', roles: [] });
+});
+
+test('role creation and reorder are exact changes even with no model edits', async () => {
+  const h = harness();
+  h.llm.listProviders = () => assert.fail('unchanged candidates must not require the catalog');
+  const review = role('old'), design = role('old', { id: 'design', name: 'Design' });
+  const add = await h.execute(preview(before, { roles: [review, design] }));
+  assert.deepEqual(add.changes.roles, { added: [review, design], changed: [], removed: [],
+    order: { before: [], after: ['review', 'design'] }, present: { before: false, after: true },
+  });
+  assert.equal((await h.execute(apply(add))).state, 'saved');
+  const reorder = await h.execute({ action: 'preview', roles: [design, review] });
+  assert.deepEqual(reorder.changes.roles, { added: [], changed: [], removed: [], order: { before: ['review', 'design'], after: ['design', 'review'] } });
+  assert.equal((await h.execute(apply(reorder))).state, 'saved');
+  assert.deepEqual((await h.execute({ action: 'inspect' })).preset.roles, [design, review]);
+});
+
+test('supplied role replacements disclose removal of an undefined optional storage field', async () => {
+  const raw = fixture(); raw.configs[0].roles = [role('old', { description: undefined })];
+  const h = harness(raw), plan = await h.execute({ action: 'preview', roles: [role('old')] });
+  assert.deepEqual(plan.changes.roles.changed, [{ id: 'review', description: { before: null, after: null,
+    present: { before: true, after: false } },
+  }]);
+  assert.equal((await h.execute(apply(plan))).state, 'saved');
+  assert.deepEqual(h.state.raw.configs[0].roles, [role('old')]);
+});
+
+test('a changed default still revalidates the live catalog even when candidates are unchanged', async () => {
+  const raw = fixture(); raw.configs[0].candidates.push(nonReasoning);
+  const h = harness(raw);
+  const plan = await h.execute({ action: 'preview', candidates: raw.configs[0].candidates, default_candidate_id: 'plain' });
+  assert.deepEqual(plan.changes, { added: [], changed: [], removed: [], default: { before: 'old', after: 'plain' } });
+  const resolve = h.llm.resolveModelInfo;
+  h.llm.resolveModelInfo = (provider, id) => id === 'plain' ? Promise.reject(Error('unavailable')) : resolve(provider, id);
+  await assert.rejects(h.execute(apply(plan)), { code: 'CONFIG_ROUTE_UNAVAILABLE' });
+  assert.equal(h.counts('approval'), 1); assert.equal(h.counts('write'), 0);
+  assert.equal(h.state.raw.configs[0].defaultCandidateId, 'old');
+});
+
+test('preview accepts only complete candidate/default pairs and validates role input against the exact resulting preset', async () => {
+  const h = harness();
+  for (const params of [
+    {}, { candidates: [before] }, { default_candidate_id: 'old' }, { roles: null }, { roles: {} },
+    { roles: [], candidates: [before] }, { roles: [], default_candidate_id: null },
+    { roles: [], candidates: undefined, default_candidate_id: 'old' },
+    { roles: [], candidates: [before], default_candidate_id: undefined },
+  ]) await assert.rejects(h.execute({ action: 'preview', ...params }), { code: 'INVALID_CONFIG_REQUEST' });
+  await assert.rejects(h.execute({ action: 'inspect', roles: [] }), { code: 'INVALID_CONFIG_REQUEST' });
+  const descriptor = role('old');
+  Object.defineProperty(descriptor.levels[0], 'criteria', { get: () => assert.fail('must not run accessors') });
+  for (const roles of [[role('plain')], [descriptor], [role('old', { levels: [{ ...role('old').levels[0], criteria: '' }] })],
+    [role('old', { levels: [{ ...role('old').levels[0], name: '' }] })],
+    [role('old', { levels: [role('old').levels[0], { ...role('old').levels[0], name: 'routine' }] })]]) {
+    await assert.rejects(h.execute({ action: 'preview', roles }), { code: 'INVALID_CONFIG' });
+  }
+  assert.deepEqual(h.calls, []);
+  const broken = fixture(); broken.configs[1].roles = [role('old')];
+  const other = harness(broken);
+  await assert.rejects(other.execute({ action: 'inspect' }), { code: 'INVALID_CONFIG' });
+  await assert.rejects(other.execute({ action: 'preview', roles: [role('old')] }), { code: 'INVALID_CONFIG' });
+  assert.deepEqual(other.calls, []); assert.deepEqual(other.state.raw, broken);
+});
+
+test('roles-only previews enforce the UTF-8 approval size and never retry stale or unverified saves', async () => {
+  const h = harness(), request = { action: 'preview', roles: [role('old')] };
+  const oversized = Array.from({ length: 2 }, (_, i) => role('old', { id: `role-${i}`, name: `Role ${i}`,
+    levels: Array.from({ length: 8 }, (_, j) => ({ name: `Level ${j}`, criteria: '准'.repeat(500), candidateId: 'old' })),
+  }));
+  await assert.rejects(h.execute({ ...request, roles: oversized }), { code: 'CONFIG_PREVIEW_TOO_LARGE' });
+  assert.deepEqual(h.calls, []);
+  const expired = await h.execute(request); h.state.time += 900_000;
+  await assert.rejects(h.execute(apply(expired)), { code: 'CONFIG_PREVIEW_REQUIRED' });
+  const stale = await h.execute(request);
+  h.state.approval = () => { h.modify({ ...h.state.raw, limits: { maxActivePerModel: 3 } }); return 'allowed-once'; };
+  await assert.rejects(h.execute(apply(stale)), { code: 'CONFIG_PREVIEW_STALE' });
+  assert.equal(h.counts('write'), 0);
+  const unverified = await h.execute(request);
+  h.state.approval = 'allowed-once'; h.state.write = () => {};
+  await assert.rejects(h.execute(apply(unverified)), { code: 'CONFIG_SAVE_UNVERIFIED' });
+  await assert.rejects(h.execute(apply(unverified)), { code: 'CONFIG_PREVIEW_REQUIRED' });
+  assert.equal(h.counts('write'), 1); assert.equal(h.counts('metadata'), 0);
+  assert.equal(Object.hasOwn(h.state.raw.configs[0], 'roles'), false);
 });
 
 test('rejects unadvertised or ambiguous settings, and accepts a nullable default only for a non-enabled target', async () => {

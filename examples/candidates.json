@@ -25,7 +25,26 @@
             "description": "日常编码、分析与测试；默认候选"
           }
         ],
-        "defaultCandidateId": "deep"
+        "defaultCandidateId": "deep",
+        "roles": [
+          {
+            "id": "extract",
+            "name": "原文摘录",
+            "levels": [
+              { "name": "不细分", "criteria": "给定材料和字段，逐项摘录并标明出处", "candidateId": "quick" }
+            ]
+          },
+          {
+            "id": "debug",
+            "name": "故障分析",
+            "description": "定位故障原因，给出复现证据与影响范围",
+            "handoff": "缺少关键日志时交回主智能体补证；需要改代码时另行确认范围",
+            "levels": [
+              { "name": "直接定位", "criteria": "单个模块内有明确报错与复现步骤", "candidateId": "quick" },
+              { "name": "关联分析", "criteria": "多个模块相互影响，需要验证不同假设", "candidateId": "deep" }
+            ]
+          }
+        ]
       }
     ]
   }

@@ -115,7 +115,7 @@ test('native calls never use the preset, even when a host advertises a custom re
   h.config.ui.enabled=false;assert.equal(get('routed_subagent',h.parent),undefined);
   const check=args=>h.ctx.tools.check({name:'subagent',definition:h.nativeDefinition,arguments:args});
   assert.equal(check(request),undefined);assert.equal(check({...request,provider:'p',model:'m'}),undefined);
-  for(const key of ['cwd','candidate_id','policy_revision'])assert.match(check({...request,[key]:'bad'}),/Unsupported/);
+  for(const key of ['cwd','candidate_id','policy_revision','role_id','level'])assert.match(check({...request,[key]:'bad'}),/Unsupported/);
   h.nativeDefinition.parameters.properties.cwd={type:'string'};
   assert.equal(check({...request,cwd:'native-owned'}),undefined);
 });
@@ -540,6 +540,31 @@ test('unavailable catalog and unsupported default effort do not prevent listing 
     await assert.rejects(h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:value.policy_revision},h.exec),{code:'NO_ROUTE'});
     assert.deepEqual(h.ctx.stages,[]);assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(service.runtime.journal.load(),[]);
   }
+});
+
+test('role discovery preserves grade numbers and the host routes only the current preset mapping',async()=>{
+  const h=makeHost({extraModels:[{...model,id:'hidden',provider:'denied'}, {...model,id:'expert',effort:'high'}]});
+  const row=h.config.ui.configs[0];
+  row.roles=[{id:'design',name:'Design',levels:['primary','hidden','expert'].map((candidateId,i)=>({candidateId,name:'Step '+i,criteria:'Case '+i}))}];
+  const other=structuredClone({...row,id:'other',name:'Other'});
+  other.roles[0].levels[2].candidateId='primary';h.config.ui.configs.push(other);
+  const service=new RouterService(h.ctx,h.config);await service[init]();
+  const list=()=>h.definitions.get('delegation_routes').definition.execute({},h.exec);
+  const create=h.definitions.get('routed_subagent').definition;
+  const roleCall=(level,revision,id)=>create.execute({...request,role_id:'design',level,policy_revision:revision},{...h.exec,callId:id});
+  h.config.ui.activeConfigId='other'; const stale=await list();
+  h.config.ui.activeConfigId='main'; const latest=await list();
+  assert.notEqual(stale.policy_revision,latest.policy_revision);
+  assert.deepEqual(latest.roles[0].levels.map(l=>[l.level,l.available,l.candidateId]),[[1,true,'primary'],[2,false,undefined],[3,true,'expert']]);
+  assert.doesNotMatch(JSON.stringify(latest),/hidden|denied/);
+  await assert.rejects(roleCall(3,stale.policy_revision,'stale'),{code:'STALE_POLICY'});
+  await assert.rejects(roleCall(2,latest.policy_revision,'denied'),{code:'NO_ROUTE'});
+  assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.stages,[]);
+  const receipt=await roleCall(3,latest.policy_revision,'ok');
+  assert.equal(receipt.candidateId,'expert');assert.equal(receipt.selected.effort,'high');
+  assert.equal(receipt.parentRouteUnchanged,true);assert.equal(h.ctx.metadataLookups,1);
+  assert.equal(h.ctx.lastInput.arguments.reasoning_effort,'high');
+  for(const field of ['role_id','level','candidate_id','policy_revision'])assert.ok(!Object.hasOwn(h.ctx.lastInput.arguments,field));
 });
 
 test('cold discovery revision is the creation revision and stale listing cannot create a child',async()=>{

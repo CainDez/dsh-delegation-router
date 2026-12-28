@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Delegation Router",
-    "description": "Choose a model and effort by task for new text-only children. Presets are autosaved in Settings alongside catalog and authorization checks. Preview edits in chat and verify the first request without changing DSH defaults."
+    "description": "Map roles and task difficulty to profiles for new text-only children, or choose a profile directly. Presets are autosaved in Settings with catalog and authorization checks. Preview edits and verify the first request without changing DSH defaults."
   },
   "config": {
     "ui": "Delegation execution profile configuration (canonical ui entry; host authorization still applies)",

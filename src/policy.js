@@ -1,4 +1,5 @@
 import { fail } from './errors.js';
+import { isConfigId, isLevel } from './config.js';
 
 // Model and authorization metadata must never invoke an adapter getter.
 function own(value, key) {
@@ -25,13 +26,21 @@ export function authorized(candidate, routes) {
 }
 
 /** Select once from the frozen policy. Only the resulting model needs metadata. */
-export function selectRoute(config, requestedId) {
+export function selectRoute(config, requestedId, roleId, level) {
   if (!config.enabled) fail('ROUTER_DISABLED', 'Child-agent model routing is disabled');
-  const candidateId = requestedId === undefined ? config.defaultCandidateId : requestedId;
+  const byRole = roleId !== undefined || level !== undefined;
+  let candidateId = requestedId === undefined ? config.defaultCandidateId : requestedId;
+  if (byRole) {
+    if (requestedId !== undefined || !isConfigId(roleId) || !isLevel(level)) fail('INVALID_REQUEST', 'Choose a candidate or a role and level, not both');
+    const mapping = config.roles?.find(role => role.id === roleId)?.levels[level - 1];
+    if (!mapping) fail('NO_ROUTE', 'No mapping for this role and level in the active preset; no fallback is permitted');
+    candidateId = mapping.candidateId;
+  }
   const candidate = config.candidates.find(item => item.id === candidateId);
   if (!candidate) fail('NO_ROUTE', 'Selected candidate does not exist; no fallback is permitted');
   const { provider, model, effort } = candidate;
-  return Object.freeze({ candidateId, provider, model, effort, reason: requestedId === undefined ? 'default-candidate' : 'explicit-candidate' });
+  const reason = byRole ? 'role-level' : requestedId === undefined ? 'default-candidate' : 'explicit-candidate';
+  return Object.freeze({ candidateId, provider, model, effort, reason, ...(byRole ? { roleId, level } : {}) });
 }
 
 export function validateModel(route, info, tokens) {
