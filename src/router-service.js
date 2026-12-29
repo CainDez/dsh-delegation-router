@@ -12,7 +12,7 @@ import { digest } from './runtime.js';
 import { FileJournal } from './journal.js';
 import { fail, assertActive } from './errors.js';
 import { createAuthorizationReader, parentRouteSnapshot } from './authorization.js';
-import { admitted, creationAvailable, createNativeInvoker, nativeSource } from './native-adapter.js';
+import { admitted, offered, creationAvailable, createNativeInvoker, nativeSource } from './native-adapter.js';
 import { createChildReaders, createLifecycleHandlers, isTerminalErrorCode } from './lifecycle.js';
 import { mountGuidance, authorizedChoices } from './guidance.js';
 import { mountCatalogRemote, invokeCatalogRemote } from './catalog-remote.js';
@@ -178,6 +178,7 @@ export class SubagentRouterService extends Service {
     const blocked = [];
     if (state.configurationError) blocked.push('INVALID_CONFIG');
     else if (!state.enabled) blocked.push('ROUTER_DISABLED');
+    else if (!state.activeRevision) blocked.push('RUNTIME_NOT_READY');
     if (state.configurationPending && state.switchingBlocked) blocked.push('CONFIG_BUSY');
     if (this.runtime?.ledger.isPaused(agent.id)) blocked.push('RECOVERY_REQUIRED');
     if (!capabilities.nativeSubagentAvailable) blocked.push('NATIVE_TOOL_UNAVAILABLE');
@@ -204,7 +205,7 @@ export class SubagentRouterService extends Service {
       const names=[];
       if(root(agent)) {
         names.push(...always,'delegation_routes','delegation_insights','delegation_feedback');
-        try { if (creationAvailable(ctx.tools.get('subagent', agent))) names.push('routed_subagent'); }
+        try { if (creationAvailable(offered(ctx.tools, 'subagent', agent))) names.push('routed_subagent'); }
         catch { /* No root or ambiguous definition: no creation capability. */ }
       }
       registry.set(agent,names);
@@ -287,6 +288,15 @@ export class SubagentRouterService extends Service {
       const candidate=this.configuration(RouterConfig(raw));
       this.manager.validateUpdate(candidate);
       return raw;
+    });
+    // Volatile UI updates do not remount the service. Only act on the committed
+    // snapshot, never during validation, prompt generation or a status read.
+    this.ctx.on('app-boot/config-reload', () => {
+      if (this.manager.closed) return;
+      const state = this.manager.status();
+      if (!state.enabled || state.switchingBlocked || (state.activeRevision && !state.configurationPending)) return;
+      try { this.manager.ensure(); }
+      catch { hostDiagnostic(this.ctx, 'RUNTIME_NOT_READY', 'Could not activate the saved policy. Check journal ownership and pending work.'); }
     });
     const lifecycle=createLifecycleHandlers({
       ...sessionReaders, readChildOwner, settle:(pid,childId,evidence)=>this.manager.settle(pid,childId,evidence),

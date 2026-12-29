@@ -106,6 +106,35 @@ test('Tool admission follows agent identity, captured declarations, changes and 
   assert.deepEqual(h.ctx.stages,[]);
 });
 
+test('program admission requires the exact root, registration, live and pinned identities',async()=>{
+  const h=makeHost(), {tools}=h.ctx, {parent,nativeDefinition}=h;
+  const service=new RouterService(h.ctx,h.config);await service[init]();
+  const status=tools.get('router_status',parent), program={name:'run_code'};
+  const wrapper={name:'run_code',origin:program};
+  const lookup=tools.get.bind(tools);
+  const step={agent:parent,declares:tool=>tool===wrapper};
+  tools.get=(name,agent)=>name==='run_code' && agent===parent ? wrapper : undefined;
+  tools.getRegistration=(name,agent)=>agent===parent ? lookup(name,agent) : undefined;
+  const live=()=>[nativeDefinition,...tools.getAll(parent)];
+  const pinned=live();
+  const root={get:()=>program,declaredBy:s=>s===step,bindings:(a,s)=>a!==parent ? [] : s ? pinned : live()};
+  tools.selectBaseRoot=a=>a===parent ? root : undefined;
+  h.handlers.get('tools/change')();
+  const available=async(toolStep=step)=>(await status.execute({},{...h.exec,toolStep})).routedSubagentAvailable;
+  assert.equal(await available(),true);
+  assert.equal(await available({...step}),false);
+  assert.equal(await available({...step,agent:{...parent}}),false);
+  wrapper.origin=wrapper;assert.equal(await available(),false);wrapper.origin=program;
+  pinned[0]={...nativeDefinition};assert.equal(await available(),false);pinned[0]=nativeDefinition;
+  const routed=pinned.findIndex(t=>t.name==='routed_subagent');
+  pinned[routed]={...pinned[routed]};assert.equal(await available(),false);
+  pinned[routed]=lookup('routed_subagent',parent);assert.equal(await available(),true);
+  root.bindings=(a,s)=>s ? pinned : live().slice(1);assert.equal(await available(),false);
+  root.bindings=()=>pinned;tools.getRegistration=()=>undefined;assert.equal(await available(),false);
+  tools.getRegistration=lookup;tools.selectBaseRoot=()=>{throw Error('disposed');};
+  assert.equal(await available(),false);assert.deepEqual(h.ctx.stages,[]);
+});
+
 test('native calls never use the pool, even when a host advertises a custom resolver',async()=>{
   const h=makeHost();h.ctx.subagents.registerModelRouteResolver=()=>assert.fail('must not install a resolver');
   const fork={...h.nativeDefinition,name:'subagent_fork'};
@@ -544,6 +573,40 @@ test('post-save checks distinguish applied, restricted, pending, disabled and mi
   assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
   assert.equal(h.ctx.metadataLookups,0); assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(h.ctx.stages,[]);
   assert.deepEqual(service.runtime.journal.load(),[]);
+});
+
+test('only a committed reload starts a repaired volatile policy and reuses its journal',async()=>{
+  const h=makeHost();h.ctx.fiber={};
+  let ui={...h.config.ui,capabilities:[{...note,sources:[]}]};
+  const service=new RouterService(h.ctx,{...h.config,ui:{__volatile:true,get:()=>ui}});await service[init]();
+  const reload=h.handlers.get('app-boot/config-reload');
+  const status=()=>h.ctx.tools.get('router_status',h.parent).execute({},h.exec);
+  reload();assert.equal(service.runtime,undefined);
+  h.handlers.get('internal/config')(h.ctx.fiber,()=>h.config);
+  assert.equal(service.runtime,undefined);
+  ui=h.config.ui;assert.deepEqual((await status()).health.blocked,['RUNTIME_NOT_READY']);
+  await assert.rejects(access(h.config.auditFile+'.lock'),{code:'ENOENT'});
+  reload();const active=await status();
+  assert.ok(active.activeRevision);assert.equal(active.activeRevision,active.configuredRevision);
+  assert.deepEqual(active.health.blocked,[]);
+  const runtime=service.runtime;reload();assert.equal(service.runtime,runtime);
+  ui={...ui,limits:{maxActivePerModel:1}};reload();
+  assert.notEqual(service.runtime,runtime);assert.equal(service.runtime.journal,runtime.journal);
+  assert.equal((await status()).configurationPending,false);
+});
+
+test('disabled or locked reload cannot claim a new journal or report readiness',async()=>{
+  const h=makeHost(),warnings=[];h.ctx.logger.warn=text=>warnings.push(text);
+  let ui={...h.config.ui,enabled:false};
+  const service=new RouterService(h.ctx,{...h.config,ui:{__volatile:true,get:()=>ui}});await service[init]();
+  const reload=h.handlers.get('app-boot/config-reload');
+  reload();assert.equal(service.runtime,undefined);
+  await writeFile(h.config.auditFile+'.lock','occupied',{flag:'wx'});
+  ui=h.config.ui;reload();assert.equal(service.runtime,undefined);
+  assert.match(warnings.at(-1),/RUNTIME_NOT_READY/);
+  const status=await h.ctx.tools.get('router_status',h.parent).execute({},h.exec);
+  assert.deepEqual(status.health.blocked,['RUNTIME_NOT_READY']);
+  await access(h.config.auditFile+'.lock');assert.deepEqual(h.ctx.stages,[]);
 });
 
 test('volatile UI values remain editable while disabled and use pre-save validation before committing',async()=>{

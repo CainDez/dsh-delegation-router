@@ -1,10 +1,37 @@
 import { randomUUID } from 'node:crypto';
 
-// Resolve through the selected root, never through an inclusion, unscoped
-// catalog, a fresh step or a PTC registry's private program bindings.
+// DSH 0.4.1 has no public accessor for the selected program registry. Keep
+// the optional internal lookup here; a scoped registration alone is NOT a grant.
+function programBinding(tools, name, agent, step) {
+  try {
+    const program = tools.get('run_code', agent);
+    if (program?.name !== 'run_code' || (step && !step.declares(program))) return;
+    const root = tools.selectBaseRoot?.(agent);
+    if (typeof root?.bindings !== 'function' || typeof root.declaredBy !== 'function') return;
+    const entry = root.get('run_code', agent);
+    if (entry?.name !== 'run_code') return;
+    // Execution-host wrappers retain their root definition through origin.
+    const seen = new Set();
+    for (let tool = program; tool !== entry; tool = tool.origin) {
+      if (!tool || seen.has(tool)) return;
+      seen.add(tool);
+    }
+    const binding = tools.getRegistration?.(name, agent);
+    if (binding?.name !== name || !root.bindings(agent).includes(binding)) return;
+    if (step && (!root.declaredBy(step) || !root.bindings(agent, step).includes(binding))) return;
+    return binding;
+  } catch { return undefined; } // Unknown host, ambiguous binding or unloaded root.
+}
+
+// Publication is not execution: never synthesize a step to discover a tool.
+export function offered(tools, name, agent) {
+  if (agent) return tools.get(name, agent) ?? programBinding(tools, name, agent);
+}
+
 export function admitted(tools, name, agent, step) {
   if (!agent || step?.agent !== agent || typeof step.declares !== 'function') return undefined;
   const entry = tools.get(name, agent);
+  if (entry === undefined) return programBinding(tools, name, agent, step);
   return entry?.name === name && step.declares(entry) ? entry : undefined;
 }
 
