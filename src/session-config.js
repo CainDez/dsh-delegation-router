@@ -1,30 +1,35 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { initialConfig, normalizeConfigSets } from './config.js';
+import { configuredTargets, normalizeConfigSets, targetKey, toDirectConfig } from './config.js';
 import { fail } from './errors.js';
 import { loadModelCatalog } from './model-catalog.js';
 
 const TOOL = 'delegation_config';
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const CATALOG_PAGE = 50;
+const CAPABILITY_PAGE = 20;
+const PREVIEW_FIELDS = ['roles', 'default_model', 'manual_models', 'capabilities'];
 const ACTION_FIELDS = {
-  inspect: ['preset_id'], catalog: ['provider', 'query', 'offset'],
-  preview: ['preset_id', 'candidates', 'default_candidate_id', 'roles'], apply: ['preview_id'],
+  inspect: ['preset_id', 'capability_provider', 'capability_model', 'offset'], catalog: ['provider', 'query', 'offset'],
+  preview: ['preset_id', ...PREVIEW_FIELDS], apply: ['preview_id'],
 };
 
-const candidateFields = {
-  id: { type: 'string', required: true }, name: { type: 'string', required: true },
+const modelFields = {
   provider: { type: 'string', required: true }, model: { type: 'string', required: true },
-  effort: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true, description: 'Exact advertised effort, or null only for a model with no configurable effort.' },
-  description: { type: 'string' },
 };
+const targetFields = {
+  ...modelFields,
+  effort: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true, description: 'Exact advertised effort, or null only for a model with no configurable effort.' },
+};
+const targetObject = { type: 'object', additionalProperties: false, properties: targetFields };
+const capabilityFields = { ...modelFields, description: { type: 'string', required: true, description: 'Shared capability description, up to 1000 characters. Use an empty string to clear it without discarding legacy sources.' } };
 
 // DSH's defineTool DSL rejects JSON Schema length, pattern and item limits.
 // normalizeConfigSets enforces them on the complete resulting preset.
 const roleLevelFields = {
   name: { type: 'string', required: true, description: 'Unique level name within this role, 1–80 characters.' },
   criteria: { type: 'string', required: true, description: 'How to identify this difficulty, 1–500 characters.' },
-  candidateId: { type: 'string', required: true, description: 'Exact candidate ID in the resulting target preset.' },
+  ...targetFields,
 };
 
 const roleFields = {
@@ -39,38 +44,44 @@ const roleFields = {
 export const sessionConfigParameters = {
   action: { type: 'string', required: true, enum: Object.keys(ACTION_FIELDS) },
   preset_id: { type: 'string', description: 'inspect/preview: exact preset ID; defaults to the active preset.' },
+  capability_provider: { type: 'string', description: 'inspect: pair with capability_model to read the exact model’s shared description and legacy sources.' },
+  capability_model: { type: 'string', description: 'inspect: exact model ID, paired with capability_provider.' },
   provider: { type: 'string', description: 'catalog: optional exact provider ID.' },
   query: { type: 'string', description: 'catalog: optional case-insensitive model ID/name search. Omit filters to read the full host catalog.' },
-  offset: { type: 'integer', description: 'catalog: continue at nextOffset, if returned.' },
-  candidates: { type: 'array', description: 'preview: complete replacement list; retain IDs for edits, omitted IDs are removed. Send with default_candidate_id, or omit both to keep them.',
-    items: { type: 'object', additionalProperties: false, properties: candidateFields } },
-  default_candidate_id: { oneOf: [{ type: 'string' }, { type: 'null' }], description: 'preview: when replacing candidates, send a local candidate ID, or null to clear when allowed.' },
-  roles: { type: 'array', description: 'preview: complete replacement of this preset’s role mappings (up to 32). Omit to retain existing mappings, or use [] to clear. May be sent alone.',
+  offset: { type: 'integer', description: 'inspect/catalog: continue at nextOffset, if returned.' },
+  default_model: { oneOf: [targetObject, { type: 'null' }], description: 'preview: replace this preset’s default model, or use null to clear it when allowed. Omit to keep it.' },
+  manual_models: { type: 'array', description: 'preview: replace this preset’s extra manual model options (up to 128 distinct targets). Omit to keep them, or use [] to clear.', items: targetObject },
+  roles: { type: 'array', description: 'preview: replace this preset’s roles and direct level targets (up to 32 roles). Omit to keep them, or use [] to clear.',
     items: { type: 'object', additionalProperties: false, properties: roleFields } },
+  capabilities: { type: 'array', description: 'preview: update only the supplied provider/model descriptions across all presets; legacy sources are read-only.',
+    items: { type: 'object', additionalProperties: false, properties: capabilityFields } },
   preview_id: { type: 'string', description: 'apply: exact unexpired preview ID from this conversation; requires Full access or one-time approval.' },
 };
 
 function requestOf(args) {
+  if (!args || ![Object.prototype, null].includes(Object.getPrototypeOf(args)) || Reflect.ownKeys(args).some(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(args, key);
+    return typeof key !== 'string' || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value');
+  })) fail('INVALID_CONFIG_REQUEST', 'Expected plain configuration parameters.');
   const action = args?.action;
   if (!Object.hasOwn(ACTION_FIELDS, action) || Object.keys(args).some(key => key !== 'action' && !ACTION_FIELDS[action].includes(key))) {
     fail('INVALID_CONFIG_REQUEST', 'Use only the parameters for the selected configuration action.');
   }
-  for (const key of ['preset_id', 'provider', 'query', 'preview_id']) {
+  for (const key of ['preset_id', 'provider', 'query', 'preview_id', 'capability_provider', 'capability_model']) {
     const value = args[key];
     if (value !== undefined && (typeof value !== 'string' || !value || value.trim() !== value || value.length > 200 || /[\x00-\x1f\x7f]/.test(value))) {
       fail('INVALID_CONFIG_REQUEST', 'Invalid ' + key + '.');
     }
   }
-  if (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 0)) fail('INVALID_CONFIG_REQUEST', 'Invalid catalog offset.');
+  if (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 0)) fail('INVALID_CONFIG_REQUEST', 'Invalid page offset.');
+  if ((args.capability_provider === undefined) !== (args.capability_model === undefined)) {
+    fail('INVALID_CONFIG_REQUEST', 'Inspect requires both capability_provider and capability_model to read legacy sources.');
+  }
   if (action === 'preview') {
-    const candidates = Object.hasOwn(args, 'candidates'), defaultId = Object.hasOwn(args, 'default_candidate_id');
-    const roles = Object.hasOwn(args, 'roles');
-    if (candidates !== defaultId || (candidates && (!Array.isArray(args.candidates) ||
-      (args.default_candidate_id !== null && typeof args.default_candidate_id !== 'string')))) {
-      fail('INVALID_CONFIG_REQUEST', 'Preview requires candidates and an explicit default_candidate_id (ID or null) together.');
-    }
-    if ((!roles && !candidates) || (roles && !Array.isArray(args.roles))) {
-      fail('INVALID_CONFIG_REQUEST', 'Preview requires a roles array, a candidates/default_candidate_id pair, or both.');
+    if (!PREVIEW_FIELDS.some(key => Object.hasOwn(args, key)) ||
+      ['roles', 'manual_models', 'capabilities'].some(key => Object.hasOwn(args, key) && !Array.isArray(args[key])) ||
+      (Object.hasOwn(args, 'default_model') && args.default_model !== null && (typeof args.default_model !== 'object' || Array.isArray(args.default_model)))) {
+      fail('INVALID_CONFIG_REQUEST', 'Preview requires roles, default_model, manual_models, or capabilities.');
     }
   }
   if (action === 'apply' && args.preview_id === undefined) fail('INVALID_CONFIG_REQUEST', 'Apply requires the exact preview_id.');
@@ -115,36 +126,133 @@ function roleChangesOf(before, after) {
   };
 }
 
-function changesOf(before, after) {
-  const old = new Map(before.candidates.map(profile => [profile.id, profile]));
-  const next = new Map(after.candidates.map(profile => [profile.id, profile]));
-  const orderBefore = [...old.keys()], orderAfter = [...next.keys()];
-  return {
-    added: after.candidates.filter(profile => !old.has(profile.id)),
-    changed: after.candidates.filter(profile => old.has(profile.id) && !isDeepStrictEqual(old.get(profile.id), profile))
-      .map(profile => ({ before: old.get(profile.id), after: profile })),
-    removed: before.candidates.filter(profile => !next.has(profile.id)),
-    default: { before: before.defaultCandidateId ?? null, after: after.defaultCandidateId ?? null },
-    ...(!isDeepStrictEqual(orderBefore, orderAfter) ? { order: orderAfter } : {}),
-    ...(!isDeepStrictEqual(before.roles, after.roles) ? { roles: roleChangesOf(before.roles, after.roles) } : {}),
-  };
+const presetSummary = ({ id, name }) => ({ id, name: name.trim() });
+const modelKey = ({ provider, model }) => JSON.stringify([provider, model]);
+
+// Large v6 collections can have 127 unused targets. Describe an exact edit
+// without charging the approval budget twice for every unchanged target.
+function manualDelta(before, after) {
+  const positions = new Map(before.map((row, index) => [targetKey(row), index]));
+  const retained = [], added = [];
+  for (const [index, target] of after.entries()) {
+    const key = targetKey(target);
+    if (positions.has(key)) {
+      retained.push(positions.get(key));
+      positions.delete(key);
+    } else added.push({ index, target });
+  }
+  const removed = Array.from(positions.values(), index => ({index, target: before[index]}));
+  // Indices are zero-based. Added indices refer to the final array. The
+  // remaining slots are filled in the listed order of original indices.
+  return { removed, added, retainedInOrderByOriginalIndex: retained };
 }
 
-async function validateCatalog(llm, candidates, signal) {
-  if (!candidates?.length) return;
+function presetChanges(before, after) {
+  const changes = {};
+  for (const key of ['defaultModel', 'manualModels']) {
+    const hadField = Object.hasOwn(before, key), hasField = Object.hasOwn(after, key);
+    if (!isDeepStrictEqual(before[key], after[key]) || hadField !== hasField) {
+      changes[key] = { before: before[key] ?? null, after: after[key] ?? null,
+        ...(hadField !== hasField ? { present: { before: hadField, after: hasField } } : {}) };
+      if (key === 'manualModels' && before[key]?.length && after[key]?.length) {
+        const delta = manualDelta(before[key], after[key]);
+        if (JSON.stringify(delta).length < JSON.stringify(changes[key]).length) changes[key] = delta;
+      }
+    }
+  }
+  if (!isDeepStrictEqual(before.roles, after.roles)) changes.roles = roleChangesOf(before.roles, after.roles);
+  return changes;
+}
+
+function relevantPresetIds(configs) {
+  const uses = new Map();
+  for (const preset of configs) {
+    for (const route of configuredTargets(preset)) {
+      const key = modelKey(route);
+      if (!uses.has(key)) uses.set(key, new Set());
+      uses.get(key).add(preset.id);
+    }
+  }
+  return uses;
+}
+
+function migrationOf(raw, direct) {
+  if (raw?.schemaVersion !== 6) return;
+  return { fromSchemaVersion: 6, toSchemaVersion: 7, presets: direct.configs.map(presetSummary),
+    note: 'The first approved save with actual changes migrates all presets to direct model targets, preserving legacy capability sources. Inspect and no-change previews do not migrate storage.' };
+}
+
+function inspectCapabilities(sets, args) {
+  const rows = sets.capabilities ?? [];
+  const offset = args.offset ?? 0;
+  const summary = ({ sources, ...row }) => ({ ...row, sourceCount: sources?.length ?? 0,
+    conflictingSources: new Set((sources ?? []).map(source => source.description ?? '')).size > 1 });
+  if (args.capability_model !== undefined) {
+    const { capability_provider: provider, capability_model: model } = args;
+    const row = rows.find(row => row.provider === provider && row.model === model);
+    const uses = relevantPresetIds(sets.configs).get(modelKey({ provider, model }));
+    return { capability: row ? { ...summary(row), sources: (row.sources ?? []).slice(offset, offset + CAPABILITY_PAGE) } : null,
+      affectedPresets: sets.configs.filter(preset => uses?.has(preset.id)).map(presetSummary),
+      nextOffset: offset + CAPABILITY_PAGE < (row?.sources?.length ?? 0) ? offset + CAPABILITY_PAGE : null };
+  }
+  return { capabilities: rows.slice(offset, offset + CAPABILITY_PAGE).map(summary),
+    totalCapabilities: rows.length, nextOffset: offset + CAPABILITY_PAGE < rows.length ? offset + CAPABILITY_PAGE : null };
+}
+
+function updateCapabilities(sets, next, input, changes) {
+  // Validate untrusted rows before inspecting their contents or merging with
+  // stored sources. Reject provenance fields even if supplied as undefined.
+  const updates = normalizeConfigSets({ ...next, capabilities: input }).capabilities ?? [];
+  if (input.some(row => Object.hasOwn(row, 'sources'))) fail('INVALID_CONFIG_REQUEST', 'Legacy capability sources are read-only.');
+  const rows = new Map((sets.capabilities ?? []).map(row => [modelKey(row), row]));
+  const beforeUses = relevantPresetIds(sets.configs), afterUses = relevantPresetIds(next.configs);
+  const capabilityChanges = [];
+  for (const update of updates) {
+    const key = modelKey(update), old = rows.get(key);
+    if (old ? old.description === update.description : update.description === '') continue;
+    const { provider, model, description } = update;
+    rows.set(key, old ? { ...old, description } : { provider, model, description });
+    const affectedPresets = sets.configs.filter(({ id }) => beforeUses.get(key)?.has(id) || afterUses.get(key)?.has(id)).map(presetSummary);
+    capabilityChanges.push({ provider, model, before: old?.description ?? null, after: description, affectedPresets });
+  }
+  if (capabilityChanges.length) {
+    next.capabilities = [...rows.values()];
+    changes.capabilities = capabilityChanges;
+  }
+}
+
+function changedRoutes(before, after) {
+  const routes = [];
+  const changed = (old, target) => target && (!old || targetKey(old) !== targetKey(target));
+  if (changed(before.defaultModel, after.defaultModel)) routes.push({ target: after.defaultModel, location: 'default model' });
+  const manual = new Set((before.manualModels ?? []).map(targetKey));
+  for (const [index, target] of (after.manualModels ?? []).entries()) {
+    if (!manual.has(targetKey(target))) routes.push({ target, location: `manual model ${index + 1}` });
+  }
+  const roles = new Map((before.roles ?? []).map(role => [role.id, role.levels]));
+  for (const role of after.roles ?? []) {
+    for (const [index, target] of role.levels.entries()) {
+      if (changed(roles.get(role.id)?.[index], target)) routes.push({ target, location: `role ${JSON.stringify(role.id)} level ${index + 1}` });
+    }
+  }
+  return routes;
+}
+
+async function validateCatalog(llm, routes, signal) {
+  if (!routes.length) return;
   const modelIdsByProvider = new Map();
-  for (const { provider, model } of candidates) {
+  for (const { target: { provider, model } } of routes) {
     if (!modelIdsByProvider.has(provider)) modelIdsByProvider.set(provider, new Set());
     modelIdsByProvider.get(provider).add(model);
   }
   const catalog = await loadModelCatalog(llm, signal, { providerIds: modelIdsByProvider, modelIdsByProvider });
   const models = new Map(catalog.groups.map(group => [group.id, new Map(group.models.map(model => [model.id, model]))]));
-  for (const { id, provider, model, effort } of candidates) {
+  for (const { target: { provider, model, effort }, location } of routes) {
     const match = models.get(provider)?.get(model);
-    if (!match) fail('CONFIG_ROUTE_UNAVAILABLE', `Could not verify the exact provider and model for profile ${JSON.stringify(id)} in the live catalog.`);
+    if (!match) fail('CONFIG_ROUTE_UNAVAILABLE', `Could not verify the exact provider and model for ${location} in the live catalog.`);
     const efforts = match.reasoning?.efforts ?? [];
     if (effort === null ? efforts.length !== 0 : !efforts.some(level => level.id === effort)) {
-      fail('CONFIG_EFFORT_UNAVAILABLE', `Profile ${JSON.stringify(id)} does not use an exact advertised effort for that model.`);
+      fail('CONFIG_EFFORT_UNAVAILABLE', `The ${location} does not use an exact advertised effort for that model.`);
     }
   }
 }
@@ -180,15 +288,24 @@ export class SessionConfig {
       !form.value || typeof form.value !== 'object' || !fields || !Object.hasOwn(fields, 'ui')) {
       fail('CONFIG_TOOL_UNAVAILABLE', 'No live revisioned Settings form was found for this plugin.');
     }
-    // A detached baseline prevents any adapter or later call from mutating the preview.
-    const raw = form.value.ui;
-    normalizeConfigSets(raw); // Check descriptors before structuredClone.
-    return { settings, ns, revision: form.revision, raw: structuredClone(raw) };
+    // value is effective; user is the writable override. Never replace a
+    // hidden preset collection (or its archived sources) with another layer.
+    // A base-only value is a valid starting point for the first override.
+    const effective = form.value.ui, override = form.user?.ui;
+    const raw = override === undefined ? effective : override;
+    const normalized = normalizeConfigSets(raw); // Inspect descriptors before cloning.
+    const live = this.readLiveUi();
+    if ((override !== undefined && (effective === undefined || !isDeepStrictEqual(normalized, normalizeConfigSets(effective)))) ||
+        !isDeepStrictEqual(live, effective)) {
+      fail('CONFIG_LAYER_MISMATCH', 'The saved presets and live configuration differ. Check the configuration layers before editing; nothing was written.');
+    }
+    return { settings, ns, revision: form.revision, raw: structuredClone(raw), hasOverride: override !== undefined };
   }
 
   #assertUnchanged(base) {
     const current = this.#read();
-    if (this.identity(current.settings) !== this.identity(base.settings) || current.ns !== base.ns || current.revision !== base.revision || !isDeepStrictEqual(current.raw, base.raw)) {
+    if (this.identity(current.settings) !== this.identity(base.settings) || current.ns !== base.ns || current.revision !== base.revision ||
+        current.hasOverride !== base.hasOverride || !isDeepStrictEqual(current.raw, base.raw)) {
       fail('CONFIG_PREVIEW_STALE', 'Settings changed after the preview. Read the preset and prepare a new preview; nothing was written.');
     }
   }
@@ -211,45 +328,52 @@ export class SessionConfig {
     }
     if (args.action === 'apply') return this.#apply(args.preview_id, exec, signal);
     const base = this.#read();
-    const sets = base.raw === undefined ? initialConfig() : base.raw;
+    const sets = toDirectConfig(base.raw);
     const preset = targetOf(sets, args.preset_id);
-    const title = preset.name.trim();
+    const target = presetSummary(preset), migration = migrationOf(base.raw, sets);
+    const migrationInfo = migration ? { migration } : {};
     if (args.action === 'inspect') return { action: 'inspect', revision: base.revision, activePresetId: sets.activeConfigId,
-      enabled: sets.enabled ?? false, presets: sets.configs.map(({ id, name }) => ({ id, name: name.trim() })), preset: { ...preset, name: title } };
+      schemaVersion: sets.schemaVersion, storedSchemaVersion: base.raw?.schemaVersion ?? null, enabled: sets.enabled ?? false,
+      presets: sets.configs.map(presetSummary), preset: { ...preset, name: target.name }, ...inspectCapabilities(sets, args), ...migrationInfo };
 
     this.#previews.delete(agent);
-    const replaceCandidates = Object.hasOwn(args, 'candidates'), replaceRoles = Object.hasOwn(args, 'roles');
     const proposed = { ...preset };
-    if (replaceCandidates) {
-      proposed.candidates = args.candidates;
-      if (args.default_candidate_id === null) delete proposed.defaultCandidateId;
-      else proposed.defaultCandidateId = args.default_candidate_id;
+    const fields = [['roles', 'roles'], ['default_model', 'defaultModel'], ['manual_models', 'manualModels']]
+      .filter(([key]) => Object.hasOwn(args, key));
+    for (const [key, field] of fields) {
+      if (key === 'default_model' && args[key] === null) delete proposed[field];
+      else proposed[field] = args[key];
     }
-    if (replaceRoles) proposed.roles = args.roles;
     const next = { ...sets, configs: sets.configs.map(row => row.id === preset.id ? proposed : row) };
-    // Validate the resulting entire preset map (including references) but adopt only the submitted fields.
+    // Adopt only submitted fields from the detached, validated projection. An
+    // ordinary v7 edit must not normalize unrelated raw storage fields.
     const replacement = targetOf(normalizeConfigSets(next), preset.id);
-    if (replaceCandidates) proposed.candidates = replacement.candidates;
-    if (replaceRoles) proposed.roles = replacement.roles;
-    const changes = changesOf(preset, proposed);
-    const candidatesChanged = changes.added.length || changes.changed.length || changes.removed.length || changes.order;
-    const defaultChanged = changes.default.before !== changes.default.after;
-    const target = { id: preset.id, name: title };
-    if (!candidatesChanged && !defaultChanged && !changes.roles) {
-      return { action: 'preview', state: 'no-change', target, changes };
+    for (const [, field] of fields) if (Object.hasOwn(proposed, field)) proposed[field] = replacement[field];
+    const changes = presetChanges(preset, proposed);
+    if (Object.hasOwn(args, 'capabilities')) updateCapabilities(sets, next, args.capabilities, changes);
+    if (!Object.keys(changes).length) {
+      return { action: 'preview', state: 'no-change', target, changes, ...migrationInfo };
     }
-    const reason = `保存委派预设 ${JSON.stringify(target.name)} (${target.id}) 的一次性变更；不修改其他预设、开关或配额。\n${JSON.stringify(changes)}`;
-    if (Buffer.byteLength(reason, 'utf8') > 16384) fail('CONFIG_PREVIEW_TOO_LARGE', 'The exact approval summary is too large. Split the edits into smaller changes.');
+    normalizeConfigSets(next); // Check the combined capability library, not only the update batch.
+    const scope = [
+      `保存委派配置的一次性变更；所选预设为 ${JSON.stringify(target.name)} (${target.id})；不切换预设、不修改开关或配额。`,
+      changes.capabilities ? '能力说明由预设全局共享；受影响的预设随各条说明列出。' : '',
+      migration ? '此保存同时将全部旧预设迁移至 v7 直接选模，保留旧能力说明来源。' : '',
+    ].join('');
+    const reason = `${scope}\n${JSON.stringify({ ...changes, ...migrationInfo })}`;
+    if (Buffer.byteLength(reason, 'utf8') > 16384) fail('CONFIG_PREVIEW_TOO_LARGE', 'The exact approval summary is too large. Split the edits into smaller changes or use Settings.');
     const pending = {};
     this.#previews.set(agent, pending);
-    const candidates = candidatesChanged || defaultChanged ? proposed.candidates : undefined;
-    await validateCatalog(this.llm, candidates, signal);
+    const routes = changedRoutes(preset, proposed);
+    await validateCatalog(this.llm, routes, signal);
     this.#admit(exec, signal);
     if (this.#previews.get(agent) !== pending) fail('CONFIG_PREVIEW_STALE', 'A newer preview replaced this request.');
     this.#assertUnchanged(base);
     const id = randomUUID();
-    this.#previews.set(agent, { id, base, reason, target, next, candidates, expiresAt: this.now() + PREVIEW_TTL_MS });
-    return { action: 'preview', state: 'not-saved', previewId: id, target, changes, expiresInSeconds: PREVIEW_TTL_MS / 1000 };
+    const affectedIds = new Set((changes.capabilities ?? []).flatMap(change => change.affectedPresets).map(({ id }) => id));
+    const impact = changes.capabilities ? { affectedPresets: sets.configs.filter(({ id }) => affectedIds.has(id)).map(presetSummary) } : {};
+    this.#previews.set(agent, { id, base, reason, target, next, routes, migrationInfo, impact, expiresAt: this.now() + PREVIEW_TTL_MS });
+    return structuredClone({ action: 'preview', state: 'not-saved', previewId: id, target, changes, ...migrationInfo, ...impact, expiresInSeconds: PREVIEW_TTL_MS / 1000 });
   }
 
   async #apply(id, exec, signal) {
@@ -270,12 +394,13 @@ export class SessionConfig {
       this.#admit(exec, approvalSignal);
       if (decision !== 'allowed-once' || this.identity(this.getApproval()) !== this.identity(approval)) fail('CONFIG_NOT_APPROVED', 'DSH did not grant one-time approval; nothing was written.');
     }
-    await validateCatalog(this.llm, plan.candidates, approvalSignal);
+    await validateCatalog(this.llm, plan.routes, approvalSignal);
     this.#admit(exec, approvalSignal);
     this.#assertUnchanged(plan.base);
     if (full ? this.accessMode(exec.agent) !== 'danger-full-access' : this.identity(this.getApproval()) !== this.identity(approval)) {
       fail('CONFIG_NOT_APPROVED', 'Host authorization changed; nothing was written.');
     }
+    if (plan.expiresAt <= this.now()) fail('CONFIG_PREVIEW_REQUIRED', 'Preview expired before the write. Prepare a new preview; nothing was written.');
     const { settings, ns, revision } = plan.base;
     try { await settings.mutate(ns, [{ op: 'set', path: ['ui'], value: plan.next }], revision); }
     catch (error) {
@@ -287,7 +412,7 @@ export class SessionConfig {
       const receipt = this.#read();
       if (this.identity(receipt.settings) !== this.identity(settings) || receipt.revision <= revision || !isDeepStrictEqual(receipt.raw, plan.next) ||
         !isDeepStrictEqual(this.readLiveUi(), plan.next)) throw Error();
-      return { action: 'apply', state: 'saved', target: plan.target, revision: receipt.revision };
+      return { action: 'apply', state: 'saved', target: plan.target, revision: receipt.revision, ...plan.migrationInfo, ...plan.impact };
     } catch {
       fail('CONFIG_SAVE_UNVERIFIED', 'The write returned without a verified live Settings receipt. Inspect before retrying.');
     }

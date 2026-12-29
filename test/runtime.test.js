@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeRequest } from '../src/runtime.js';
+import { digest, normalizeRequest } from '../src/runtime.js';
 import { LiveRouter } from '../src/live-router.js';
 import { normalizePolicy } from '../src/config.js';
 import { MemoryJournal } from './memory-journal.js';
@@ -10,12 +10,14 @@ function deepFreeze(value) { if (value && typeof value === 'object') { for (cons
 const makeParent = () => deepFreeze({ id: 'root-session', provider: 'parent-provider', model: 'parent-model', reasoningEffort: 'parent-effort', session: { header: { origin: 'root' }, agentOptions: { provider: 'parent-provider', model: 'parent-model', reasoningEffort: 'parent-effort' } } });
 const request = extra => ({ prompt: 'Implement bounded child work', description: 'child work', ...extra });
 const metadata = { inputModalities: ['text', 'image'], context: { contextWindow: 100000 }, reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'low' } };
-const candidate = (id, extra = {}) => ({ id, name:'Candidate '+id, provider: 'provider-' + id, model: 'model-' + id, effort:'low', ...extra });
+const target = (suffix, effort = 'low') => ({ provider: 'provider-' + suffix, model: 'model-' + suffix, effort });
+const routeId = ({provider, model, effort}) => 'route:' + digest([provider, model, effort]);
+const config = extra => normalizePolicy({ enabled: true, defaultModel: target('a'), manualModels: [target('b')], capabilities: [], ...extra });
 const auth = ids => ids.map(id => ({ provider: 'provider-' + id, model: 'model-' + id }));
 function fixture(overrides = {}) {
   const calls = [], parent = makeParent(), journal = overrides.journal ?? new MemoryJournal();
   const { config: configExtra, ...dependencies } = overrides;
-  const policy = normalizePolicy({ enabled: true, candidates: [candidate('a'), candidate('b')], defaultCandidateId:'a', ...configExtra });
+  const policy = config(configExtra);
   const router = new LiveRouter({
     readConfig: () => ({ policy }), createJournal: () => journal,
     resolveModel: async () => structuredClone(metadata), readAuthorization: () => auth(['a', 'b']),
@@ -27,9 +29,9 @@ function fixture(overrides = {}) {
   return { router, calls, parent, journal };
 }
 const exec = (callId, signal) => ({ callId, signal });
-const roleConfig = () => ({ candidates:[candidate('a'),candidate('b',{effort:'high'})], roles:[
+const roleConfig = () => ({ manualModels:[], roles:[
   {id:'debug',name:'Troubleshoot',handoff:'Do not record this note',levels:[
-    {name:'Simple',criteria:'Known steps',candidateId:'a'}, {name:'Complex',criteria:'Several causes',candidateId:'b'}
+    {name:'Simple',criteria:'Known steps',...target('a')}, {name:'Complex',criteria:'Several causes',...target('b','high')}
   ]}
 ] });
 
@@ -38,7 +40,8 @@ test('role call binds revision and ordinal, preflights only its target and prese
   const f = fixture({config:roleConfig(), resolveModel:async(p,m)=>{lookedUp.push([p,m]);return metadata;},preflight:async o=>{preflighted.push(o);}});
   const input=request({role_id:'debug',level:2,policy_revision:f.router.snapshot().revision});
   const value=await f.router.run(f.parent,input,exec('role'));
-  assert.deepEqual([value.roleId,value.level,value.candidateId,value.routingReason],['debug',2,'b','role-level']);
+  const selectedId=routeId(target('b','high'));
+  assert.deepEqual([value.roleId,value.level,value.candidateId,value.routingReason],['debug',2,selectedId,'role-level']);
   assert.deepEqual(lookedUp,[['provider-b','model-b']]);
   assert.deepEqual(preflighted,[{provider:'provider-b',model:'model-b',reasoningEffort:'high'}]);
   assert.deepEqual(f.calls,[{...request(),provider:'provider-b',model:'model-b',reasoning_effort:'high'}]);
@@ -46,11 +49,11 @@ test('role call binds revision and ordinal, preflights only its target and prese
   assert.throws(()=>f.router.run(f.parent,{...input,level:1},exec('role')),{code:'CALL_ID_REUSE'});
   f.router.settle(f.parent.id,value.childId);
   const records=f.journal.load();
-  assert.deepEqual(records.map(r=>[r.status,r.roleId,r.level,r.candidateId]),['intent','accepted','settled'].map(status=>[status,'debug',2,'b']));
+  assert.deepEqual(records.map(r=>[r.status,r.roleId,r.level,r.candidateId]),['intent','accepted','settled'].map(status=>[status,'debug',2,selectedId]));
   assert.doesNotMatch(JSON.stringify(records),/Do not record|Several causes|Troubleshoot|Implement bounded/);
   const recovered=fixture({journal:f.journal}); // No roles in the current policy; history must not be reclassified.
   const [card]=await recovered.router.decisions(f.parent);
-  assert.deepEqual([card.roleId,card.level,card.candidateId,card.routingReason,card.settled],['debug',2,'b','role-level',true]);
+  assert.deepEqual([card.roleId,card.level,card.candidateId,card.routingReason,card.settled],['debug',2,selectedId,'role-level',true]);
   for (const [change,code] of [[{level:1},'AUDIT_CORRUPT'],[{roleId:'new'},'AUDIT_CORRUPT'],[{level:9},'AUDIT_FORMAT_UNSUPPORTED'],
     [{roleId:undefined},'AUDIT_FORMAT_UNSUPPORTED'],[{entry:'subagent',routingReason:'default-candidate'},'AUDIT_FORMAT_UNSUPPORTED']]) {
     const journal=new MemoryJournal();journal.records=[records[0],{...records[1],...change}];
@@ -63,7 +66,7 @@ test('missing, conflicting, stale, unauthorized and unavailable mappings never d
   const policy_revision=f.router.snapshot().revision;
   const input={role_id:'debug',level:2,policy_revision};
   for (const bad of [{role_id:'debug',level:2},{role_id:'debug',policy_revision},{level:1,policy_revision},
-    {...input,candidate_id:'a'},{...input,role_id:' bad'},{...input,policy_revision:' '},
+    {...input,candidate_id:'a'},{...input,target:target('a')},{...input,role_id:' bad'},{...input,policy_revision:' '},
     ...[0,9,2.1,'2',null,undefined,true].map(level=>({...input,level}))]) {
     assert.throws(()=>normalizeRequest(request(bad)),{code:'INVALID_REQUEST'});
   }
@@ -75,21 +78,21 @@ test('missing, conflicting, stale, unauthorized and unavailable mappings never d
 });
 
 test('reordering a level or switching maps invalidates old instructions; revocation before start still wins',async()=>{
-  let config=roleConfig(),allowed=true;
-  const f=fixture({readConfig:()=>({policy:normalizePolicy({enabled:true,defaultCandidateId:'a',...config})}),
+  let routes=roleConfig(),allowed=true;
+  const f=fixture({readConfig:()=>({policy:config(routes)}),
     readAuthorization:()=>auth(allowed?['a','b']:['b']),preflight:async()=>{allowed=false;}});
   const input=request({role_id:'debug',level:2,policy_revision:f.router.snapshot().revision});
-  config.roles[0].levels.reverse();
+  routes.roles[0].levels.reverse();
   await assert.rejects(f.router.run(f.parent,input,exec('old')),{code:'STALE_POLICY'});
   await assert.rejects(f.router.run(f.parent,{...input,policy_revision:f.router.snapshot().revision},exec('new')),{code:'STALE_AUTHORIZATION'});
-  config={...config,roles:[]};
+  routes={...routes,roles:[]};
   await assert.rejects(f.router.run(f.parent,{...input,policy_revision:f.router.snapshot().revision},exec('absent')),{code:'NO_ROUTE'});
   assert.deepEqual(f.journal.load(),[]);assert.deepEqual(f.calls,[]);
 });
 
 test('runtime only selects child options and preserves a deeply frozen parent Agent', async () => {
   const f = fixture(), before = structuredClone(f.parent);
-  const result = await f.router.run(f.parent, request({ candidate_id: 'b' }), exec('first'));
+  const result = await f.router.run(f.parent, request({ target: target('b') }), exec('first'));
   assert.equal(result.childId, 'child-1');
   assert.deepEqual(result.selected, { provider: 'provider-b', model: 'model-b', effort: 'low' });
   assert.deepEqual(f.calls[0], { prompt: 'Implement bounded child work', description: 'child work', provider: 'provider-b', model: 'model-b', reasoning_effort: 'low' });
@@ -117,9 +120,9 @@ test('a pending start on one model does not block another model or lose settleme
     if (model === 'model-a') { entered.resolve(); await release.promise; }
     return { kind: 'activation', childId: 'child-' + model };
   } });
-  const first = f.router.run(f.parent, request({ candidate_id: 'a' }), exec('one'));
+  const first = f.router.run(f.parent, request({ target: target('a') }), exec('one'));
   await entered.promise;
-  const second = await f.router.run(f.parent, request({ candidate_id: 'b' }), exec('two'));
+  const second = await f.router.run(f.parent, request({ target: target('b') }), exec('two'));
   assert.equal(second.childId, 'child-model-b');
   f.router.settle(f.parent.id, second.childId);
   assert.equal(f.router.pending(), true);
@@ -141,9 +144,9 @@ test('settled history does not impose a cumulative creation quota or permit repl
 
 test('host authorization is intersected with configured routes', async () => {
   const f = fixture({ readAuthorization: () => auth(['b']) });
-  await assert.rejects(f.router.run(f.parent, request({ candidate_id: 'a' }), exec('denied-explicit')), { code: 'NO_ROUTE' });
+  await assert.rejects(f.router.run(f.parent, request({ target: target('a') }), exec('denied-explicit')), { code: 'NO_ROUTE' });
   await assert.rejects(f.router.run(f.parent, request(), exec('denied-default')), { code: 'NO_ROUTE' });
-  const result = await f.router.run(f.parent, request({ candidate_id: 'b' }), exec('one'));
+  const result = await f.router.run(f.parent, request({ target: target('b') }), exec('one'));
   assert.equal(result.selected.model, 'model-b');
   const denied = fixture({ readAuthorization: () => [] });
   await assert.rejects(denied.router.run(denied.parent, request(), exec('one')), { code: 'NO_ROUTE' });
@@ -153,7 +156,7 @@ test('host authorization is intersected with configured routes', async () => {
 test('revocation during asynchronous preflight cannot publish the previously selected route', async () => {
   let allowed = auth(['a', 'b']);
   const f = fixture({ readAuthorization: () => allowed, preflight: async () => { allowed = auth(['b']); } });
-  await assert.rejects(f.router.run(f.parent, request({ candidate_id: 'a' }), exec('revoked')));
+  await assert.rejects(f.router.run(f.parent, request({ target: target('a') }), exec('revoked')), { code: 'STALE_AUTHORIZATION' });
   assert.equal(f.calls.length, 0);
 });
 
@@ -314,8 +317,8 @@ test('settlement audit failure pauses internally, snapshots unknown, and duplica
 test('concurrent end-before-receipt events remain isolated by exact parent and child identity', async () => {
   const a=deferred(),b=deferred(),entered=deferred();let starts=0;
   const f=fixture({invokeNative:async()=>{const index=++starts;if(index===2)entered.resolve();await (index===1?a.promise:b.promise);return {kind:'activation',childId:'c'+index};}});
-  const one=f.router.run(f.parent,request({candidate_id:'a'}),exec('one'));
-  const two=f.router.run(f.parent,request({candidate_id:'b'}),exec('two'));
+  const one=f.router.run(f.parent,request({target:target('a')}),exec('one'));
+  const two=f.router.run(f.parent,request({target:target('b')}),exec('two'));
   await entered.promise;
   f.router.settle('foreign','c1');f.router.settle(f.parent.id,'c2');f.router.settle(f.parent.id,'c1');
   b.resolve();await two;a.resolve();await one;
@@ -340,7 +343,7 @@ test('native beforeDispatch fence also checks cancellation and live authorizatio
       try { beforeDispatch(); } catch(error) { error.definitelyNotStarted=true;throw error; }
       dispatches++;return {kind:'activation',childId:'must-not-start'};
     }});
-    const running=f.router.run(f.parent,request({candidate_id:'a'}),exec('fence-'+change,controller.signal));await entered.promise;
+    const running=f.router.run(f.parent,request({target:target('a')}),exec('fence-'+change,controller.signal));await entered.promise;
     if(change==='cancel')controller.abort();else allowed=auth(['b']);release.resolve();
     await assert.rejects(running,{code:change==='cancel'?'CANCELLED':'STALE_AUTHORIZATION',definitelyNotStarted:true});
     assert.equal(dispatches,0);assert.deepEqual(f.journal.load().map(record=>record.status),['intent','rejected']);
@@ -348,44 +351,53 @@ test('native beforeDispatch fence also checks cancellation and live authorizatio
 })
 
 test('request contract rejects unknown fields before metadata or native execution',async()=>{
-  for(const field of ['unexpected','provider','model','effort','name']) {
+  for(const field of ['unexpected','provider','model','effort','name','candidate_id']) {
     let resolutions=0;const f=fixture({resolveModel:async()=>{resolutions++;return metadata;}});
     assert.throws(()=>f.router.run(f.parent,request({[field]:'old'}),exec(field)),{code:'INVALID_REQUEST'});
     assert.equal(resolutions,0);assert.equal(f.calls.length,0);assert.deepEqual(f.journal.load(),[]);
   }
   assert.throws(()=>normalizeRequest(request({candidate_id:''})),{code:'INVALID_REQUEST'});
+  let invoked=0;
+  const unsafe=Object.defineProperty(target('a'),'model',{enumerable:true,get(){invoked++;return 'model-a';}});
+  for(const value of [null,{},'b',{provider:'provider-b',model:'model-b'},{...target('b'),effort:'default'},
+    {...target('b'),id:'legacy'},unsafe,Object.create(target('b'))]) {
+    assert.throws(()=>normalizeRequest(request({target:value})),{code:'INVALID_REQUEST'});
+  }
+  assert.equal(invoked,0);
   assert.throws(()=>normalizeRequest(request({selection_reason:'x'.repeat(1001)})),{code:'INVALID_REQUEST'});
   assert.throws(()=>normalizeRequest(request({name:'worker'})),{code:'INVALID_REQUEST'});
   assert.throws(()=>normalizeRequest(request({cwd:'elsewhere'})),/cwd/);
 });
-test('only the exact selected candidate resolves and selection metadata never enters native args',async()=>{
+test('only the exact selected target resolves and selection metadata never enters native args',async()=>{
   const resolutions=[],f=fixture({resolveModel:async(provider,model)=>{resolutions.push([provider,model]);return metadata;}});
-  const value=await f.router.run(f.parent,request({candidate_id:'b'}),exec('chosen'));
-  assert.deepEqual(resolutions,[['provider-b','model-b']]);assert.equal(value.candidateId,'b');assert.equal(value.routingReason,'explicit-candidate');
-  assert.equal('candidate_id' in f.calls[0],false);assert.equal('selection_reason' in f.calls[0],false);
+  const value=await f.router.run(f.parent,request({target:target('b')}),exec('chosen'));
+  assert.deepEqual(resolutions,[['provider-b','model-b']]);assert.equal(value.candidateId,routeId(target('b')));assert.equal(value.routingReason,'explicit-model');
+  for(const field of ['target','candidate_id','selection_reason']) assert.equal(field in f.calls[0],false);
   assert.equal(JSON.stringify(f.journal.load()).includes('sensitive explanation'),false);
-  assert.ok(f.journal.load().every(row=>row.candidateId==='b'&&row.modelId===JSON.stringify(['provider-b','model-b'])));
+  assert.ok(f.journal.load().every(row=>row.candidateId===routeId(target('b'))&&row.modelId===JSON.stringify(['provider-b','model-b'])));
   const unknown=fixture({resolveModel:async()=>{throw Error('must not resolve');}});
-  await assert.rejects(unknown.router.run(unknown.parent,request({candidate_id:'missing'}),exec('missing')),{code:'NO_ROUTE'});
+  await assert.rejects(unknown.router.run(unknown.parent,request({target:target('missing')}),exec('missing')),{code:'NO_ROUTE'});
   assert.equal(unknown.calls.length,0);
 });
-test('selected target metadata failure cannot trigger resolving or creating a different candidate',async()=>{
+test('selected target metadata failure cannot trigger resolving or creating a different model',async()=>{
   const resolved=[],f=fixture({resolveModel:async(provider)=>{resolved.push(provider);throw Error('catalog offline');}});
-  await assert.rejects(f.router.run(f.parent,request({candidate_id:'b'}),exec('offline')),{code:'NO_ROUTE'});
+  await assert.rejects(f.router.run(f.parent,request({target:target('b')}),exec('offline')),{code:'NO_ROUTE'});
   assert.deepEqual(resolved,['provider-b']);assert.equal(f.calls.length,0);assert.deepEqual(f.journal.load(),[]);
 });
-test('same-model candidates share active quota regardless of alias or effort',async()=>{
-  const f=fixture({config:{candidates:[candidate('a'),candidate('high',{provider:'provider-a',model:'model-a',effort:'high'})],limits:{maxActivePerModel:1}}});
-  const first=await f.router.run(f.parent,request({candidate_id:'a'}),exec('low'));
-  await assert.rejects(f.router.run(f.parent,request({candidate_id:'high'}),exec('high-denied')),{code:'MODEL_CAPACITY'});
+test('same-model targets share active quota across distinct effort identities',async()=>{
+  const high=target('a','high');
+  const f=fixture({config:{manualModels:[high],limits:{maxActivePerModel:1}}});
+  const first=await f.router.run(f.parent,request({target:target('a')}),exec('low'));
+  await assert.rejects(f.router.run(f.parent,request({target:high}),exec('high-denied')),{code:'MODEL_CAPACITY'});
   assert.equal(f.calls.length,1);f.router.settle(f.parent.id,first.childId);
-  const second=await f.router.run(f.parent,request({candidate_id:'high'}),exec('high-allowed'));
+  const second=await f.router.run(f.parent,request({target:high}),exec('high-allowed'));
   assert.equal(second.selected.effort,'high');assert.equal(f.calls[1].reasoning_effort,'high');
+  assert.equal(second.candidateId,routeId(high));assert.notEqual(second.candidateId,first.candidateId);
 });
 test('explicit no-effort metadata omits effort in native calls and preflight',async()=>{
   for(const reasoning of [undefined,{efforts:[]}]) {
     let prepared;const info={inputModalities:['text'],context:{contextWindow:1000},...(reasoning===undefined?{}:{reasoning})};
-    const config={candidates:[candidate('a',{effort:null})]};
+    const config={defaultModel:target('a',null),manualModels:[]};
     const f=fixture({config,resolveModel:async()=>info,preflight:async options=>{prepared=options;}});
     const result=await f.router.run(f.parent,request(),exec('no-effort'));
     assert.equal(result.selected.effort,null);assert.equal('reasoning_effort' in f.calls[0],false);assert.equal('reasoningEffort' in prepared,false);
@@ -394,7 +406,7 @@ test('explicit no-effort metadata omits effort in native calls and preflight',as
 test('unknown or malformed metadata never manufactures no-effort support or invokes getters',async()=>{
   let invoked=0;const getter=Object.defineProperty({...metadata},'reasoning',{enumerable:true,get(){invoked++;return undefined;}});
   for(const info of [undefined,null,{},getter,{...metadata,reasoning:null},{...metadata,reasoning:{}},{...metadata,reasoning:{efforts:['']}},{...metadata,reasoning:{efforts:['default']}}]) {
-    const f=fixture({config:{candidates:[candidate('a',{effort:null})]},resolveModel:async()=>info});
+    const f=fixture({config:{defaultModel:target('a',null),manualModels:[]},resolveModel:async()=>info});
     await assert.rejects(f.router.run(f.parent,request(),exec('no-fabrication')),{code:'NO_ROUTE'});assert.equal(f.calls.length,0);
   }
   assert.equal(invoked,0);
@@ -422,6 +434,6 @@ test('read-only decisions preserve recorded candidate identities and never reint
   for(let i=0;i<2;i++){const [card]=await f.router.decisions(f.parent);assert.equal(card.status,'unknown');assert.equal(card.accepted,true);assert.equal(card.settled,false);assert.equal(card.observed,null);}
   assert.deepEqual(journal.load(),before);assert.equal(f.router.runtime.ledger.state(f.parent.id).paused,true);
   await assert.rejects(f.router.run(f.parent,request(),exec('paused')),{code:'RECOVERY_REQUIRED'});assert.equal(f.calls.length,0);
-  const off=fixture({config:{enabled:false,candidates:[],defaultCandidateId:undefined}});assert.deepEqual(await off.router.decisions(off.parent),[]);
+  const off=fixture({config:{enabled:false,manualModels:[],defaultModel:undefined}});assert.deepEqual(await off.router.decisions(off.parent),[]);
   assert.throws(()=>off.router.run(off.parent,request(),exec('off')),{code:'ROUTER_DISABLED'});assert.deepEqual(off.journal.load(),[]);
 });

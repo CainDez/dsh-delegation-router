@@ -1,6 +1,6 @@
 {
   "name": "dsh-delegation-router",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "private": true,
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "delegation",
     "model-routing"
   ],
-  "description": "Map roles and task difficulty to model profiles for new text subagents, with host authorization checks and first-request verification.",
+  "description": "Assign models and reasoning efforts directly by role and difficulty, share model notes across presets, and verify new text subagents’ first requests.",
   "type": "module",
   "license": "MIT",
   "engines": {

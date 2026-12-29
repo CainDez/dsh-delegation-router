@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { fail } from './errors.js';
-import { isConfigId, isLevel } from './config.js';
+import { configuredTargets, isConfigId, isLevel, modelTarget, normalizeModelTarget, targetKey } from './config.js';
 
 // Model and authorization metadata must never invoke an adapter getter.
 function own(value, key) {
@@ -26,28 +27,37 @@ export function authorized(candidate, routes) {
 }
 
 /** Select once from the frozen policy. Only the resulting model needs metadata. */
-export function selectRoute(config, requestedId, roleId, level) {
+export function selectRoute(config, target, roleId, level) {
   if (!config.enabled) fail('ROUTER_DISABLED', 'Child-agent model routing is disabled');
   const byRole = roleId !== undefined || level !== undefined;
-  let candidateId = requestedId === undefined ? config.defaultCandidateId : requestedId;
-  if (byRole) {
-    if (requestedId !== undefined || !isConfigId(roleId) || !isLevel(level)) fail('INVALID_REQUEST', 'Choose a candidate or a role and level, not both');
-    const mapping = config.roles?.find(role => role.id === roleId)?.levels[level - 1];
-    if (!mapping) fail('NO_ROUTE', 'No mapping for this role and level in the active preset; no fallback is permitted');
-    candidateId = mapping.candidateId;
+  if (byRole && target !== undefined) {
+    fail('INVALID_REQUEST', 'Choose one model target or a role and level, not both');
   }
-  const candidate = config.candidates.find(item => item.id === candidateId);
-  if (!candidate) fail('NO_ROUTE', 'Selected candidate does not exist; no fallback is permitted');
-  const { provider, model, effort } = candidate;
-  const reason = byRole ? 'role-level' : requestedId === undefined ? 'default-candidate' : 'explicit-candidate';
-  return Object.freeze({ candidateId, provider, model, effort, reason, ...(byRole ? { roleId, level } : {}) });
+  let mapping;
+  if (byRole) {
+    if (!isConfigId(roleId) || !isLevel(level)) fail('INVALID_REQUEST', 'Invalid role or level');
+    mapping = config.roles?.find(role => role.id === roleId)?.levels[level - 1];
+    if (!mapping) fail('NO_ROUTE', 'No mapping for this role and level in the active preset; no fallback is permitted');
+  }
+  if (target !== undefined) {
+    let key;
+    try { key = targetKey(normalizeModelTarget(target)); }
+    catch { fail('INVALID_REQUEST', 'Expected an exact model target with an explicit effort or null'); }
+    mapping = configuredTargets(config).find(item => targetKey(item) === key);
+    if (!mapping) fail('NO_ROUTE', 'This exact model and effort are not configured in the active preset');
+  }
+  const selected = modelTarget(mapping ?? config.defaultModel);
+  // Preserve journal compatibility without making the audit id a selector.
+  const candidateId = 'route:' + createHash('sha256').update(targetKey(selected)).digest('hex');
+  const reason = byRole ? 'role-level' : target !== undefined ? 'explicit-model' : 'default-model';
+  return Object.freeze({candidateId, ...selected, reason, ...(byRole ? {roleId, level} : {})});
 }
 
 export function validateModel(route, info, tokens) {
-  if (!info || typeof info !== 'object' || Array.isArray(info)) fail('NO_ROUTE', 'Selected candidate metadata is unavailable');
+  if (!info || typeof info !== 'object' || Array.isArray(info)) fail('NO_ROUTE', 'Selected model metadata is unavailable');
   for (const key of ['provider', 'model', 'id']) {
     const value = own(info, key);
-    if (value !== undefined && value !== (key === 'provider' ? route.provider : route.model)) fail('NO_ROUTE', 'Selected candidate metadata identity does not match');
+    if (value !== undefined && value !== (key === 'provider' ? route.provider : route.model)) fail('NO_ROUTE', 'Selected model metadata identity does not match');
   }
   const inputs = own(info, 'inputModalities');
   if (!Array.isArray(inputs)) fail('NO_ROUTE', 'Missing input modalities');
@@ -57,19 +67,19 @@ export function validateModel(route, info, tokens) {
     if (!validText(input)) fail('NO_ROUTE', 'Invalid input modality');
     if (input === 'text') text = true;
   }
-  if (!text) fail('NO_ROUTE', 'Selected candidate must support text');
+  if (!text) fail('NO_ROUTE', 'Selected model must support text');
   const context = own(info, 'context');
   const capacity = own(context, 'contextWindow') ?? own(context, 'maxInputTokens') ?? own(info, 'contextWindow');
   if (!Number.isFinite(tokens) || tokens < 0) fail('INVALID_FACTS', 'Context token demand must be nonnegative and finite');
-  if (!Number.isFinite(capacity) || capacity < tokens) fail('NO_ROUTE', 'Selected candidate context capacity is unknown or insufficient');
+  if (!Number.isFinite(capacity) || capacity < tokens) fail('NO_ROUTE', 'Selected model context capacity is unknown or insufficient');
   const reasoning = own(info, 'reasoning');
   const efforts = reasoning === undefined ? [] : own(reasoning, 'efforts');
-  if (!Array.isArray(efforts)) fail('NO_ROUTE', 'Selected candidate reasoning capability is unknown');
+  if (!Array.isArray(efforts)) fail('NO_ROUTE', 'Selected model reasoning capability is unknown');
   const supported = new Set();
   for (let i = 0; i < efforts.length; i++) {
     const item = own(efforts, i), id = typeof item === 'string' ? item : own(item, 'id');
     if (!validText(id) || id === 'default' || supported.has(id)) fail('NO_ROUTE', 'Invalid reasoning effort');
     supported.add(id);
   }
-  if (route.effort === null ? supported.size !== 0 : !supported.has(route.effort)) fail('NO_ROUTE', 'Selected candidate effort is not supported; no replacement is permitted');
+  if (route.effort === null ? supported.size !== 0 : !supported.has(route.effort)) fail('NO_ROUTE', 'Selected model effort is not supported; no replacement is permitted');
 }

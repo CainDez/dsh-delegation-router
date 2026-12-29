@@ -34,7 +34,7 @@ try {
   // sit beside extracted src/client so their ../ imports test the archive, not checkout.
   cpSync(join(root,'test'),join(cwd,'test'),{recursive:true,errorOnExist:true,force:false});
   mkdirSync(join(cwd,'scripts'));
-  cpSync(join(root,'scripts','check.js'),join(cwd,'scripts','check.js'),{errorOnExist:true,force:false});
+  for (const file of ['check.js','sync-client-schema.js']) cpSync(join(root,'scripts',file),join(cwd,'scripts',file),{errorOnExist:true,force:false});
   run(process.execPath,['scripts/check.js'],cwd);
   const testFiles=readdirSync(join(cwd,'test')).filter(name=>name.endsWith('.test.js')).sort().map(name=>'test/'+name);
   const tests=run(process.execPath,['--test',...testFiles],cwd);

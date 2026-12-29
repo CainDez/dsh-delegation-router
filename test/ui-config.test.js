@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { compilePluginConfig, normalizePolicy } from '../src/config.js';
+import { compilePluginConfig, normalizePolicy, configuredTargets, modelTarget } from '../src/config.js';
 import { LiveRouter } from '../src/live-router.js';
 import { MemoryJournal } from './memory-journal.js';
 
@@ -31,8 +31,8 @@ test('native schema exposes only the ui entry and auditFile; ui stays volatile r
   assert.equal(RouterConfig.dict.auditFile.meta.volatile, undefined);
 });
 
-test('schema describes fixed candidates and the required schema version', () => {
-  assert.match(RouterConfig.dict.ui.meta.description, /候选/);
+test('schema describes direct selection, shared notes and the migration boundary', () => {
+  assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 7.*defaultModel.*模型能力说明/);
   assert.doesNotMatch(RouterConfig.dict.ui.meta.description, /schemaVersion [345]/);
   assert.match(RouterConfig.dict.ui.meta.description, /schemaVersion 6/);
   assert.match(RouterConfig.dict.ui.meta.description, /delegation_config/);
@@ -46,7 +46,7 @@ test('the absent entry initializes a fresh empty configuration; explicit empty s
     const result = compilePluginConfig(raw);
     assert.deepEqual(result.policy, normalizePolicy());
     assert.equal(result.policy.enabled, false);
-    assert.deepEqual(result.policy.candidates, []); assert.equal(Object.hasOwn(result.policy, 'defaultCandidateId'), false);
+    assert.deepEqual(configuredTargets(result.policy), []); assert.equal(Object.hasOwn(result.policy, 'defaultModel'), false);
     assert.ok(Object.isFrozen(result));
   }
   invalid({ ui: {} });
@@ -54,12 +54,12 @@ test('the absent entry initializes a fresh empty configuration; explicit empty s
   invalid({ ui: { schemaVersion: 0 } });
 });
 
-test('active preset compiles to the identical exact candidate configuration', () => {
+test('v6 default and unused options compile to identical exact model choices', () => {
   const raw = ui({ limits: { maxActivePerModel: 1 } });
   const result = compilePluginConfig({ ui: raw });
-  assert.deepEqual(result.policy, normalizePolicy({ enabled: true, candidates: raw.configs[0].candidates, defaultCandidateId: 'fast', limits: raw.limits }));
-  assert.equal(result.policy.defaultCandidateId, 'fast');
-  assert.deepEqual(result.policy.candidates.map(item => item.effort), ['low', 'high']);
+  assert.deepEqual(result.policy, normalizePolicy({ enabled: true, defaultModel: modelTarget(candidate()), manualModels:[modelTarget(candidate('deep','high'))], capabilities:[], limits: raw.limits }));
+  assert.equal(result.policy.defaultModel.effort, 'low');
+  assert.deepEqual(configuredTargets(result.policy).map(item => item.effort), ['low', 'high']);
   assert.deepEqual(Object.keys(result), ['policy']);
 });
 
@@ -76,7 +76,7 @@ test('audit path remains an independent optional field', () => {
 });
 
 test('precise effort including null is retained; missing, default, unknown fields and invalid references reject', () => {
-  assert.equal(compilePluginConfig({ ui: ui({ candidates: [candidate('fast', null)] }) }).policy.candidates[0].effort, null);
+  assert.equal(compilePluginConfig({ ui: ui({ candidates: [candidate('fast', null)] }) }).policy.defaultModel.effort, null);
   for (const extra of [
     { candidates: [{ ...candidate(), effort: undefined }] }, { candidates: [candidate('fast', '')] }, { candidates: [candidate('fast', 'default')] },
     { candidates: [{ ...candidate(), provider: undefined }] },
@@ -111,15 +111,15 @@ test('cyclic sparse and excessive configuration structures reject before compila
 test('compiler does not mutate deeply frozen candidates or alias input records', () => {
   const raw = freeze({ ui: ui(), auditFile: 'C:/audit/router.jsonl' }), before = structuredClone(raw);
   const result = compilePluginConfig(raw); assert.deepEqual(raw, before); assert.ok(Object.isFrozen(result));
-  assert.notEqual(result.policy.candidates[0], raw.ui.configs[0].candidates[0]); assert.ok(Object.isFrozen(result.policy.candidates[0]));
+  assert.notEqual(result.policy.defaultModel, raw.ui.configs[0].candidates[0]); assert.ok(Object.isFrozen(result.policy.defaultModel));
 });
 
 test('disabled presets do not receive implicit candidates or defaults', () => {
   for (const candidates of [[], [candidate()]]) {
     const value = ui({ enabled: false, candidates, defaultCandidateId: undefined });
     const result = compilePluginConfig({ ui: value });
-    assert.deepEqual(result.policy.candidates, candidates);
-    assert.equal(Object.hasOwn(result.policy, 'defaultCandidateId'), false);
+    assert.deepEqual(configuredTargets(result.policy), candidates.map(modelTarget));
+    assert.equal(Object.hasOwn(result.policy, 'defaultModel'), false);
     invalid({ ui: { ...value, enabled: true } });
   }
 });
@@ -129,9 +129,9 @@ const multi = (activeConfigId = 'first') => ({ schemaVersion: 6, enabled: true,
     { id: 'first', name: '任意预设 First', defaultCandidateId: 'fast', candidates: ui().configs[0].candidates },
     { id: 'second', name: '任意预设 Second', defaultCandidateId: 'deep', candidates: [{ ...candidate(), name: 'Preset-specific name' }, candidate('deep', 'high')] },
   ] });
-const routePool = policy => policy.candidates.map(({ id, provider, model, effort }) => ({ id, provider, model, effort }));
+const routePool = policy => new Set(configuredTargets(policy));
 
-test('active preset supplies labels and default while audit, enabled and limits stay global', () => {
+test('active preset supplies its own default, archive labels are absent, audit and limits stay global', () => {
   const first = compilePluginConfig({ ui: multi() }).policy;
   for (const active of ['first', 'second']) {
     const raw = freeze({ ui: multi(active), auditFile: 'C:/global/audit.jsonl' }), before = structuredClone(raw);
@@ -140,10 +140,10 @@ test('active preset supplies labels and default while audit, enabled and limits 
     assert.equal(result.auditFile, 'C:/global/audit.jsonl'); assert.equal(result.policy.enabled, true);
     assert.equal(result.policy.limits.maxActivePerModel, 1);
     assert.deepEqual(routePool(result.policy), routePool(first));
-    assert.equal(result.policy.defaultCandidateId, active === 'first' ? 'fast' : 'deep');
-    assert.equal(result.policy.candidates[0].name, active === 'first' ? 'fast' : 'Preset-specific name');
-    assert.ok(Object.isFrozen(result)); assert.ok(Object.isFrozen(result.policy.candidates[0]));
-    assert.notEqual(result.policy.candidates[0], raw.ui.configs.find(row => row.id === active).candidates[0]); assert.deepEqual(raw, before);
+    assert.equal(result.policy.defaultModel.effort, active === 'first' ? 'low' : 'high');
+    assert.doesNotMatch(JSON.stringify(result.policy), /Preset-specific name|candidateId|sources/);
+    assert.ok(Object.isFrozen(result)); assert.ok(Object.isFrozen(result.policy.defaultModel));
+    assert.notEqual(result.policy.defaultModel, raw.ui.configs.find(row => row.id === active).candidates[0]); assert.deepEqual(raw, before);
   }
   invalid({ ui: { ...multi(), auditFile: 'C:/nested/audit.jsonl' } });
   const nested = multi(); nested.configs[0].auditFile = 'C:/nested/audit.jsonl'; invalid({ ui: nested });
@@ -195,7 +195,7 @@ test('inactive edits are live-safe during preparation or active child work', () 
     }
     router.inFlight = 0; runtime.recovered.clear(); raw.ui.configs[0].candidates[0].model = 'updated-model';
     assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(raw))); assert.notEqual(router.ensure(), runtime);
-    assert.equal(compilePluginConfig(raw).policy.candidates[0].model, 'updated-model');
+    assert.equal(compilePluginConfig(raw).policy.defaultModel.model, 'updated-model');
   } finally { router.close(); }
 });
 
@@ -216,7 +216,7 @@ test('preset compilation preserves LiveRouter CONFIG_BUSY, disable and global au
       for (const change of [
         value => { value.ui.limits.maxActivePerModel = 2; },
         value => { value.ui.configs[0].candidates[0].model = 'different-global-model'; },
-        value => { value.ui.configs[0].candidates[0].name = 'Current preset label'; },
+        value => { value.ui.configs[0].candidates[0].effort = 'max'; },
       ]) { const changed = structuredClone(raw); change(changed); assert.throws(() => router.validateUpdate(compilePluginConfig(changed)), { code: 'CONFIG_BUSY' }); }
       const disabled = structuredClone(switched); disabled.ui.enabled = false;
       assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(disabled)));

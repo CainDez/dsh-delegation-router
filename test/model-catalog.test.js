@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { singlePreset } from './preset-fixture.js';
+import { role, singlePreset, target } from './direct-fixture.js';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
@@ -72,17 +72,15 @@ function flatten(node) {
 const views = new WeakMap();
 const viewOf = editor => { let ui = views.get(editor); if (!ui) views.set(editor, ui = new plugin.RouterView()); return ui; };
 const settings = (editor, catalog, ui = viewOf(editor)) => flatten(plugin.RouterSettings({ editor, catalog, ui, t }));
-// Editors are no longer inline for every row: only the row opened with ui.open shows the catalog panel, the two
-// pickers and their hints, so the first preset row (the one these tests drive) is opened before rendering.
-const page = (editor, catalog, ui = viewOf(editor)) => {
-  const row = editor.candidateRows()[0];
-  if (row && ui.getSnapshot().editing?.id !== row.id) ui.open(row);
-  return settings(editor, catalog, ui);
-};
-// Closed rows replace the old collapsed <details data-candidate>: the manual list only exists while no row is open.
-const closed = (editor, catalog) => { const ui = viewOf(editor); ui.go('main'); return settings(editor, catalog, ui); };
+const page = settings;
 const field = (nodes, type, label) => nodes.find(node => node?.type === type && node.props['aria-label'] === t(label));
-function configured() { return { ...copy(plugin.emptyDraft()), candidates: [{ id: 'keep-alias', name: 'Keep name', provider: 'alpha', model: 'actual-model', effort: 'thorough', description: 'Keep description' }], defaultCandidateId: 'keep-alias' }; }
+function configured() {
+  const defaultModel = target('actual-model', 'thorough', 'alpha');
+  return { ...copy(plugin.emptyDraft()), defaultModel, roles: [role('Keep name', defaultModel)],
+    capabilities: [{ provider: 'alpha', model: 'actual-model', description: 'Keep description' }] };
+}
+const select = (catalog, editor, provider, model) => catalog.select(editor, 'defaultModel', key(provider, model));
+const effort = (catalog, editor, value) => catalog.setEffort(editor, 'defaultModel', JSON.stringify(value));
 
 test('normalizer uses current native efforts/id/name and whitelists display fields only', () => {
   const response = nativeCatalog(), before = copy(response), normalized = copy(normalizeCatalog(response));
@@ -101,7 +99,7 @@ test('malformed and incomplete reasoning responses fail closed, not as a fresh e
     { groups: [], failures: [{ provider: 'old-shape', error: 'not-current-contract' }] }]) {
     assert.throws(() => normalizeCatalog(value), /Invalid native model catalog/);
     const h = harness(); h.setResponse(async () => ok(value)); const catalog = new ModelCatalog(h.ctx);
-    assert.equal(await catalog.load(), false); assert.equal(catalog.getSnapshot().status, 'error'); assert.equal(catalog.select({ edit() { assert.fail(); } }, 0, key('p', 'm')), false); catalog.dispose();
+    assert.equal(await catalog.load(), false); assert.equal(catalog.getSnapshot().status, 'error'); assert.equal(select(catalog, { edit() { assert.fail(); } }, 'p', 'm'), false); catalog.dispose();
   }
 });
 
@@ -137,14 +135,14 @@ test('catalog refresh control shows loading, successful counts and adjacent fail
   const pending = button().props.onClick();
   assert.ok(page(editor, catalog).includes(t('catalogLoading'))); await pending;
   assert.ok(page(editor, catalog).some(node => typeof node === 'string' && node.startsWith(t('catalogReady')) && node.includes('3')));
-  // The catalog panel now lives inside the opened row; the manual list replaces the old <details data-candidate>
-  // rows, so every candidate stays closed (no editor rendered) until it is opened.
-  assert.ok(page(editor, catalog).find(node => node?.props?.['data-model-catalog']));
-  const nodes = closed(editor, catalog);
-  const manual = nodes.find(node => node?.type === 'div' && node.props.className === 'dr-list' && flatten(node).some(row => row?.props?.['data-candidate']));
-  assert.equal(manual.type, 'div');
-  assert.ok(flatten(manual).some(node => node?.type === 'button' && node.props['data-candidate'] === 'keep-alias' && !node.props.open));
-  assert.equal(nodes.some(node => node?.props?.['data-model-editor']), false);
+  const nodes = page(editor, catalog);
+  assert.equal(nodes.filter(node => node?.props?.['data-model-catalog']).length, 1);
+  assert.equal(field(nodes, 'select', 'chooseModel').props.value, key('alpha', 'actual-model'));
+  assert.equal(nodes.some(node => node?.props?.['data-model-editor'] || node?.props?.['data-candidate']), false);
+  const partial = nativeCatalog(); partial.failures = [{ id: 'offline', name: 'Offline provider', message: 'hidden' }];
+  h.setResponse(async () => ok(partial)); await button().props.onClick();
+  assert.ok(page(editor, catalog).includes(t('catalogPartial')));
+  assert.ok(page(editor, catalog).includes('Offline provider (offline)'));
   assert.equal(h.mutations.length, 0); editor.dispose(); catalog.dispose();
 });
 
@@ -209,7 +207,7 @@ test('native refusals and transport failures report safe diagnostics while old o
     const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
     const before = copy(editor.getSnapshot()); h.setResponse(fail); assert.equal(await catalog.load(), false);
     assert.equal(catalog.getSnapshot().errorCode, 'catalog/unavailable'); assert.equal(catalog.getSnapshot().groups.length, 0);
-    assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), false); assert.deepEqual(copy(editor.getSnapshot()), before);
+    assert.equal(select(catalog, editor, 'alpha', 'actual-model'), false); assert.deepEqual(copy(editor.getSnapshot()), before);
     const nodes = page(editor, catalog);
     assert.ok(nodes.includes(t('catalogFailed'))); assert.ok(nodes.includes(t('serviceUnknown')));
     assert.doesNotMatch(JSON.stringify([catalog.getSnapshot(), nodes]), /original (provider|transport) detail/);
@@ -221,8 +219,8 @@ test('partial failures retain id and name but redact errors; successful groups r
   const h = harness(configured()), value = nativeCatalog(); value.failures = [{ id: 'failed', name: 'Failed Provider', message: 'original partial diagnostic', extra: 'discard' }];
   h.setResponse(async () => ok(value)); const catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   assert.deepEqual(copy(catalog.getSnapshot().failures), [{ id: 'failed', name: 'Failed Provider', message: 'Model catalog unavailable for this provider.' }]);
-  assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), true);
-  editor.edit(next => Object.assign(next.candidates[0], { provider: 'failed', model: 'retained-model', effort: 'old' }));
+  assert.equal(select(catalog, editor, 'alpha', 'plain'), true);
+  editor.edit(next => { next.defaultModel = target('retained-model', 'old', 'failed'); });
   const before = copy(editor.getSnapshot().draft); const nodes = page(editor, catalog);
   assert.ok(nodes.includes(t('catalogUnverified'))); assert.equal(nodes.includes(t('catalogMissing')), false);
   assert.ok(nodes.includes('Failed Provider (failed)')); assert.ok(nodes.includes(t('catalogPartial')));
@@ -231,7 +229,7 @@ test('partial failures retain id and name but redact errors; successful groups r
   editor.dispose(); catalog.dispose();
 });
 
-test('catalog load, refresh, missing model and effort changes never rewrite saved candidates or revisions', async () => {
+test('catalog load, refresh, missing model and effort changes never rewrite saved direct targets or revisions', async () => {
   const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t), before = copy(editor.getSnapshot());
   await catalog.load(); assert.deepEqual(copy(editor.getSnapshot()), before);
   const value = nativeCatalog(); value.groups[0].models[0].reasoning = { efforts: [{ id: 'new-effort', name: 'New effort' }], defaultEffort: 'new-effort' };
@@ -241,8 +239,8 @@ test('catalog load, refresh, missing model and effort changes never rewrite save
   editor.dispose(); catalog.dispose();
 });
 
-test('unknown persistent candidate fields stay read-only: no raw values, selection or save overwrite', async () => {
-  const ui = configured(); ui.candidates[0].unknownField = 'preserve';
+test('unknown persistent target fields stay read-only: no raw values, selection or save overwrite', async () => {
+  const ui = configured(); ui.defaultModel.unknownField = 'preserve';
   const h = harness(ui), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   const state = editor.getSnapshot();
   assert.equal(state.invalidSource, true);
@@ -251,30 +249,33 @@ test('unknown persistent candidate fields stay read-only: no raw values, selecti
   assert.ok(nodes.some(node => typeof node === 'string' && node.includes(t('invalidSource'))), t('invalidSource'));
   assert.ok(nodes.some(node => node?.props?.role === 'alert'), 'role=alert');
   assert.doesNotMatch(nodes.filter(node => typeof node === 'string').join(' '), /unknownField/);
-  assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), false);
-  assert.equal(catalog.setEffort(editor, 0, JSON.stringify('brief')), false);
+  assert.equal(select(catalog, editor, 'alpha', 'actual-model'), false);
+  assert.equal(effort(catalog, editor, 'brief'), false);
   assert.equal(editor.edit(next => { next.enabled = true; }), false);
   assert.equal(await editor.save(), false); assert.equal(h.mutations.length, 0);
   assert.deepEqual(copy(h.config().value.ui), singlePreset(ui));
   editor.dispose(); catalog.dispose();
 });
 
-test('only explicit model selection updates pair and exact effort, preserving candidate metadata', async () => {
-  const ui = configured(), h = harness(ui), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
-  assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), true);
-  const draft = copy(editor.getSnapshot().draft); assert.deepEqual(draft, ui);
+test('only explicit model selection updates pair and exact effort, preserving roles and shared capabilities', async () => {
+  const ui = configured(); ui.defaultModel = target('plain', null, 'alpha');
+  const h = harness(ui), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
+  assert.equal(select(catalog, editor, 'alpha', 'actual-model'), true);
+  const draft = copy(editor.getSnapshot().draft);
+  assert.deepEqual(draft, { ...ui, defaultModel: target('actual-model', 'thorough', 'alpha') });
   assert.equal(editor.getSnapshot().dirty, true); assert.equal(editor.baseRevision, 9); assert.equal(h.mutations.length, 0);
   assert.doesNotMatch(JSON.stringify(draft), /Friendly Model|credential|routableProviders/); editor.dispose(); catalog.dispose();
 });
 
 test('undeclared native default needs one real effort, with no synthetic default option', async () => {
   const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
-  assert.equal(catalog.select(editor, 0, key('alpha', 'no-default')), true);
-  assert.equal(editor.getSnapshot().draft.candidates[0].effort, '');
+  assert.equal(select(catalog, editor, 'alpha', 'no-default'), true);
+  assert.equal(editor.getSnapshot().draft.defaultModel.effort, '');
+  assert.equal(plugin.validDraft(editor.getSnapshot().draft), false);
   const nodes = page(editor, catalog), picker = field(nodes, 'select', 'effort'); assert.ok(nodes.includes(t('effortRequired')));
   assert.deepEqual(flatten(picker).filter(node => node?.type === 'option').map(node => node.props.value), ['', JSON.stringify('real')]);
   const before = copy(editor.getSnapshot()); picker.props.onChange({ target: { value: JSON.stringify('default') } }); assert.deepEqual(copy(editor.getSnapshot()), before);
-  picker.props.onChange({ target: { value: JSON.stringify('real') } }); assert.equal(editor.getSnapshot().draft.candidates[0].effort, 'real');
+  picker.props.onChange({ target: { value: JSON.stringify('real') } }); assert.equal(editor.getSnapshot().draft.defaultModel.effort, 'real');
   assert.equal(await editor.save(), true); editor.dispose(); catalog.dispose();
 });
 
@@ -284,19 +285,19 @@ test('verified absent or empty reasoning supports null and never changes an exis
     const value = nativeCatalog(); value.groups[0].models.find(model => model.id === 'plain').reasoning = reasoning;
     h.setResponse(async () => ok(value)); const before = copy(editor.getSnapshot()); await catalog.load();
     assert.deepEqual(copy(editor.getSnapshot()), before);
-    assert.equal(catalog.select(editor, 0, key('alpha', 'plain')), true);
-    assert.equal(editor.getSnapshot().draft.candidates[0].effort, null);
+    assert.equal(select(catalog, editor, 'alpha', 'plain'), true);
+    assert.equal(editor.getSnapshot().draft.defaultModel.effort, null);
     const nodes = page(editor, catalog), picker = field(nodes, 'select', 'effort');
     assert.ok(nodes.includes(t('noReasoning')));
     assert.deepEqual(flatten(picker).filter(node => node?.type === 'option').map(node => node.props.value), ['', 'null']);
-    assert.equal(await editor.save(), true); assert.equal(h.mutations[0].ops[0].value.configs[0].candidates[0].effort, null);
+    assert.equal(await editor.save(), true); assert.equal(h.mutations[0].ops[0].value.configs[0].defaultModel.effort, null);
     editor.dispose(); catalog.dispose();
   }
 });
 
 test('failed malformed and unknown catalog records cannot manufacture null or discard drafts', async () => {
   const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t);
-  editor.edit(next => { next.candidates[0].description = 'Retain dirty draft'; }); const before = copy(editor.getSnapshot());
+  editor.edit(next => { next.capabilities[0].description = 'Retain dirty draft'; }); const before = copy(editor.getSnapshot());
   for (const response of [
     { ok: false, error: { message: 'offline' } }, ok({ ...nativeCatalog(), failures: [{ id: 'alpha', message: 'partial' }] }),
     ok({ groups: [{ id: 'alpha', models: [{}] }], failures: [] }),
@@ -305,8 +306,8 @@ test('failed malformed and unknown catalog records cannot manufacture null or di
     ok({ groups: [], failures: [] })
   ]) {
     h.setResponse(async () => response); await catalog.load();
-    assert.equal(catalog.select(editor, 0, key('alpha', 'actual-model')), false);
-    assert.equal(catalog.setEffort(editor, 0, 'null'), false);
+    assert.equal(select(catalog, editor, 'alpha', 'actual-model'), false);
+    assert.equal(effort(catalog, editor, null), false);
     assert.deepEqual(copy(editor.getSnapshot()), before); assert.equal(h.mutations.length, 0);
     assert.equal(page(editor, catalog).includes(t('noReasoning')), false);
   }
@@ -314,7 +315,7 @@ test('failed malformed and unknown catalog records cannot manufacture null or di
 });
 
 test('saved stale effort remains visible and cannot be newly selected', async () => {
-  const ui = configured(); ui.candidates[0].effort = 'old-effort';
+  const ui = configured(); ui.defaultModel.effort = 'old-effort';
   const h = harness(ui), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   const nodes = page(editor, catalog), picker = field(nodes, 'select', 'effort');
   assert.ok(nodes.includes('Friendly Model — actual-model'));
@@ -322,18 +323,20 @@ test('saved stale effort remains visible and cannot be newly selected', async ()
   const unknown = flatten(picker).find(node => node?.type === 'option' && node.props.value === JSON.stringify('old-effort'));
   assert.equal(unknown.props.disabled, true); const before = copy(editor.getSnapshot());
   picker.props.onChange({ target: { value: JSON.stringify('old-effort') } }); assert.deepEqual(copy(editor.getSnapshot()), before);
-  picker.props.onChange({ target: { value: JSON.stringify('brief') } }); assert.equal(editor.getSnapshot().draft.candidates[0].effort, 'brief');
-  assert.equal(editor.getSnapshot().draft.candidates[0].id, 'keep-alias'); assert.equal(editor.getSnapshot().draft.candidates[0].name, 'Keep name'); editor.dispose(); catalog.dispose();
+  picker.props.onChange({ target: { value: JSON.stringify('brief') } });
+  const draft = copy(editor.getSnapshot().draft);
+  assert.deepEqual(draft, { ...ui, defaultModel: target('actual-model', 'brief', 'alpha') });
+  editor.dispose(); catalog.dispose();
 });
 
-test('stale callbacks revalidate current catalog, effort and candidate identity', async () => {
+test('stale callbacks revalidate current catalog, effort and replaced target', async () => {
   const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   const nodes = page(editor, catalog), picker = field(nodes, 'select', 'chooseModel'), effort = field(nodes, 'select', 'effort');
-  const updated = nativeCatalog(); updated.groups[0].models = [{ id: 'actual-model', reasoning: { efforts: [{ id: 'fresh', name: 'Fresh' }], defaultEffort: 'fresh' } }];
+  const updated = nativeCatalog(); updated.groups[0].models = [{ id: 'actual-model', reasoning: { efforts: [{ id: 'fresh', name: 'Fresh' }], defaultEffort: 'fresh' } }, { id: 'plain' }];
   h.setResponse(async () => ok(updated)); await catalog.load(); let before = copy(editor.getSnapshot());
   picker.props.onChange({ target: { value: key('alpha', 'no-default') } }); effort.props.onChange({ target: { value: JSON.stringify('brief') } });
   assert.deepEqual(copy(editor.getSnapshot()), before);
-  editor.edit(next => { next.candidates[0].id = 'replacement'; }); before = copy(editor.getSnapshot());
+  editor.edit(next => { next.defaultModel = target('plain', null, 'alpha'); }); before = copy(editor.getSnapshot());
   picker.props.onChange({ target: { value: key('alpha', 'actual-model') } }); effort.props.onChange({ target: { value: JSON.stringify('fresh') } });
   assert.deepEqual(copy(editor.getSnapshot()), before); editor.dispose(); catalog.dispose();
 });
@@ -342,25 +345,27 @@ test('losing reasoning never silently replaces a saved effort with null; explici
   const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   const value = nativeCatalog(); delete value.groups[0].models[0].reasoning; h.setResponse(async () => ok(value));
   const before = copy(editor.getSnapshot()); await catalog.load(); assert.deepEqual(copy(editor.getSnapshot()), before);
-  const picker = field(page(editor, catalog), 'select', 'effort');
+  const nodes = page(editor, catalog), picker = field(nodes, 'select', 'effort');
+  assert.equal(nodes.includes(t('noReasoning')), false);
   picker.props.onChange({ target: { value: JSON.stringify('brief') } }); assert.deepEqual(copy(editor.getSnapshot()), before);
-  picker.props.onChange({ target: { value: 'null' } }); assert.equal(editor.getSnapshot().draft.candidates[0].effort, null);
+  picker.props.onChange({ target: { value: 'null' } }); assert.equal(editor.getSnapshot().draft.defaultModel.effort, null);
+  assert.ok(page(editor, catalog).includes(t('noReasoning')));
   editor.dispose(); catalog.dispose();
 });
 
-test('catalog failure does not block candidate management, saving or raw CAS', async () => {
+test('catalog failure does not block capability editing, saving or raw CAS', async () => {
   const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t);
   h.setResponse(async () => { throw Error('catalog offline'); }); await catalog.load();
-  editor.edit(next => { next.candidates[0].description = 'Edit despite offline catalog'; });
+  editor.edit(next => { next.capabilities[0].description = 'Edit despite offline catalog'; });
   assert.equal(await editor.save(), true); assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].revision, 9);
   assert.deepEqual(h.mutations[0].ops.map(op => [op.op, op.path]), [['set', ['ui']]]);
-  assert.equal(h.mutations[0].ops[0].value.configs[0].candidates[0].description, 'Edit despite offline catalog'); assert.equal(h.mutations[0].ops[0].value.configs[0].candidates[0].effort, 'thorough');
+  assert.equal(h.mutations[0].ops[0].value.capabilities[0].description, 'Edit despite offline catalog'); assert.equal(h.mutations[0].ops[0].value.configs[0].defaultModel.effort, 'thorough');
   assert.equal(editor.getSnapshot().saved, true); assert.equal(editor.getSnapshot().conflicted, false); editor.dispose(); catalog.dispose();
 });
 
 test('successful saves remain saved and nonconflicted across independent catalog refreshes', async () => {
   const h = harness(configured()), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
-  editor.edit(next => { next.candidates[0].description = 'Saved configuration'; }); assert.equal(await editor.save(), true);
+  editor.edit(next => { next.capabilities[0].description = 'Saved configuration'; }); assert.equal(await editor.save(), true);
   const before = copy(editor.getSnapshot()); h.subscriptions.get('settings/document-updated')(); await catalog.inFlight.promise;
   assert.deepEqual(copy(editor.getSnapshot()), before); assert.equal(editor.getSnapshot().saved, true); assert.equal(editor.getSnapshot().dirty, false);
   assert.equal(editor.getSnapshot().conflicted, false); assert.equal(h.mutations.length, 1); editor.dispose(); catalog.dispose();
@@ -371,7 +376,7 @@ test('actual plugin lifecycle wires initial load, connection reset, new model ev
   const component = h.slots[0].component({ view: 'page' }); const { catalog, editor, ui } = component.props;
   assert.ok(ui instanceof plugin.RouterView);
   await catalog.inFlight.promise; assert.deepEqual(h.rpcArgs, [[]]); assert.equal(h.subscriptions.size, 5);
-  editor.edit(next => { next.candidates[0].description = 'Detached draft'; }); const draft = copy(editor.getSnapshot().draft);
+  editor.edit(next => { next.capabilities[0].description = 'Detached draft'; }); const draft = copy(editor.getSnapshot().draft);
   const value = nativeCatalog(); value.groups[0].models.push({ id: 'added-after-settings', name: 'Newly added' });
   h.setResponse(async () => ok(value)); h.subscriptions.get('llm/models-updated')(); await catalog.inFlight.promise;
   assert.ok(page(editor, catalog, ui).includes('Newly added — added-after-settings')); assert.deepEqual(copy(editor.getSnapshot().draft), draft); assert.equal(editor.getSnapshot().conflicted, false);

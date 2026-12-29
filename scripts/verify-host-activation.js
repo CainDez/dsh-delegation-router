@@ -63,13 +63,15 @@ try {
   ctx.llm.registerAdapter(['offline'],new Offline());
   const selected={provider:'offline',model:'child',effort:'high'};
   const routine={...selected,effort:'low'};
+  const manual={...selected,model:'manual-only'};
   const {default:Router,SubagentRouterService}=await import('../src/plugin.js');
   assert.equal(typeof SubagentRouterService,'function');assert.equal(Router,SubagentRouterService);
   const auditFile=join(tmp,'audit.jsonl');
-  await ctx.plugin(Router,{ui:{schemaVersion:6,enabled:true,activeConfigId:'active',configs:[
-    {id:'other',name:'Other',defaultCandidateId:'review',candidates:[{id:'review',name:'Other',provider:'offline',model:'parent',effort:'low'}]},
-    {id:'active',name:'Active',defaultCandidateId:'review',candidates:[{id:'review',name:'Review',...selected},{id:'routine',name:'Routine',...routine}],
-      roles:[{id:'check',name:'Check',levels:[{name:'One file',criteria:'Local check',candidateId:'routine'},{name:'System',criteria:'Cross-module',candidateId:'review'}]}]}
+  await ctx.plugin(Router,{ui:{schemaVersion:7,enabled:true,activeConfigId:'active',
+    capabilities:[{provider:'offline',model:'child',description:'Shared note'}],configs:[
+    {id:'other',name:'Other',defaultModel:{provider:'offline',model:'parent',effort:'low'}},
+    {id:'active',name:'Active',defaultModel:selected,manualModels:[manual],
+      roles:[{id:'check',name:'Check',levels:[{name:'One file',criteria:'Local check',...routine},{name:'System',criteria:'Cross-module',...selected}]}]}
   ]},auditFile});
   assert.ok(ctx.get('delegationRouter')?.runtime,'Router not mounted');
   const parent={provider:'offline',model:'parent',reasoningEffort:'low'};
@@ -96,22 +98,26 @@ try {
   assert.equal(ctx.tools.get('routed_subagent',agent),undefined);
   restrict();
   assert.ok(ctx.tools.get('routed_subagent',agent));
-  assert.deepEqual((await call('delegation_routes')).value.candidates,[]);
+  const unavailable=(await call('delegation_routes')).value;
+  assert.deepEqual(unavailable.models,[]);assert.deepEqual(unavailable.capabilities,[]);assert.equal(unavailable.defaultModel,null);
   assert.equal((await call('routed_subagent',task)).isError,true);
   const settingsName='tool-subagent/model-selection-settings';
   const hasNativeDefault=typeof (await host(settingsName)).default.prototype.defaultRoute==='function';
   const nativeDefault={provider:'offline',model:'native-default'};
-  await mount(settingsName,{enabled:true,allowedModels:[{provider:selected.provider,model:selected.model}],
+  const allowedModels=[selected,manual].map(({provider,model})=>({provider,model}));
+  await mount(settingsName,{enabled:true,allowedModels,
     ...(hasNativeDefault?{defaultModel:nativeDefault}:{})});
   if(hasNativeDefault)assert.deepEqual(ctx.subagentModelSelection.defaultRoute(),nativeDefault);
-  assert.deepEqual(ctx.subagentModelSelection.allowedRoutes(),[{provider:'offline',model:'child'}]);
+  assert.deepEqual(ctx.subagentModelSelection.allowedRoutes(),allowedModels);
   const ready=(await call('router_status')).value.health;
-  assert.equal(ready.defaultAuthorized,true);assert.equal(ready.authorizedCount,2);assert.deepEqual(ready.blocked,[]);
+  assert.equal(ready.defaultAuthorized,true);assert.equal(ready.authorizedCount,3);assert.deepEqual(ready.blocked,[]);
   const listing=(await call('delegation_routes')).value;
-  assert.deepEqual(listing.candidates.map(row=>row.id),['review','routine']);
-  assert.deepEqual(listing.roles[0].levels.map(l=>[l.level,l.candidateId]),[[1,'routine'],[2,'review']]);
+  assert.deepEqual(listing.models,[selected,routine,manual]);assert.deepEqual(listing.defaultModel,selected);
+  assert.deepEqual(listing.capabilities,[{provider:'offline',model:'child',description:'Shared note'}]);
+  assert.deepEqual(listing.roles[0].levels.map(l=>[l.level,l.effort]),[[1,'low'],[2,'high']]);
   const byRole={...task,role_id:'check',level:1,policy_revision:listing.policy_revision};
-  for(const bad of [{...byRole,candidate_id:'review'},{...byRole,level:3},{...byRole,policy_revision:'stale'}]) {
+  for(const bad of [{...byRole,target:selected},{...task,target:{...selected,effort:'max'}},{...task,target:{...manual,effort:'low'}},
+    {...task,candidate_id:'review'},{...byRole,candidate_id:'review'},{...byRole,level:3},{...byRole,policy_revision:'stale'}]) {
     assert.equal((await call('routed_subagent',bad)).isError,true);
   }
   assert.equal((await call('subagent',byRole)).isError,true);
@@ -153,7 +159,7 @@ try {
   const records=(await readFile(auditFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line).status);
   assert.deepEqual(records,['intent','rejected','intent','accepted','settled']);
   // Native tools own their defaults and history. Neither may consume the
-  // plugin's starred profile, write routed receipts, or change the parent.
+  // plugin's default, write routed receipts, or change the parent.
   const nativeFirstRequests={};
   const {createChildReaders}=await import('../src/lifecycle.js');
   const readers=createChildReaders({observeSession:ctx.sessionQuery.observeSession.bind(ctx.sessionQuery)});
@@ -186,20 +192,40 @@ try {
     const roleReceipt=await call('routed_subagent',byRole);
     assert.ok(!roleReceipt.isError,JSON.stringify(roleReceipt));
     const mapped=roleReceipt.value;
-    assert.equal(mapped.routingReason,'role-level');assert.equal(mapped.candidateId,'routine');
+    assert.equal(mapped.routingReason,'role-level');assert.match(mapped.candidateId,/^route:[a-f0-9]{64}$/);assert.notEqual(mapped.candidateId,receipt.value.candidateId);
     assert.deepEqual(mapped.selected,routine);assert.equal(mapped.parentRouteUnchanged,true);
     assert.equal((await roleEnd.promise).id,mapped.childId);
     assert.deepEqual(streams.get(mapped.childId),[routine]);
     roleCard=(await call('router_status',{child_id:mapped.childId})).value.decisions.find(d=>d.childId===mapped.childId);
-    assert.deepEqual([roleCard.roleId,roleCard.level,roleCard.candidateId],['check',1,'routine']);
+    assert.deepEqual([roleCard.roleId,roleCard.level,roleCard.candidateId],['check',1,mapped.candidateId]);
     assert.deepEqual(roleCard.observed,routine);assert.ok(roleCard.firstRequestMatches && roleCard.settled && !roleCard.unknown);
     const trail=(await readFile(auditFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     assert.deepEqual(trail.map(r=>r.status),[...records,'intent','accepted','settled']);
-    assert.ok(trail.slice(-3).every(r=>r.roleId==='check' && r.level===1 && r.candidateId==='routine'));
+    assert.ok(trail.slice(-3).every(r=>r.roleId==='check' && r.level===1 && r.candidateId===mapped.candidateId));
     assert.deepEqual(agent.model.current(),parent);
   } finally {clearTimeout(timeout);removeEnd();}
+  // A manual-only choice must go through the same native pipeline and
+  // preserve the explicit effort. It carries no implicit role attribution.
+  const manualEnd=Promise.withResolvers();
+  const removeManual=ctx.on('subagent/end',info=>manualEnd.resolve(info));
+  const deadline=setTimeout(()=>manualEnd.reject(Error('No end for manually selected child')),10000);
+  let manualCard;
+  try {
+    const result=await call('routed_subagent',{...task,target:manual,policy_revision:listing.policy_revision});
+    assert.ok(!result.isError,JSON.stringify(result));
+    const receipt=result.value;
+    assert.deepEqual(receipt.selected,manual);assert.equal(receipt.routingReason,'explicit-model');
+    assert.equal((await manualEnd.promise).id,receipt.childId);
+    assert.deepEqual(streams.get(receipt.childId),[manual]);
+    manualCard=(await call('router_status',{child_id:receipt.childId})).value.decisions.find(d=>d.childId===receipt.childId);
+    assert.deepEqual(manualCard.observed,manual);assert.ok(manualCard.firstRequestMatches && manualCard.settled && !manualCard.unknown);
+    const trail=(await readFile(auditFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line)).slice(-3);
+    assert.deepEqual(trail.map(r=>r.status),['intent','accepted','settled']);
+    assert.ok(trail.every(row=>row.candidateId===receipt.candidateId && !('roleId' in row || 'level' in row)));
+    assert.deepEqual(agent.model.current(),parent);
+  } finally {clearTimeout(deadline);removeManual();}
   // Replacing the tool root is terminal for this fixture; removing PTC does not restore the old registry.
-  assert.equal(lifecycle.length,8);
+  assert.equal(lifecycle.length,10);
   const {PtcToolRegistry}=await host('tool-registry-ptc');
   const ptc=new PtcToolRegistry(ctx,{name:'run_code'});
   const removePtc=agent.ctx.tools.setRoot(ptc);
@@ -209,11 +235,12 @@ try {
   assert.equal(admitted(ctx.tools,'subagent',agent,ptcStep),undefined);
   assert.equal(admitted(ctx.tools,'subagent',agent,step),undefined);
   assert.equal(ctx.tools.get('routed_subagent',agent),undefined);
-  assert.equal(lifecycle.length,8);
+  assert.equal(lifecycle.length,10);
   removePtc();
   assert.deepEqual(counts,{networkAttempts:0,processAttempts:0});
   const roleRoute={roleId:roleCard.roleId,level:roleCard.level,candidateId:roleCard.candidateId,observed:roleCard.observed,firstRequestMatches:roleCard.firstRequestMatches,settled:roleCard.settled};
-  console.log(JSON.stringify({hostVersion,liveCordisMount:true,realManagerActivation:true,selected,accepted:card.accepted,firstAdapterRequest:requests[0],observed:card.observed,firstRequestMatches:card.firstRequestMatches,nativeFirstRequests,settled:card.settled,records,roleRoute,parentUnchanged:true,ptcRootRefused:true,childToolsIsolated:true,profileChanged:false,...counts,paidCalls:0}));
+  const manualRoute={observed:manualCard.observed,firstRequestMatches:manualCard.firstRequestMatches,settled:manualCard.settled};
+  console.log(JSON.stringify({hostVersion,liveCordisMount:true,realManagerActivation:true,selected,accepted:card.accepted,firstAdapterRequest:requests[0],observed:card.observed,firstRequestMatches:card.firstRequestMatches,nativeFirstRequests,settled:card.settled,records,roleRoute,manualRoute,parentUnchanged:true,ptcRootRefused:true,childToolsIsolated:true,profileChanged:false,...counts,paidCalls:0}));
 } finally {
   await handle?.dispose();await ctx.fiber.dispose();hook.deregister();
   assert.ok(tmp.startsWith(join(tmpdir(),'router-activation-')));

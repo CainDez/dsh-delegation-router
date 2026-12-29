@@ -150,8 +150,8 @@ test('fixed candidate discovery and dispatch ignore stale parent creation option
   const h=makeHost();h.config.ui.configs[0].candidates=[{id:'review',name:'Review',provider:'p',model:'m',effort:'high'}];h.config.ui.configs[0].defaultCandidateId='review';
   const service=new RouterService(h.ctx,h.config);await service[init]();
   const listing=await h.definitions.get('delegation_routes').definition.execute({},h.exec);
-  assert.equal(listing.defaultCandidateId,'review');assert.equal(h.ctx.metadataLookups,0);assert.equal(h.ctx.preflights.length,0);
-  assert.deepEqual(listing.candidates[0],h.config.ui.configs[0].candidates[0]);
+  assert.deepEqual(listing.defaultModel,{provider:'p',model:'m',effort:'high'});assert.equal(h.ctx.metadataLookups,0);assert.equal(h.ctx.preflights.length,0);
+  assert.deepEqual(listing.models,[listing.defaultModel]);
   const result=await h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:listing.policy_revision},h.exec);
   assert.deepEqual(result.selected,{provider:'p',model:'m',effort:'high'});assert.equal(result.parentRouteUnchanged,true);
   assert.equal(h.ctx.lastInput.arguments.provider,'p');assert.equal(h.ctx.lastInput.arguments.model,'m');assert.equal(h.ctx.lastInput.arguments.reasoning_effort,'high');
@@ -456,7 +456,7 @@ test('structured UI configuration mounts the same guarded router and preserves p
   const service=new RouterService(h.ctx,h.config);
   await service[init]();
   assert.equal(service.policy.enabled,true);
-  assert.equal(service.policy.defaultCandidateId,'primary');
+  assert.deepEqual(service.policy.defaultModel,{provider:'p',model:'m',effort:'low'});
   const status=await h.definitions.get('router_status').definition.execute({},h.exec);
   assert.deepEqual(status.parentRoute,{provider:'p',model:'m',effort:null});
   assert.equal(Object.hasOwn(status,'teamRoutingAvailable'),false);
@@ -520,11 +520,12 @@ test('discovery reads one current snapshot and returns detached authorized rows 
   const configuration=service.configuration.bind(service);let reads=0;service.configuration=()=>{reads++;return configuration();};
   const registration=h.definitions.get('delegation_routes'),list=()=>registration.definition.execute({},h.exec);
   assert.deepEqual(registration.definition.parameters.properties,{});
-  const value=await list();assert.equal(reads,1);assert.equal(value.defaultCandidateId,'primary');
-  assert.deepEqual(value.candidates,[model]);assert.match(value.eligibility,/No model has been preflighted/);
+  const value=await list();assert.equal(reads,1);assert.deepEqual(value.defaultModel,{provider:'p',model:'m',effort:'low'});
+  assert.deepEqual(value.models,[value.defaultModel]);assert.match(value.eligibility,/No model has been preflighted/);
+  assert.deepEqual(value.capabilities,[{provider:'p',model:'m',description:'Fast route'}]);
   for(const key of ['selected','candidateId','routingReason','evidenceStage','catalog'])assert.equal(Object.hasOwn(value,key),false);
-  assert.throws(()=>{value.candidates[0].name='changed';},TypeError);value.candidates.push({id:'fake'});
-  assert.deepEqual((await list()).candidates,[model]);assert.equal(h.config.ui.configs[0].candidates[0].name,'Fast');
+  assert.throws(()=>{value.models[0].model='changed';},TypeError);value.models.push({model:'fake'});
+  assert.deepEqual((await list()).models,[value.defaultModel]);assert.equal(h.config.ui.configs[0].candidates[0].name,'Fast');
   assert.equal(service.runtime,undefined);assert.equal(service.manager.journal,undefined);assert.equal(service.manager.inFlight,0);assert.equal(service.manager.calls.size,0);assert.equal(service.manager.pending(),false);
   assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(h.ctx.stages,[]);
   await assert.rejects(access(h.config.auditFile+'.lock'),{code:'ENOENT'});
@@ -536,7 +537,7 @@ test('unavailable catalog and unsupported default effort do not prevent listing 
     const service=new RouterService(h.ctx,h.config);await service[init]();
     if(unavailable)h.ctx.llm.resolveModelInfo=async()=>undefined;
     const value=await h.definitions.get('delegation_routes').definition.execute({},h.exec);
-    assert.equal(value.candidates[0].effort,'unsupported');assert.equal(value.defaultCandidateId,'primary');assert.equal(h.ctx.metadataLookups,0);
+    assert.equal(value.models[0].effort,'unsupported');assert.deepEqual(value.defaultModel,value.models[0]);assert.equal(h.ctx.metadataLookups,0);
     await assert.rejects(h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:value.policy_revision},h.exec),{code:'NO_ROUTE'});
     assert.deepEqual(h.ctx.stages,[]);assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(service.runtime.journal.load(),[]);
   }
@@ -555,13 +556,13 @@ test('role discovery preserves grade numbers and the host routes only the curren
   h.config.ui.activeConfigId='other'; const stale=await list();
   h.config.ui.activeConfigId='main'; const latest=await list();
   assert.notEqual(stale.policy_revision,latest.policy_revision);
-  assert.deepEqual(latest.roles[0].levels.map(l=>[l.level,l.available,l.candidateId]),[[1,true,'primary'],[2,false,undefined],[3,true,'expert']]);
+  assert.deepEqual(latest.roles[0].levels.map(l=>[l.level,l.available,l.effort]),[[1,true,'low'],[2,false,undefined],[3,true,'high']]);
   assert.doesNotMatch(JSON.stringify(latest),/hidden|denied/);
   await assert.rejects(roleCall(3,stale.policy_revision,'stale'),{code:'STALE_POLICY'});
   await assert.rejects(roleCall(2,latest.policy_revision,'denied'),{code:'NO_ROUTE'});
   assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.stages,[]);
   const receipt=await roleCall(3,latest.policy_revision,'ok');
-  assert.equal(receipt.candidateId,'expert');assert.equal(receipt.selected.effort,'high');
+  assert.match(receipt.candidateId,/^route:[a-f0-9]{64}$/);assert.equal(receipt.selected.effort,'high');
   assert.equal(receipt.parentRouteUnchanged,true);assert.equal(h.ctx.metadataLookups,1);
   assert.equal(h.ctx.lastInput.arguments.reasoning_effort,'high');
   for(const field of ['role_id','level','candidate_id','policy_revision'])assert.ok(!Object.hasOwn(h.ctx.lastInput.arguments,field));
@@ -571,7 +572,7 @@ test('cold discovery revision is the creation revision and stale listing cannot 
   const h=makeHost();h.config.ui.enabled=false;const service=new RouterService(h.ctx,h.config);await service[init]();h.config.ui.enabled=true;
   const list=()=>h.definitions.get('delegation_routes').definition.execute({},h.exec);
   const first=await list();assert.equal(service.runtime,undefined);assert.equal(first.policy_revision,service.manager.status().configuredRevision);
-  h.config.ui.configs[0].candidates=[{...model,name:'Updated'}];const latest=await list();assert.notEqual(latest.policy_revision,first.policy_revision);assert.equal(service.runtime,undefined);
+  h.config.ui.configs[0].candidates=[{...model,description:'Updated'}];const latest=await list();assert.notEqual(latest.policy_revision,first.policy_revision);assert.equal(service.runtime,undefined);
   await assert.rejects(h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:first.policy_revision},h.exec),{code:'STALE_POLICY'});
   assert.equal(service.runtime.revision,latest.policy_revision);assert.equal(h.ctx.metadataLookups,0);assert.deepEqual(h.ctx.stages,[]);
   const result=await h.definitions.get('routed_subagent').definition.execute({...request,policy_revision:latest.policy_revision},{...h.exec,callId:'fresh'});
@@ -650,7 +651,7 @@ test('status cards distinguish acceptance, observed request, and end even after 
   const h=makeHost();const service=new RouterService(h.ctx,h.config);await service[init]();
   const status=args=>h.definitions.get('router_status').definition.execute(args??{},h.exec);
   assert.deepEqual((await status()).decisions,[]);
-  await h.definitions.get('routed_subagent').definition.execute({...request,candidate_id:'primary'},h.exec);
+  await h.definitions.get('routed_subagent').definition.execute({...request,target:{provider:'p',model:'m',effort:'low'}},h.exec);
   let card=(await status({limit:1})).decisions[0];assert.equal(card.status,'accepted');assert.equal(card.accepted,true);assert.equal(card.observed,null);assert.equal(card.settled,false);
   h.sessions.get('child').requestHeader=()=>({config:{provider:'p',model:'m',reasoningEffort:'low',apiKey:'DO_NOT_EXPOSE'}});
   card=(await status()).decisions[0];assert.equal(card.status,'observed');assert.deepEqual(card.observed,{provider:'p',model:'m',effort:'low'});
@@ -691,7 +692,8 @@ test('discovery lists only authorized rows even when configured default is unaut
   const h=makeHost({authorized:[{provider:'q',model:'n'}],extraModels:[{...model,id:'allowed',provider:'q',model:'n'}]});
   const service=new RouterService(h.ctx,h.config);await service[init]();
   const value=await h.definitions.get('delegation_routes').definition.execute({},h.exec);
-  assert.equal(value.defaultCandidateId,'primary');assert.deepEqual(value.candidates.map(row=>row.id),['allowed']);assert.equal(h.ctx.metadataLookups,0);
+  assert.equal(value.defaultModel,null);assert.deepEqual(value.models,[{provider:'q',model:'n',effort:'low'}]);assert.equal(h.ctx.metadataLookups,0);
+  assert.ok(value.capabilities.every(note=>note.provider==='q' && note.model==='n'));
   const missing=makeHost();missing.services.set('subagentModelSelection',{});
   const other=new RouterService(missing.ctx,missing.config);await other[init]();
   await assert.rejects(missing.definitions.get('delegation_routes').definition.execute({},missing.exec),{code:'AUTHORIZATION_UNAVAILABLE'});

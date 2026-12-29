@@ -13,13 +13,14 @@ const stored = (one, two) => ({ schemaVersion: 6, enabled: true, activeConfigId:
 const compile = ui => compilePluginConfig({ui}).policy;
 const auth = [{provider:'p',model:'fast'}];
 
-test('schema 6 without roles keeps its exact policy and revision; explicit [] is valid', () => {
-  const raw = stored(), expected = {enabled:true, candidates:raw.configs[0].candidates, defaultCandidateId:'fast', limits:{maxActivePerModel:8,metadataTimeoutMs:5000}};
+test('schema 6 without roles preserves every exact target; explicit [] is valid', () => {
+  const raw = stored(), expected = {enabled:true,defaultModel:{provider:'p',model:'fast',effort:null},manualModels:[{provider:'p',model:'deep',effort:null}],capabilities:[],limits:{maxActivePerModel:8,metadataTimeoutMs:5000}};
   assert.equal(Object.hasOwn(normalizeConfigSets(raw).configs[0], 'roles'), false);
   assert.deepEqual(compile(raw), expected);
   assert.equal(digest(compile(raw)), digest(expected));
   assert.deepEqual(compile(stored({roles:[]})).roles, []);
-  assert.equal(renderGuidance({policy:compile(stored({roles:[]})),authorizedRoutes:auth}),renderGuidance({policy:compile(raw),authorizedRoutes:auth}));
+  const guide=ui=>renderGuidance({policy:compile(ui),authorizedRoutes:auth}).replace(/^policy_revision=.*$/m,'');
+  assert.equal(guide(stored({roles:[]})),guide(raw));
 });
 
 test('independent presets can reuse a role ID, number levels locally and share any candidate', () => {
@@ -31,18 +32,18 @@ test('independent presets can reuse a role ID, number levels locally and share a
   for (const {id,levels} of roles) {
     for (const [i,level] of levels.entries()) {
       const route=selectRoute(policy,undefined,id,i+1);
-      assert.equal(route.candidateId,level.candidateId);assert.equal(route.level,i+1);
+      assert.equal(route.model,level.candidateId);assert.equal(route.level,i+1);
       assert.equal(route.effort,null);assert.equal(route.reason,'role-level');
     }
   }
   roles[0].levels[0].candidateId='deep';
-  assert.equal(selectRoute(policy,undefined,'r1',1).candidateId,'fast');
+  assert.equal(selectRoute(policy,undefined,'r1',1).model,'fast');
   assert.notEqual(digest(compile(raw)),digest(policy));
   const other=compile({...raw,activeConfigId:'two'});
   assert.equal(other.roles.length,1);
   assert.throws(()=>selectRoute(other,undefined,'r4',2),{code:'NO_ROUTE'});
-  assert.equal(selectRoute(other,'deep').reason,'explicit-candidate');
-  assert.equal(selectRoute(other).reason,'default-candidate');
+  assert.equal(selectRoute(other,{provider:'p',model:'deep',effort:null}).reason,'explicit-model');
+  assert.equal(selectRoute(other).reason,'default-model');
 });
 
 test('reject invalid or incomplete roles even on an inactive preset, never invoking getters', () => {
@@ -72,7 +73,7 @@ test('role guidance includes the exact revision, safe preferences and unavailabl
   assert.doesNotMatch(text,/deep|\u2028/);
   const row=text.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line)).find(r=>r.role_id==='work');
   assert.equal(row.handoff,r.handoff);
-  assert.deepEqual(row.levels.map(({level,available,candidateId})=>[level,available,candidateId]),[[1,true,'fast'],[2,false,undefined],[3,true,'fast']]);
+  assert.deepEqual(row.levels.map(({level,available,model})=>[level,available,model]),[[1,true,'fast'],[2,false,undefined],[3,true,'fast']]);
   assert.equal(Object.hasOwn(row.levels[1],'candidateId'),false);
   assert.equal(renderGuidance({policy,authorizedRoutes:[]}), '');
 });
@@ -87,7 +88,7 @@ test('large role guidance preserves complete rows, bounds output and respects di
     assert.equal(text.includes('delegation_routes'),routeListing);
     const rows = text.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
     assert.ok(rows.some(row=>row.role_id==='r0'));
-    assert.ok(rows.some(row=>row.candidate_id==='fast'));
+    assert.ok(rows.some(row=>row.levels?.some(level=>level.model==='fast')));
     for(const row of rows) if (row.role_id) assert.equal(row.levels.length,8);
   }
 });
@@ -100,5 +101,6 @@ test('an oversized first role cannot hide later usable rows even when discovery 
   assert.ok(text.length <= 10000); assert.doesNotMatch(text, /oversized|delegation_routes/);
   assert.equal(text.match(/truncated/g).length, 1);
   const rows = text.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
-  assert.deepEqual(rows.map(row => row.role_id ?? row.candidate_id), ['small','fast']);
+  assert.deepEqual(rows.map(row => row.role_id), ['small']);
+  assert.deepEqual(rows[0].levels[0],{level:1,name:'Grade 1',criteria:'Condition 1',available:true,provider:'p',model:'fast',effort:null});
 });

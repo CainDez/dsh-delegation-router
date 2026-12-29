@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { normalizePolicy, isConfigId, isLevel, MAX_LEVELS } from './config.js';
+import { normalizeModelTarget, normalizePolicy, isConfigId, isLevel, MAX_LEVELS } from './config.js';
 import { authorized, selectRoute, validateModel } from './policy.js';
 import { decisionSnapshot } from './lifecycle.js';
 import { ReservationLedger } from './ledger.js';
@@ -12,14 +12,17 @@ export function callKey(parent, exec) {
 export function normalizeRequest(raw) {
   if (!raw || Object.getPrototypeOf(raw) !== Object.prototype) fail('INVALID_REQUEST','Request must be a plain JSON object');
   if (Object.hasOwn(raw,'cwd')) fail('INVALID_REQUEST','DSH delegation does not support cwd; the host owns the child working directory');
-  const allowed = new Set(['prompt','description','candidate_id','policy_revision','role_id','level']);
+  const allowed = new Set(['prompt','description','target','policy_revision','role_id','level']);
   for (const k of Reflect.ownKeys(raw)) if (!allowed.has(k) || !Object.hasOwn(Object.getOwnPropertyDescriptor(raw,k),'value')) fail('INVALID_REQUEST','Unknown or unsafe request field');
   const r = { prompt: text(raw.prompt,'prompt',100000), description: text(raw.description,'description',200) };
-  if (raw.candidate_id !== undefined) r.candidate_id = text(raw.candidate_id,'candidate_id',120);
+  if (Object.hasOwn(raw,'target')) {
+    try { r.target = normalizeModelTarget(raw.target); }
+    catch { fail('INVALID_REQUEST', 'Target requires exactly provider, model and an explicit effort or null'); }
+  }
   if (raw.policy_revision !== undefined) r.policy_revision = text(raw.policy_revision,'policy_revision',128);
   if (Object.hasOwn(raw,'role_id') || Object.hasOwn(raw,'level')) {
-    if (Object.hasOwn(raw,'candidate_id') || !isConfigId(raw.role_id) || !isLevel(raw.level) || !r.policy_revision) {
-      fail('INVALID_REQUEST', `Use role_id with an integer level (1–${MAX_LEVELS}) and policy_revision, without candidate_id`);
+    if (r.target || !isConfigId(raw.role_id) || !isLevel(raw.level) || !r.policy_revision) {
+      fail('INVALID_REQUEST', `Use role_id with an integer level (1–${MAX_LEVELS}) and policy_revision, without another selector`);
     }
     r.role_id = raw.role_id;
     r.level = raw.level;
@@ -45,11 +48,11 @@ export class SubagentRouter {
     this.assertParent(parent,signal);
     // Ordinals are local to the listed policy. Never resolve a stale level after a reorder or preset switch.
     if ((request.policy_revision || request.role_id !== undefined) && request.policy_revision !== this.revision) fail('STALE_POLICY','Read delegation_routes again');
-    const route = selectRoute(this.config, request.candidate_id, request.role_id, request.level);
-    if (!authorized(route, this.authorization(parent))) fail('NO_ROUTE', 'Selected candidate is not authorized');
+    const route = selectRoute(this.config, request.target, request.role_id, request.level);
+    if (!authorized(route, this.authorization(parent))) fail('NO_ROUTE', 'Selected model is not authorized');
     const info = await this.prepareBounded(async combined => {
       try { return await this.resolveModel(route.provider, route.model, combined); }
-      catch (error) { if (combined.aborted) throw error; fail('NO_ROUTE', 'Selected candidate metadata is unavailable'); }
+      catch (error) { if (combined.aborted) throw error; fail('NO_ROUTE', 'Selected model metadata is unavailable'); }
     }, signal);
     this.assertParent(parent,signal);
     validateModel(route, info, this.estimateContext(request,parent));
@@ -139,7 +142,7 @@ export class SubagentRouter {
   }
   validateSelected(parent,plan) {
     this.validateOptions(parent,plan.route);
-    if (!authorized(plan.route, this.authorization(parent))) fail('STALE_AUTHORIZATION','Selected candidate is no longer authorized');
+    if (!authorized(plan.route, this.authorization(parent))) fail('STALE_AUTHORIZATION','Selected model is no longer authorized');
   }
   decisions(parent,options={}) {
     return decisionSnapshot(parent,this.journal.load(),{...options,readChildRoute:this.readChildRoute,recovered:this.recovered});

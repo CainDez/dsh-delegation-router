@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { role, target } from './direct-fixture.js';
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 const React = {
@@ -15,19 +16,19 @@ const plugin = definition.factory(() => React);
 const copy = value => JSON.parse(JSON.stringify(value));
 const t = key => plugin.dictionaries.en[key] ?? key;
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
-const low = { provider: 'p', model: 'm', effort: 'low' };
-const high = { provider: 'p', model: 'm', effort: 'high' };
+const low = target('m', 'low');
+const high = target('m', 'high');
 const native = () => ({ groups: [{ id: 'p', models: [
   { id: 'm', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'low' } },
   { id: 'explicit', reasoning: { efforts: [{ id: 'custom' }] } },
   { id: 'plain' }
 ] }], failures: [] });
 async function harness(testContext, overrides = {}) {
-  const ui = { schemaVersion: 6, enabled: true, activeConfigId: 'a',
+  const ui = { schemaVersion: 7, enabled: true, activeConfigId: 'a',
     limits: { ...copy(plugin.emptyDraft().limits), maxActivePerModel: 3 }, configs: [
-      { id: 'a', name: 'Alpha preset', candidates: [{ id: 'old', name: 'Existing', ...low, description: 'Keep until confirmed' }], defaultCandidateId: 'old' },
-      { id: 'b', name: 'Beta preset', candidates: [{ id: 'beta', name: 'Other preset profile', ...high, description: 'Never overwrite' }], defaultCandidateId: 'beta' }
-    ] };
+      { id: 'a', name: 'Alpha preset', defaultModel: low, manualModels: [], roles: [role('Existing', low)] },
+      { id: 'b', name: 'Beta preset', defaultModel: high, manualModels: [], roles: [role('Other role', high)] }
+    ], capabilities: [{ provider: 'p', model: 'm', description: 'Keep across presets' }] };
   const value = { ui, auditFile: 'D:/audit/keep.jsonl' };
   let snapshot = { status: 'ready', writable: true, revision: 7, value: copy(value), user: copy(value), ...overrides };
   const listeners = new Set(), pendingTimers = new Map(); let timerId = 0;
@@ -67,9 +68,10 @@ const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve()
 const mountedHealth = () => ({ service: 'mounted', configuration: 'valid', enabled: true, authorization: 'allowlist',
   allowedRoutes: [{ provider: 'p', model: 'm' }], nativeDefault: { provider: 'other', model: 'native' } });
 const healthText = h => flatten(settings(h).find(row => row?.props?.['data-router-health'])).filter(item => typeof item === 'string').join(' ');
-const check = h => flatten(settings(h).find(row => row?.props?.['data-route-check'] === 'old')).filter(item => typeof item === 'string');
+const defaultCheck = h => settings(h).find(row => row?.props?.['data-route-check'] === 'defaultModel');
+const check = h => flatten(defaultCheck(h)).filter(item => typeof item === 'string');
 
-test('only the colon-key owner remote can attest health; native defaults never authorize or change candidates', async context => {
+test('only the colon-key owner remote can attest health; native defaults never authorize or change direct targets', async context => {
   const h = await harness(context), before = h.current();
   h.catalogResponse.health = mountedHealth();
   await h.catalog.load();
@@ -131,24 +133,24 @@ test('pending model changes do not report an unauthorized default or mistake an 
   const health = mountedHealth();
   h.ctx.remote.delegationRouter = { modelCatalog: async () => ({ ok: true, value: { ...native(), health } }) };
   await h.catalog.load();
-  const select = model => h.catalog.select(h.editor, 0, plugin.modelKey({ provider: 'p', model }));
+  const select = model => h.catalog.select(h.editor, 'defaultModel', plugin.modelKey({ provider: 'p', model }));
   assert.ok(select('explicit'));
   assert.ok(check(h).includes(t('routePendingEffort'))); assert.equal(check(h).includes(t('routeEffort')), false);
   assert.ok(check(h).includes(t('routeDenied'))); assert.equal(healthText(h).includes(t('defaultDenied')), false);
   health.allowedRoutes.push({ provider: 'p', model: 'explicit' }); await h.catalog.load();
-  assert.doesNotMatch(settings(h).find(row => row?.props?.['data-route-check'] === 'old').props.className, /dr-text-error/);
-  assert.ok(select('plain')); assert.equal(h.editor.getSnapshot().draft.candidates[0].effort, null);
+  assert.doesNotMatch(defaultCheck(h).props.className, /dr-text-error/);
+  assert.ok(select('plain')); assert.equal(h.editor.getSnapshot().draft.defaultModel.effort, null);
   assert.ok(check(h).includes(t('routeMatch'))); assert.equal(h.mutations.length, 0);
 });
 
 test('health checks distinguish pending edits from effective presets and do not trigger writes', async context => {
   const h = await harness(context);
   h.ctx.remote.delegationRouter = { modelCatalog: async () => ({ ok: true, value: { ...native(), health: mountedHealth() } }) };
-  await h.catalog.load(); h.editor.edit(next => { next.candidates[0].name = 'Changed'; });
+  await h.catalog.load(); h.editor.edit(next => { next.roles[0].name = 'Changed'; });
   await h.catalog.load(); assert.ok(healthText(h).includes(t('configPending')));
   assert.equal(h.mutations.length, 0); assert.equal(h.pendingTimers.size, 1);
   await h.flushTimers(); assert.equal(h.mutations.length, 1); assert.ok(healthText(h).includes(t('configValid')));
-  assert.equal(h.mutations[0].ops[0].value.schemaVersion, 6);
+  assert.equal(h.mutations[0].ops[0].value.schemaVersion, 7);
   assert.deepEqual(Object.keys(h.mutations[0].ops[0].value.limits).sort(), ['maxActivePerModel', 'metadataTimeoutMs']);
   assert.equal(Object.hasOwn(h.mutations[0].ops[0].value, 'health'), false);
 });
@@ -212,7 +214,7 @@ test('settings navigation shows only preset details by default and does not writ
   let nodes = settings(h);
   assert.deepEqual(views(nodes), ['main']);
   assert.ok(nodes.some(row => row?.props?.['data-autosave']));
-  for (const view of ['presets', 'advanced', 'main']) {
+  for (const view of ['presets', 'advanced', 'usage', 'capabilities', 'main']) {
     nodes = viewOf(h, view);
     assert.deepEqual(views(nodes), [view]);
     // Every page carries the one autosave status and no manual commit, retry, refresh or discard control.
@@ -245,7 +247,7 @@ test('real RemoteResult transport failures preserve unknown-write fences for man
   for (const response of failures) {
     const h = await harness(testContext);
     h.mutate = async () => response;
-    h.editor.edit(next => { next.candidates[0].name = 'Manual unknown outcome'; });
+    h.editor.edit(next => { next.roles[0].name = 'Manual unknown outcome'; });
     await h.flushTimers();
     assert.equal(h.mutations.length, 1); const desired = copy(h.mutations[0].ops[0].value);
     assert.equal(h.editor.getSnapshot().receiptUnverified, true); assert.deepEqual(copy(h.editor.pendingDesired), desired);
@@ -266,7 +268,7 @@ test('real RemoteResult transport failures preserve unknown-write fences for man
 test('only recognized explicit rejection RemoteResult codes release the no-write receipt fence', async testContext => {
   for (const code of ['settings/rejected', 'settings/conflict', 'gateway/bad-request']) {
     const h = await harness(testContext); h.mutate = async () => ({ ok: false, error: { code, message: 'host explicitly refused' } });
-    h.editor.edit(next => { next.candidates[0].name = 'Refused edit'; });
+    h.editor.edit(next => { next.roles[0].name = 'Refused edit'; });
     assert.equal(await h.editor.save(), false); assert.equal(h.editor.getSnapshot().receiptUnverified, false);
     assert.equal(h.editor.pendingDesired, undefined); assert.equal(h.editor.getSnapshot().dirty, true);
     assert.equal(h.editor.getSnapshot().conflicted, code === 'settings/conflict');

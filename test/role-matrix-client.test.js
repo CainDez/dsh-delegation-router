@@ -14,14 +14,15 @@ const plugin = definition.factory(() => ({
 }));
 const copy = value => JSON.parse(JSON.stringify(value));
 const t = key => plugin.dictionaries.en[key];
-const level = (name = 'Routine', candidateId = 'quick') => ({ name, criteria: 'Use for ' + name, candidateId });
+const quick = { provider: 'p', model: 'mini', effort: null };
+const deep = { provider: 'p', model: 'full', effort: 'high' };
+const level = (name = 'Routine', target = quick) => ({ name, criteria: 'Use for ' + name, ...target });
+const blankLevel = { name: '', criteria: '', provider: '', model: '', effort: '' };
 const role = (id = 'review', name = 'Review') => ({ id, name, description: 'Find defects', handoff: 'Return unresolved risks',
-  levels: [level(), level('Complex', 'deep:v2')] });
-const collection = () => ({ schemaVersion: 6, enabled: true, activeConfigId: 'a', limits: copy(plugin.emptyDraft().limits),
-  configs: ['a', 'b'].map(id => ({ id, name: 'Preset ' + id, defaultCandidateId: 'quick', roles: [role()], candidates: [
-    { id: 'quick', name: 'Quick', provider: 'p', model: 'mini', effort: null, description: 'Small changes' },
-    { id: 'deep:v2', name: 'Deep', provider: 'p', model: 'full', effort: 'high' }
-  ] })) });
+  levels: [level(), level('Complex', deep)] });
+const collection = () => ({ schemaVersion: 7, enabled: true, activeConfigId: 'a', limits: copy(plugin.emptyDraft().limits),
+  capabilities: [{ provider: 'p', model: 'mini', description: 'Small changes' }],
+  configs: ['a', 'b'].map(id => ({ id, name: 'Preset ' + id, defaultModel: { ...quick }, roles: [role()] })) });
 
 function harness(context, ui = collection()) {
   let host = { status: 'ready', writable: true, revision: 1, value: { ui: copy(ui) }, user: { ui: copy(ui) } };
@@ -51,7 +52,12 @@ function harness(context, ui = collection()) {
     setTimeout(fn, ms) { assert.equal(ms, 600); timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); }
   });
   h.state = h.editor.getSnapshot;
-  context.after(() => h.editor.dispose());
+  h.catalog = new plugin.ModelCatalog(ctx);
+  h.catalog.publish({ status: 'ready', groups: [{ id: 'p', name: 'Provider', models: [
+    { id: 'mini', name: 'Quick' }, { id: 'full', name: 'Deep', reasoning: { efforts: [{ id: 'high', name: 'High' }, { id: 'low', name: 'Low' }], defaultEffort: 'high' } },
+    { id: 'extra', name: 'Extra', reasoning: { efforts: [{ id: 'custom', name: 'Custom' }] } }
+  ] }], failures: [] });
+  context.after(() => { h.editor.dispose(); h.catalog.dispose(); });
   return h;
 }
 
@@ -63,7 +69,7 @@ function flatten(node) {
   if (typeof node.type === 'function') return flatten(node.type(node.props));
   return [node, ...flatten(node.props.children)];
 }
-const settings = (h, translate = t) => flatten(plugin.RouterSettings({ editor: h.editor, ui: h.ui, t: translate }));
+const settings = (h, translate = t) => flatten(plugin.RouterSettings({ editor: h.editor, catalog: h.catalog, ui: h.ui, t: translate }));
 const button = (nodes, key) => nodes.find(node => node?.type === 'button' && node.props.children.includes(t(key)));
 const byLabel = (nodes, key, ordinal) => nodes.find(node => node?.props?.['aria-label'] === (ordinal ? `L${ordinal} · ` : '') + t(key));
 const roleRow = (nodes, id = 'review') => nodes.find(node => node?.props?.['data-role-id'] === id);
@@ -71,15 +77,23 @@ const click = (h, key) => button(settings(h), key).props.onClick();
 const fill = (h, key, value, ordinal) => byLabel(settings(h), key, ordinal).props.onChange({ target: { value } });
 const text = nodes => nodes.filter(item => typeof item === 'string').join(' ');
 
-test('a preset without profiles cannot create a dangling role or silently select another preset’s profile', context => {
+test('an empty preset can start with a role, choosing any native model and exact effort without inferring a default', async context => {
   const ui = collection(); ui.enabled = false;
-  ui.configs[0] = { id: 'a', name: 'Blank', candidates: [] };
+  ui.configs[0] = { id: 'a', name: 'Blank' };
   const h = harness(context, ui), nodes = settings(h);
-  assert.ok(nodes.includes(t('rolesNeedProfiles')));
-  assert.equal(button(nodes, 'addRole').props.disabled, true);
-  button(nodes, 'addRole').props.onClick(); assert.equal(h.editor.addRole(), false);
-  assert.equal(h.state().dirty, false); assert.equal(h.timers.size, 0);
+  assert.ok(nodes.includes(t('rolesEmpty')));
+  assert.equal(button(nodes, 'addRole').props.disabled, false);
+  button(nodes, 'addRole').props.onClick();
+  assert.deepEqual(copy(h.state().draft.roles[0].levels), [blankLevel]);
+  fill(h, 'roleName', 'Review'); fill(h, 'levelName', 'First', 1); fill(h, 'levelCriteria', 'Tests', 1);
+  fill(h, 'chooseModel', plugin.modelKey({ provider: 'p', model: 'extra' }), 1);
+  assert.equal(h.state().draft.roles[0].levels[0].effort, ''); assert.equal(h.timers.size, 0);
+  fill(h, 'effort', 'null', 1); assert.equal(h.timers.size, 0);
   assert.deepEqual(h.saved(), ui);
+  fill(h, 'effort', plugin.effortKey('custom'), 1); await h.flush();
+  assert.deepEqual(h.saved().configs[0].roles[0].levels, [{ name: 'First', criteria: 'Tests', provider: 'p', model: 'extra', effort: 'custom' }]);
+  assert.equal(h.saved().configs[0].defaultModel, undefined); assert.equal(h.saved().enabled, false);
+  assert.deepEqual(h.saved().configs[1], ui.configs[1]);
 });
 
 test('legacy omission survives unrelated writes, discarded first role and copies; clearing the last stored role is explicit', async context => {
@@ -87,7 +101,7 @@ test('legacy omission survives unrelated writes, discarded first role and copies
   const h = harness(context, ui);
   assert.equal(Object.hasOwn(h.state().draft, 'roles'), false);
   click(h, 'addRole');
-  assert.deepEqual(copy(h.state().draft.roles), [{ id: 'role-1', name: '', levels: [{ name: '', criteria: '', candidateId: '' }] }]);
+  assert.deepEqual(copy(h.state().draft.roles), [{ id: 'role-1', name: '', levels: [blankLevel] }]);
   assert.equal(h.timers.size, 0);
   click(h, 'removeRole'); click(h, 'confirmDeleteConfig');
   assert.equal(h.state().dirty, false); assert.equal(h.timers.size, 0);
@@ -100,7 +114,7 @@ test('legacy omission survives unrelated writes, discarded first role and copies
   assert.equal(h.state().draft.roles.length, 1);
   click(h, 'removeRole'); click(h, 'confirmDeleteConfig'); await h.flush();
   assert.deepEqual(h.saved().configs[1].roles, []);
-  assert.equal(h.saved().enabled, true); assert.equal(h.saved().configs[1].defaultCandidateId, 'quick');
+  assert.equal(h.saved().enabled, true); assert.deepEqual(h.saved().configs[1].defaultModel, quick);
   assert.equal(await h.editor.createConfig('Cleared copy', true), true);
   assert.deepEqual(h.saved().configs[3].roles, []);
 });
@@ -119,15 +133,25 @@ test('Back discards only blank new roles, leaving the original preset switchable
   }
 });
 
-test('Back preserves an unnamed role as soon as it has notes, a partial level or a profile choice', context => {
-  for (const [field, value, ordinal] of [['roleHandoff', 'Ask first'], ['levelCriteria', 'Some input', 1], ['recommendedProfile', 'quick', 1]]) {
+test('optional role notes distinguish an explicit blank from an absent field when text is cleared', async context => {
+  const ui = collection(); ui.configs[0].roles[0].description = '';
+  const h = harness(context, ui); roleRow(settings(h)).props.onClick();
+  fill(h, 'roleDescription', 'Temporary'); fill(h, 'roleDescription', '');
+  assert.deepEqual(copy(h.state().draft.roles), ui.configs[0].roles);
+  assert.equal(h.timers.size, 0); assert.equal(h.state().dirty, false);
+  fill(h, 'roleHandoff', ''); await h.flush();
+  assert.deepEqual(h.saved().configs[0].roles[0], { ...ui.configs[0].roles[0], handoff: '' });
+});
+
+test('Back preserves an unnamed role as soon as it has notes, a partial level or a direct model choice', context => {
+  for (const [field, value, ordinal] of [['roleHandoff', 'Ask first'], ['levelCriteria', 'Some input', 1], ['chooseModel', plugin.modelKey(quick), 1]]) {
     const h = harness(context); click(h, 'addRole'); fill(h, field, value, ordinal); click(h, 'back');
     const row = roleRow(settings(h), 'role-1'); assert.ok(flatten(row).includes('role-1'));
     assert.equal(h.state().dirty, true); assert.equal(h.timers.size, 0); assert.equal(h.mutations.length, 0);
     row.props.onClick(); assert.equal(byLabel(settings(h), field, ordinal).props.value, value);
   }
   const h = harness(context); roleRow(settings(h)).props.onClick();
-  h.editor.edit(next => { next.roles[0] = { id: 'review', name: '', levels: [{ name: '', criteria: '', candidateId: '' }] }; });
+  h.editor.edit(next => { next.roles[0] = { id: 'review', name: '', levels: [blankLevel] }; });
   click(h, 'back'); assert.ok(roleRow(settings(h))); assert.equal(h.mutations.length, 0);
 });
 
@@ -141,7 +165,7 @@ test('saving keeps text inputs focusable but rejects edits and disables actions 
   for (const input of [byLabel(during, 'roleName'), byLabel(during, 'roleDescription'), byLabel(during, 'levelCriteria', 1)]) {
     assert.equal(input.props.readOnly, true); assert.equal(input.props.disabled, false);
   }
-  assert.equal(byLabel(during, 'recommendedProfile', 1).props.disabled, true);
+  for (const key of ['chooseModel', 'effort']) assert.equal(byLabel(during, key, 1).props.disabled, true);
   assert.equal(button(during, 'addLevel').props.disabled, true);
   fill(h, 'roleDescription', 'Must not apply'); assert.equal(h.state().draft.roles[0].description, 'Editing');
   finish(); await pending;
@@ -151,46 +175,48 @@ test('saving keeps text inputs focusable but rejects edits and disables actions 
   assert.equal(h.state().receiptUnverified, true); assert.equal(byLabel(settings(h), 'roleDescription').props.disabled, true);
 });
 
-test('the overview labels each role concisely and marks unmapped profiles only when roles exist', context => {
+test('the overview shows exact models and efforts, while a model used by a level shares its global note', context => {
   const h = harness(context);
   assert.equal(roleRow(settings(h)).props['aria-label'], [t('editRole'), 'Review', t('levels') + ': 2'].join(' · '));
-  assert.equal(settings(h).includes(t('noRoleMapping')), false);
-  roleRow(settings(h)).props.onClick(); fill(h, 'recommendedProfile', 'quick', 2); click(h, 'back');
-  const unmapped = settings(h).filter(node => node?.props?.['data-candidate'] && flatten(node).includes(t('noRoleMapping')));
-  assert.deepEqual(unmapped.map(node => node.props['data-candidate']), ['deep:v2']);
-  assert.equal(h.editor.removeRole('review'), true); assert.equal(settings(h).includes(t('noRoleMapping')), false);
+  assert.ok(flatten(roleRow(settings(h))).includes('p / full / high'));
+  roleRow(settings(h)).props.onClick(); fill(h, 'chooseModel', plugin.modelKey(quick), 2);
+  assert.equal(settings(h).filter(item => item === 'Small changes').length, 2);
+  click(h, 'back');
+  assert.equal(flatten(roleRow(settings(h))).filter(item => item === 'p / mini / ' + t('noEffortLabel')).length, 2);
+  assert.deepEqual(copy(h.state().draft.defaultModel), quick);
 });
 
-test('new presets reset notes and roles; copies isolate edits, allow reuse and never turn on routing', async context => {
+test('new presets keep only the default; copies isolate edits, share global notes and never turn on routing', async context => {
   const ui = collection(); ui.enabled = false;
+  ui.configs[0].manualModels = [deep];
   const h = harness(context, ui);
   assert.equal(await h.editor.createConfig('Copy', true), true);
   roleRow(settings(h)).props.onClick();
   fill(h, 'roleName', 'Audit'); fill(h, 'roleDescription', 'Assess risks'); fill(h, 'roleHandoff', 'Return if blocked');
-  fill(h, 'levelName', 'Routine checks', 1); fill(h, 'levelCriteria', 'Local edits', 1); fill(h, 'recommendedProfile', 'deep:v2', 1);
+  fill(h, 'levelName', 'Routine checks', 1); fill(h, 'levelCriteria', 'Local edits', 1); fill(h, 'chooseModel', plugin.modelKey(deep), 1);
   assert.deepEqual(h.saved().configs[2].roles, ui.configs[0].roles);
   assert.deepEqual(copy(h.state().configSet.configs[0]), ui.configs[0]);
   await h.flush();
   assert.deepEqual(h.saved().configs[2].roles, [{ id: 'review', name: 'Audit', description: 'Assess risks', handoff: 'Return if blocked', levels: [
-    { name: 'Routine checks', criteria: 'Local edits', candidateId: 'deep:v2' }, level('Complex', 'deep:v2')
+    { name: 'Routine checks', criteria: 'Local edits', ...deep }, level('Complex', deep)
   ] }]);
-  assert.equal(h.saved().schemaVersion, 6); assert.equal(h.saved().enabled, false);
+  assert.equal(h.saved().schemaVersion, 7); assert.equal(h.saved().enabled, false);
   assert.equal(h.mutations.length, 2); assert.equal(h.mutations[1].revision, 2);
   assert.deepEqual(h.mutations[1].ops.map(op => [op.op, op.path]), [['set', ['ui']]]);
   assert.equal(await h.editor.createConfig('Clean preset'), true);
   const fresh = h.saved().configs[3];
-  assert.deepEqual(fresh.roles, []); assert.equal(fresh.defaultCandidateId, 'quick');
-  assert.deepEqual(fresh.candidates, ui.configs[0].candidates.map(row => ({ ...row, description: '' })));
+  assert.deepEqual(fresh, { id: 'config-2', name: 'Clean preset', defaultModel: quick });
+  assert.deepEqual(h.saved().configs[2].manualModels, [deep]); assert.deepEqual(h.saved().capabilities, ui.capabilities);
   assert.deepEqual(h.saved().configs.slice(0, 2), ui.configs); normalizeConfigSets(h.saved());
 });
 
 test('completion and IME gate the one debounced write; level changes renumber and invalidate stale position handlers', async context => {
   const h = harness(context); click(h, 'addRole');
   fill(h, 'roleName', 'Design'); fill(h, 'levelName', 'Default', 1); fill(h, 'levelCriteria', 'All tasks', 1);
-  assert.ok(text(settings(h)).includes(t('invalidReference')));
+  assert.ok(text(settings(h)).includes(t('invalidTarget')));
   assert.equal(h.timers.size, 0); assert.equal(await h.editor.switchConfig('b'), false);
   assert.equal(button(settings(h), 'removeLevel'), undefined);
-  fill(h, 'recommendedProfile', 'quick', 1);
+  fill(h, 'chooseModel', plugin.modelKey(quick), 1);
   assert.equal(h.timers.size, 1);
   const name = byLabel(settings(h), 'roleName'); name.props.onCompositionStart();
   fill(h, 'roleName', '设计'); assert.equal(h.timers.size, 0);
@@ -205,14 +231,16 @@ test('completion and IME gate the one debounced write; level changes renumber an
     assert.equal(field.props['aria-invalid'], true);
     assert.ok(duplicate.some(node => node?.props?.id === field.props['aria-describedby'] && node.props.children.includes(t('duplicateLevel'))));
   }
-  fill(h, 'levelName', 'Hard', 2); fill(h, 'levelCriteria', 'High risk', 2); fill(h, 'recommendedProfile', 'deep:v2', 2);
+  fill(h, 'levelName', 'Hard', 2); fill(h, 'levelCriteria', 'High risk', 2); fill(h, 'chooseModel', plugin.modelKey(deep), 2);
   const old = settings(h);
   byLabel(old, 'removeLevel', 1).props.onClick(); click(h, 'confirmDeleteConfig'); click(h, 'addLevel');
   byLabel(old, 'levelName', 1).props.onChange({ target: { value: 'Stale' } });
+  byLabel(old, 'chooseModel', 1).props.onChange({ target: { value: plugin.modelKey(quick) } });
+  byLabel(old, 'effort', 2).props.onChange({ target: { value: plugin.effortKey('low') } });
   byLabel(old, 'removeLevel', 2).props.onClick();
   assert.equal(h.state().draft.roles[1].levels[0].name, 'Hard'); assert.equal(h.state().draft.roles[1].levels.length, 2);
   byLabel(settings(h), 'removeLevel', 2).props.onClick(); await h.flush();
-  assert.deepEqual(h.saved().configs[0].roles[1].levels, [{ name: 'Hard', criteria: 'High risk', candidateId: 'deep:v2' }]);
+  assert.deepEqual(h.saved().configs[0].roles[1].levels, [{ name: 'Hard', criteria: 'High risk', ...deep }]);
   assert.equal(h.mutations.length, 2); normalizeConfigSets(h.saved());
 });
 
@@ -233,8 +261,8 @@ test('deleting a populated level requires fresh confirmation, including after ed
   assert.deepEqual(copy(h.state().draft.roles), [role()]); assert.equal(h.timers.size, 0); assert.equal(h.mutations.length, 0);
 });
 
-test('client and shared policy reject malformed matrices, unknown keys, duplicates, cross-preset references and oversized values', async context => {
-  const base = collection(); base.configs[1].candidates.push({ ...base.configs[1].candidates[0], id: 'foreign' });
+test('client and shared policy reject malformed matrices, obsolete references, invalid targets and oversized values', async context => {
+  const base = collection();
   for (const [reason, change] of [
     ['invalidRoles', row => { row.roles = {}; }],
     ['invalidRoles', row => { row.roles = Array.from({ length: 33 }, (_, i) => role('r' + i, 'R' + i)); }],
@@ -253,8 +281,11 @@ test('client and shared policy reject malformed matrices, unknown keys, duplicat
     ['duplicateLevel', row => { row.roles[0].levels[1].name = 'rOUTINE'; }],
     ['invalidCriteria', row => { row.roles[0].levels[0].criteria = ''; }],
     ['invalidCriteria', row => { row.roles[0].levels[0].criteria = 'x'.repeat(501); }],
-    ['invalidReference', row => { row.roles[0].levels[0].candidateId = 'QUICK'; }],
-    ['invalidReference', row => { row.roles[0].levels[0].candidateId = 'foreign'; }]
+    ['invalidRoleShape', row => { row.roles[0].levels[0].candidateId = 'foreign'; }],
+    ['invalidTarget', row => { delete row.roles[0].levels[0].effort; }],
+    ['invalidTarget', row => { row.roles[0].levels[0].effort = 'default'; }],
+    ['invalidTarget', row => { row.roles[0].levels[0].model = ' '; }],
+    ['invalidTarget', row => { row.roles[0].levels[0].provider = 'p'.repeat(201); }]
   ]) {
     const ui = copy(base); change(ui.configs[0]);
     assert.throws(() => normalizeConfigSets(ui), { code: 'INVALID_CONFIG' });
@@ -269,39 +300,55 @@ test('client and shared policy reject malformed matrices, unknown keys, duplicat
   }
 });
 
-test('32 roles and 8 levels are inclusive caps; the overview and selectors distinguish same-name profiles without a catalog', context => {
+test('32 roles and 8 levels are inclusive caps; exact selections remain visible without a catalog', context => {
   const ui = collection(), row = ui.configs[0];
-  row.candidates[1].name = 'Quick';
   row.roles = Array.from({ length: 32 }, (_, i) => role('r-' + i, 'R' + i));
   row.roles[0].levels.push(...Array.from({ length: 6 }, (_, i) => level('Tier ' + i)));
   const h = harness(context, ui);
+  h.catalog.publish({ status: 'error', groups: [], failures: [] });
   assert.equal(h.state().invalidSource, false); normalizeConfigSets(ui);
   for (const dictionary of Object.values(plugin.dictionaries)) {
     const nodes = settings(h, key => dictionary[key]);
     assert.ok(nodes.includes(dictionary.roles)); assert.equal(nodes.filter(node => node?.props?.['data-role-id']).length, 32);
     const first = flatten(roleRow(nodes, 'r-0'));
-    for (const label of ['R0', 'L1', 'L8', 'Quick · quick', 'Quick · deep:v2']) assert.ok(first.includes(label));
+    for (const label of ['R0', 'L1', 'L8', 'p / mini / ' + dictionary.noEffortLabel, 'p / full / high']) assert.ok(first.includes(label));
   }
   assert.equal(button(settings(h), 'addRole').props.disabled, true); click(h, 'addRole');
   roleRow(settings(h), 'r-0').props.onClick();
   assert.equal(button(settings(h), 'addLevel').props.disabled, true); click(h, 'addLevel');
-  assert.deepEqual(flatten(byLabel(settings(h), 'recommendedProfile', 8)).filter(node => node?.type === 'option').map(node => node.props.value), ['quick', 'deep:v2']);
+  assert.equal(byLabel(settings(h), 'chooseModel', 8).props.value, plugin.modelKey(quick));
+  assert.equal(byLabel(settings(h), 'effort', 8).props.value, 'null');
+  assert.equal(byLabel(settings(h), 'chooseModel', 8).props.disabled, true);
   assert.equal(h.state().dirty, false); assert.equal(h.timers.size, 0);
 });
 
-test('a referenced profile cannot be removed before its last reference is explicitly reassigned', async context => {
-  const h = harness(context);
-  h.ui.open(h.state().draft.candidates[1], 'a');
-  const nodes = settings(h);
-  assert.ok(nodes.includes(t('profileInUse'))); assert.ok(text(nodes).includes('Review · L2'));
-  assert.equal(button(nodes, 'remove').props.disabled, true); button(nodes, 'remove').props.onClick();
-  assert.equal(h.editor.removeCandidate('deep:v2'), false); assert.equal(h.state().dirty, false);
-  click(h, 'backToModelList'); roleRow(settings(h)).props.onClick(); fill(h, 'recommendedProfile', 'quick', 2);
-  button(nodes, 'remove').props.onClick();
-  assert.equal(h.state().draft.candidates.length, 2, 'an old disabled handler never deletes a newly unreferenced profile');
-  assert.equal(h.editor.removeCandidate('deep:v2'), true); await h.flush();
-  assert.equal(h.saved().configs[0].candidates.length, 1); assert.equal(h.saved().configs[0].roles[0].levels[1].candidateId, 'quick');
-  assert.equal(h.saved().configs[1].roles[0].levels[1].candidateId, 'deep:v2');
+test('reverse links open the referenced role; removing an overlapping option cannot orphan a default or level', async context => {
+  const ui = collection(); ui.configs[0].manualModels = [quick];
+  const h = harness(context, ui); click(h, 'modelUsage');
+  const link = settings(h).find(node => node?.type === 'button' && node.props.children.includes('Review · L2 · Complex'));
+  link.props.onClick(); assert.equal(byLabel(settings(h), 'chooseModel', 2).props.value, plugin.modelKey(deep));
+  assert.equal(settings(h).find(node => node?.props?.['aria-current'])?.props['aria-label'], 'L2');
+  click(h, 'back'); assert.equal(h.ui.getSnapshot().view, 'usage'); click(h, 'remove');
+  const stale = button(settings(h), 'confirmDeleteConfig'); click(h, 'cancelDeleteConfig'); stale.props.onClick();
+  assert.equal(h.state().dirty, false);
+  click(h, 'remove'); click(h, 'confirmDeleteConfig'); await h.flush();
+  assert.deepEqual(h.saved().configs[0], { ...ui.configs[0], manualModels: [] });
+  assert.deepEqual(h.saved().configs[1], ui.configs[1]);
+});
+
+test('a last-level reference identifies L8, not the first match, and Back returns to usage', context => {
+  const ui = collection();
+  ui.configs[0].roles[0].levels.push(...Array.from({ length: 6 }, (_, index) => level('Tier ' + (index + 3), deep)));
+  const h = harness(context, ui); click(h, 'modelUsage');
+  const link = settings(h).find(node => node?.type === 'button' && node.props.children.includes('Review · L8 · Tier 8'));
+  link.props.onClick();
+  const marked = settings(h).filter(node => node?.props?.['aria-current']);
+  assert.deepEqual(marked.map(node => node.props['aria-label']), ['L8']);
+  assert.equal(marked[0].props.tabIndex, -1); assert.ok(marked[0].props.ref);
+  byLabel(settings(h), 'removeLevel', 8).props.onClick(); click(h, 'cancelDeleteConfig');
+  assert.equal(settings(h).find(node => node?.props?.['aria-current']).props['aria-label'], 'L8');
+  click(h, 'back'); assert.equal(h.ui.getSnapshot().view, 'usage');
+  assert.equal(h.mutations.length, 0); assert.equal(h.timers.size, 0);
 });
 
 test('stale role callbacks, same-revision write restrictions and conflicting updates cannot retarget a preset', async context => {
@@ -311,7 +358,7 @@ test('stale role callbacks, same-revision write restrictions and conflicting upd
     assert.equal(await h.editor.switchConfig(id), true);
     button(main, 'addRole').props.onClick(); button(old, 'addLevel').props.onClick();
     byLabel(old, 'roleName').props.onCompositionStart();
-    byLabel(old, 'recommendedProfile', 2).props.onChange({ target: { value: 'quick' } });
+    byLabel(old, 'chooseModel', 2).props.onChange({ target: { value: plugin.modelKey(quick) } });
     assert.equal(h.editor.composing, false); assert.deepEqual(copy(h.state().draft.roles), [role()]);
     assert.equal(h.timers.size, 0);
   }
@@ -331,7 +378,7 @@ test('an altered inactive recommendation never acknowledges the requested write,
   for (const raw of [false, true]) {
     const h = harness(context);
     h.mutate = (request, revision) => {
-      const actual = copy(request); actual.configs[1].roles[0].levels[0].candidateId = 'deep:v2';
+      const actual = copy(request); Object.assign(actual.configs[1].roles[0].levels[0], deep);
       h.change({ revision: revision + 1, user: { ui: raw ? actual : request }, value: { ui: actual } });
       return { ok: true };
     };

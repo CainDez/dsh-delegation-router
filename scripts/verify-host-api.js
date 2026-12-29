@@ -49,7 +49,7 @@ try {
  const unwrap=config=>Object.fromEntries(Object.entries(config).map(([k,v])=>[k,isVolatile(v)?v.get():v]));
  const base=JSON.parse(await readFile(join(root,'examples/candidates.json'),'utf8'));
  const emptyEntry=compilePluginConfig(unwrap(RouterConfig({})));
- assert.equal(emptyEntry.policy.enabled,false);assert.deepEqual(emptyEntry.policy.candidates,[]);
+  assert.equal(emptyEntry.policy.enabled,false);assert.deepEqual(emptyEntry.policy.capabilities,[]);assert.equal(emptyEntry.policy.defaultModel,undefined);
   const parent=Object.freeze({id:'detached-root',options:Object.freeze({provider:'unchanged-parent',model:'unchanged-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'unchanged-parent',model:'unchanged-model',reasoningEffort:'high'})}});
  const {createLifecycleEmitter}=await import(new URL('./types/lifecycle.js',pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-subagent'))).href);
  const results=[];
@@ -101,12 +101,13 @@ try {
   attachRegistry(fixedCtx,rootParent,fixedTools);
   const fixedInstance=Object.create(Router.prototype);Object.defineProperties(fixedInstance,{ctx:{value:fixedCtx},configSource:{value:fixedConfig},policy:{value:compilePluginConfig(fixedConfig).policy},auditFile:{value:fixedConfig.auditFile}});await fixedInstance[Service.init]();
  const listing=await fixedTools.find(t=>t.name==='delegation_routes').execute({}, {agent:rootParent,signal:new AbortController().signal});
- assert.equal(listing.defaultCandidateId,'candidate-main');assert.equal(listing.candidates.length,1);
- assert.equal(listing.candidates[0].id,'candidate-main');assert.equal(listing.candidates[0].provider,'openai-codex');assert.equal(listing.candidates[0].model,'gpt-6.1-sol');assert.equal(listing.candidates[0].effort,'high');
+  assert.deepEqual(listing.defaultModel,{provider:'openai-codex',model:'gpt-6.1-sol',effort:'high'});
+  assert.deepEqual(listing.models,[listing.defaultModel]);assert.equal(listing.capabilities[0].description,fixedCandidate.description);
+  assert.ok(!Object.hasOwn(listing,'candidates'));assert.ok(!Object.hasOwn(listing.capabilities[0],'sources'));
  assert.equal('selected' in listing,false);assert.deepEqual(resolved,[]);assert.deepEqual(preflights,[]);assert.equal(listing.policy_revision,fixedInstance.runtime.revision);
  // Exercise the actual creation planner separately; this validates host metadata/options without dispatching a child.
  const plan=await fixedInstance.runtime.plan(rootParent,{prompt:'Detached creation plan validation',description:'Host API check',policy_revision:listing.policy_revision},new AbortController().signal);
- assert.deepEqual(plan.options,{provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'high'});assert.equal(plan.route.candidateId,'candidate-main');assert.equal(plan.route.reason,'default-candidate');assert.deepEqual(preflights,[plan.options]);assert.deepEqual(resolved,[{provider:'openai-codex',model:'gpt-6.1-sol'}]);assert.equal(rootParent.options.model,'stale-model');
+  assert.deepEqual(plan.options,{provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'high'});assert.match(plan.route.candidateId,/^route:[a-f0-9]{64}$/);assert.equal(plan.route.reason,'default-model');assert.deepEqual(preflights,[plan.options]);assert.deepEqual(resolved,[{provider:'openai-codex',model:'gpt-6.1-sol'}]);assert.equal(rootParent.options.model,'stale-model');
  // Capture the shipped tool definition in detached registration services; never execute it.
  const {apply:registerNativeTool}=await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-tool-subagent')).href);
  const nativeDefinitions=[];let nativeStarts=0;

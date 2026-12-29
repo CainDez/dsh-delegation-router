@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizePolicy, normalizeConfigSets } from '../src/config.js';
+import { normalizePolicy, normalizeConfigSets, configuredTargets, modelTarget } from '../src/config.js';
 import { compileStoredConfig } from './preset-fixture.js';
 
 const candidate = (id = 'fixed') => ({ id, name: 'Global ' + id, provider: 'provider-' + id, model: 'model-' + id, effort: null, description: 'Global description' });
@@ -16,7 +16,7 @@ function frozen(value) {
 
 test('only an absent document initializes empty; old schemas and top-level candidates reject', () => {
   assert.deepEqual(compileStoredConfig(), normalizePolicy());
-  assert.equal(normalizeConfigSets().schemaVersion, 6);
+  assert.equal(normalizeConfigSets().schemaVersion, 7);
   for (const value of [null, {}, [], false, 'text', { schemaVersion: 6 }, { ...sets(), candidates: [] },
     { schemaVersion: 3, enabled: false, candidates: [] }, { ...sets(), schemaVersion: 4 }, { ...sets(), schemaVersion: 5 }, { ...sets(), schemaVersion: undefined }]) invalid(value);
 });
@@ -38,16 +38,17 @@ test('v6 compiles current full profiles independently of sibling presets', () =>
   assert.equal(normalized.configs[0].name, '手动选择');
   assert.notEqual(normalized.configs[0].candidates[0], raw.configs[0].candidates[0]);
   assert.equal(Object.hasOwn(normalized, 'candidates'), false);
-  assert.deepEqual(compileStoredConfig(raw), normalizePolicy({ enabled: true, candidates: first.candidates, defaultCandidateId: first.defaultCandidateId }));
-  raw.activeConfigId = 'two'; assert.deepEqual(compileStoredConfig(raw).candidates, second.candidates);
+  assert.deepEqual(compileStoredConfig(raw).defaultModel, modelTarget(first.candidates[0]));
+  assert.deepEqual(configuredTargets(compileStoredConfig(raw)), first.candidates.map(modelTarget));
+  raw.activeConfigId = 'two'; assert.deepEqual(configuredTargets(compileStoredConfig(raw)), second.candidates.map(modelTarget).reverse());
 });
 
 test('v6 requires a local default only for an enabled active preset; every supplied default must be local', () => {
   const raw = sets([fullEntry('one', 'One', [candidate()], { defaultCandidateId: 'fixed' }), fullEntry('two', 'Two', [])]);
   assert.deepEqual(normalizeConfigSets(raw).configs[1], fullEntry('two', 'Two', []));
   raw.activeConfigId = 'two'; invalid(raw);
-  raw.enabled = false; assert.deepEqual(compileStoredConfig(raw).candidates, []);
-  assert.equal(Object.hasOwn(compileStoredConfig(raw), 'defaultCandidateId'), false);
+  raw.enabled = false; assert.deepEqual(configuredTargets(compileStoredConfig(raw)), []);
+  assert.equal(Object.hasOwn(compileStoredConfig(raw), 'defaultModel'), false);
   raw.configs[1].candidates = [candidate('only-two')];
   invalid({ ...raw, enabled: true });
   for (const defaultCandidateId of [null, '', 'fixed', 'pool-only', 1]) {
@@ -55,7 +56,7 @@ test('v6 requires a local default only for an enabled active preset; every suppl
     raw.activeConfigId = 'one'; invalid(raw); raw.activeConfigId = 'two';
   }
   raw.configs[1].defaultCandidateId = 'only-two';
-  assert.equal(compileStoredConfig({ ...raw, enabled: true }).defaultCandidateId, 'only-two');
+  assert.deepEqual(compileStoredConfig({ ...raw, enabled: true }).defaultModel, modelTarget(raw.configs[1].candidates[0]));
 });
 
 test('v6 forbids overrides and validates complete inactive profiles without evaluating getters', () => {
@@ -80,7 +81,7 @@ test('v6 permits 32 separate 128-profile presets', () => {
   const raw = sets(configs); raw.activeConfigId = 'preset-31';
   const normalized = normalizeConfigSets(raw);
   assert.equal(normalized.configs.length, 32); assert.equal(Object.hasOwn(normalized, 'candidates'), false);
-  assert.deepEqual(compileStoredConfig(raw).candidates, configs[31].candidates);
+  assert.deepEqual(new Set(configuredTargets(compileStoredConfig(raw))), new Set(configs[31].candidates.map(modelTarget)));
   configs[0].candidates.push(candidate('excess')); invalid(raw);
 });
 
