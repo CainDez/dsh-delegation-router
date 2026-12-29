@@ -47,9 +47,10 @@ try {
  assert.equal(RouterConfig.dict.ui.meta.volatile,true);
  assert.equal(RouterConfig.dict.policy,undefined,'single ui entry; the policy alias stays removed');
  const unwrap=config=>Object.fromEntries(Object.entries(config).map(([k,v])=>[k,isVolatile(v)?v.get():v]));
- const base=JSON.parse(await readFile(join(root,'examples/candidates.json'),'utf8'));
+ const base=JSON.parse(await readFile(join(root,'examples/pool.json'),'utf8'));
  const emptyEntry=compilePluginConfig(unwrap(RouterConfig({})));
-  assert.equal(emptyEntry.policy.enabled,false);assert.deepEqual(emptyEntry.policy.capabilities,[]);assert.equal(emptyEntry.policy.defaultModel,undefined);
+  assert.equal(emptyEntry.policy.enabled,false);assert.deepEqual(emptyEntry.policy.capabilities,[]);
+  assert.deepEqual(emptyEntry.policy.pool.targets,[]);assert.equal(emptyEntry.policy.pool.preference,'balanced');
   const parent=Object.freeze({id:'detached-root',options:Object.freeze({provider:'unchanged-parent',model:'unchanged-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'unchanged-parent',model:'unchanged-model',reasoningEffort:'high'})}});
  const {createLifecycleEmitter}=await import(new URL('./types/lifecycle.js',pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-subagent'))).href);
  const results=[];
@@ -65,10 +66,15 @@ try {
   const status=await registered.find(t=>t.name==='router_status').execute({}, {agent:parent});
   assert.deepEqual(status.parentRoute,{provider:'unchanged-parent',model:'unchanged-model',effort:'high'});
   assert.equal(status.pluginVersion,JSON.parse(await readFile(join(root,'package.json'),'utf8')).version);
-  const classic=['delegation_config','router_status','router_reconcile','delegation_routes','routed_subagent'];
-  assert.deepEqual(registered.map(t=>t.name),[...classic,'delegation_insights','delegation_feedback']);
+  const visible=['delegation_config','router_status','router_reconcile','delegation_routes','routed_subagent','delegation_insights'];
+  assert.deepEqual(registered.map(t=>t.name),[...visible,'delegation_feedback']);
+  const creation=registered.find(t=>t.name==='routed_subagent').parameters;
+  assert.deepEqual([...creation.required].sort(),['description','policy_revision','prompt','target']);
+  assert.deepEqual(Object.keys(creation.properties).sort(),[...creation.required].sort());
+  assert.deepEqual([...creation.properties.target.required].sort(),['effort','model','provider']);
+  assert.ok(!registered.find(t=>t.name==='delegation_insights').parameters.required?.includes('target'));
   // The detached registry has no native subagent, so the wrapper is not admitted.
-  assert.deepEqual(ctx.tools.getAll(parent).map(t=>t.name),classic.filter(name=>name!=='routed_subagent'));
+  assert.deepEqual(ctx.tools.getAll(parent).map(t=>t.name),visible.filter(name=>name!=='routed_subagent'));
   assert.equal(ctx.tools.get('routed_subagent',parent),undefined);
   assert.deepEqual(registered.find(t=>t.name==='delegation_feedback').parameters.required,['decision_id','outcome','tags']);
   const reconcile=registered.find(t=>t.name==='router_reconcile').parameters;
@@ -101,23 +107,25 @@ try {
   const toolDefinitionChars=JSON.stringify(registered.map(({name,description,parameters})=>({name,description,parameters}))).length;
   results.push({shippedLifecycleEmitter:true,detachedLifecyclePayloadDispatch:true,singlePayloadCallback:true,ownedSessionSettlement:true,registered:registered.map(t=>t.name),toolDefinitionChars,parentRoute:status.parentRoute,realRefRead:true,preSaveVeto:true});
  }
- // Fixed-candidate planning block: with no native model-selection policy the only authorized
- // route is the captured parent request route, so this candidate is deliberately equal to it.
+ // Without a native allowlist, only the current parent provider/model is authorized.
+ // The pool must still choose the exact listed effort rather than inheriting the parent's.
  const rootParent={id:'detached-fixed-root',options:Object.freeze({provider:'stale-created',model:'stale-model'}),session:{header:{origin:'user'}},model:{current:()=>({provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'max'})}};
- const fixedCandidate={id:'candidate-main',name:'Main analysis',provider:'openai-codex',model:'gpt-6.1-sol',effort:'high',description:'Exact fixed route checked against current host metadata'};
-  const fixedConfig={ui:{schemaVersion:6,enabled:true,activeConfigId:'fixed',configs:[{id:'fixed',name:'Fixed',candidates:[fixedCandidate],defaultCandidateId:'candidate-main'}]},auditFile:join(tmp,'fixed-candidate.jsonl')};
+ const fixedTarget={provider:'openai-codex',model:'gpt-6.1-sol',effort:'high'};
+ const capability={provider:fixedTarget.provider,model:fixedTarget.model,description:'Exact route checked against current host metadata'};
+ const fixedConfig={ui:{schemaVersion:8,enabled:true,activeConfigId:'fixed',capabilities:[capability],
+   configs:[{id:'fixed',name:'Fixed',pool:{preference:'balanced',targets:[fixedTarget]}}]},auditFile:join(tmp,'fixed-pool.jsonl')};
  const fixedTools=[];const resolved=[];const preflights=[];
  const fixedCtx={sessionQuery:{observeSession(){assert.fail('No live session');}},agents:{get:id=>id===rootParent.id?rootParent:undefined},llm:{async resolveModelInfo(provider,model){resolved.push({provider,model});return {provider,model,inputModalities:['text'],contextWindow:200000,reasoning:{efforts:[{id:'low'},{id:'high'},{id:'max'}]}};},async resolveCallConfig(options){preflights.push(options);return options;}},get:()=>undefined,on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}}};
   attachRegistry(fixedCtx,rootParent,fixedTools);
   const fixedInstance=Object.create(Router.prototype);Object.defineProperties(fixedInstance,{ctx:{value:fixedCtx},configSource:{value:fixedConfig},policy:{value:compilePluginConfig(fixedConfig).policy},auditFile:{value:fixedConfig.auditFile}});await fixedInstance[Service.init]();
  const listing=await fixedTools.find(t=>t.name==='delegation_routes').execute({}, {agent:rootParent,signal:new AbortController().signal});
-  assert.deepEqual(listing.defaultModel,{provider:'openai-codex',model:'gpt-6.1-sol',effort:'high'});
-  assert.deepEqual(listing.models,[listing.defaultModel]);assert.equal(listing.capabilities[0].description,fixedCandidate.description);
-  assert.ok(!Object.hasOwn(listing,'candidates'));assert.ok(!Object.hasOwn(listing.capabilities[0],'sources'));
+  assert.deepEqual(listing.models,[fixedTarget]);assert.deepEqual(listing.capabilities,[capability]);
+  assert.deepEqual(listing.pool.targets,[{...fixedTarget,enabled:true}]);
+  assert.ok(!('candidates' in listing || 'roles' in listing || 'defaultModel' in listing));
  assert.equal('selected' in listing,false);assert.deepEqual(resolved,[]);assert.deepEqual(preflights,[]);assert.equal(listing.policy_revision,fixedInstance.runtime.revision);
  // Exercise the actual creation planner separately; this validates host metadata/options without dispatching a child.
- const plan=await fixedInstance.runtime.plan(rootParent,{prompt:'Detached creation plan validation',description:'Host API check',policy_revision:listing.policy_revision},new AbortController().signal);
-  assert.deepEqual(plan.options,{provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'high'});assert.match(plan.route.candidateId,/^route:[a-f0-9]{64}$/);assert.equal(plan.route.reason,'default-model');assert.deepEqual(preflights,[plan.options]);assert.deepEqual(resolved,[{provider:'openai-codex',model:'gpt-6.1-sol'}]);assert.equal(rootParent.options.model,'stale-model');
+ const plan=await fixedInstance.runtime.plan(rootParent,{prompt:'Detached creation plan validation',description:'Host API check',target:listing.models[0],policy_revision:listing.policy_revision},new AbortController().signal);
+  assert.deepEqual(plan.options,{provider:'openai-codex',model:'gpt-6.1-sol',reasoningEffort:'high'});assert.match(plan.route.candidateId,/^route:[a-f0-9]{64}$/);assert.equal(plan.route.reason,'explicit-model');assert.deepEqual(preflights,[plan.options]);assert.deepEqual(resolved,[{provider:'openai-codex',model:'gpt-6.1-sol'}]);assert.equal(rootParent.options.model,'stale-model');
  // Capture the shipped tool definition in detached registration services; never execute it.
  const {apply:registerNativeTool}=await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-tool-subagent')).href);
  const nativeDefinitions=[];let nativeStarts=0;
@@ -172,7 +180,7 @@ try {
  const {verifySessionConfig} = await import('./verify-session-config-case.js');
    const sessionConfiguration = await verifySessionConfig({hostRequire,Router,RouterConfig,compilePluginConfig,createVolatile,Service,ToolExecutionPipeline,cleanup,tmp});
   assert.deepEqual(sideEffects,{networkAttempts:0,processAttempts:0});
- console.log(JSON.stringify({sessionConfiguration,hostVersion:JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,realHostSchemaAndToolLibrary:true,detachedServiceHarness:true,nativeOutputContract,nativeDispatchCompatible,results,capturedRequestRouteRatherThanStaleOptions:true,exactCandidateEffortRatherThanParentEffort:true,fixedCandidateAuthorizedByParentRouteFallback:true,liveCordisMount:false,realManagerActivation:false,agentsCreated:0,profileChanged:false,...sideEffects,paidCalls:0},null,2));
+ console.log(JSON.stringify({sessionConfiguration,hostVersion:JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,realHostSchemaAndToolLibrary:true,detachedServiceHarness:true,nativeOutputContract,nativeDispatchCompatible,results,capturedRequestRouteRatherThanStaleOptions:true,exactPoolEffortRatherThanParentEffort:true,poolTargetAuthorizedByParentRouteFallback:true,liveCordisMount:false,realManagerActivation:false,agentsCreated:0,profileChanged:false,...sideEffects,paidCalls:0},null,2));
 }finally{
  for(const dispose of cleanup)if(typeof dispose==='function')dispose();
  hook.deregister();

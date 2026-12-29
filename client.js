@@ -8,15 +8,13 @@ window.__ModuleLoader__.load({
     // This namespace is mounted by this plugin: a required inject would deadlock startup.
     // Cordis get() is the optional, caller-scoped lookup; direct property access throws in a fiber.
     const routerRemote = ctx => typeof ctx.get === 'function' ? ctx.get('remote:delegationRouter') : ctx.remote?.delegationRouter;
-    // BEGIN GENERATED PRESET SCHEMA
+    // BEGIN GENERATED POOL SCHEMA
     // Generated from src/config.js by node scripts/sync-client-schema.js.
     const configSchema = (() => {
       const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
       const MAX_CONFIGS = 32;
-      const MAX_SOURCES = MAX_CONFIGS * 128;
-      const MAX_LEVELS = 8;
+      const MAX_ITEMS = 4096;
       const isConfigId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(value);
-      const isLevel = value => Number.isSafeInteger(value) && value >= 1 && value <= MAX_LEVELS;
 
       function invalid(message) {
         throw Object.assign(new Error(message), { code: 'INVALID_CONFIG' });
@@ -25,9 +23,9 @@ window.__ModuleLoader__.load({
         if (!value || typeof value !== 'object' || Array.isArray(value) ||
             ![Object.prototype, null].includes(Object.getPrototypeOf(value))) invalid(label + ' must be a plain object');
       }
-      // Inspect every descriptor, including inactive presets, before reading any value.
+      // Inspect every descriptor, including inactive pools, before reading any value.
       function safeData(value, depth = 0, seen = new Set(), budget = { nodes: 0 }) {
-        // A full collection can contain 8192 levels and 4096 archived v6 notes.
+        // Bound total work across all pools, including disabled targets and capabilities.
         if (++budget.nodes > 150000 || depth > 32) invalid('Stored configuration exceeds structural limits');
         if (value === null || ['boolean', 'undefined'].includes(typeof value)) return;
         if (typeof value === 'string') {
@@ -39,7 +37,7 @@ window.__ModuleLoader__.load({
         if (seen.has(value)) invalid('Stored configuration must not contain cycles');
         const array = Array.isArray(value);
         if (array) {
-          if (Object.getPrototypeOf(value) !== Array.prototype || value.length > MAX_SOURCES) invalid('Invalid configuration array');
+          if (Object.getPrototypeOf(value) !== Array.prototype || value.length > MAX_ITEMS) invalid('Invalid configuration array');
         } else plain(value, 'Configuration object');
         seen.add(value);
         for (const key of Reflect.ownKeys(value)) {
@@ -66,11 +64,6 @@ window.__ModuleLoader__.load({
         if (typeof value !== 'string' || !value.length || value.length > max || value.trim() !== value || /[\x00-\x1f\x7f]/.test(value)) invalid('Invalid ' + label);
         return value;
       }
-      function id(value, label) {
-        text(value, label, 120);
-        if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(value)) invalid('Invalid ' + label);
-        return value;
-      }
       function integer(value, label, fallback, max = 1000000) {
         if (value === undefined) return fallback;
         if (!Number.isSafeInteger(value) || value < 1 || value > max) invalid('Invalid ' + label);
@@ -93,7 +86,6 @@ window.__ModuleLoader__.load({
 
       const modelKey = ({provider, model}) => JSON.stringify([provider, model]);
       const targetKey = ({provider, model, effort}) => JSON.stringify([provider, model, effort]);
-      const modelTarget = ({provider, model, effort}) => ({provider, model, effort});
       const targetFields = ['provider', 'model', 'effort'];
       const POOL_PREFERENCES = Object.freeze(['balanced', 'quality', 'economy', 'custom']);
       const POOL_BILLING = Object.freeze(['api', 'subscription', 'free', 'local', 'unknown']);
@@ -106,10 +98,6 @@ window.__ModuleLoader__.load({
       }
       function targetFieldsOf(item) {
         return { provider: text(item.provider, 'provider'), model: text(item.model, 'model'), effort: exactEffort(item.effort) };
-      }
-      function normalizeTarget(item) {
-        keys(item, targetFields, 'model target');
-        return Object.freeze(targetFieldsOf(item));
       }
 
       function normalizePricing(raw) {
@@ -154,81 +142,10 @@ window.__ModuleLoader__.load({
         return Object.freeze(pool);
       }
 
-      // Levels are ordinal within a role. Storing an ordered array rather than a
-      // second numeric key makes gaps and duplicate ordinals unrepresentable.
-      function normalizeRoles(rows, candidateIds) {
-        if (!Array.isArray(rows) || rows.length > 32) invalid('Expected at most 32 roles per preset');
-        const ids = new Set(), names = new Set();
-        return Object.freeze(rows.map(row => {
-          keys(row, ['id', 'name', 'description', 'handoff', 'levels'], 'role');
-          const id = configId(row.id, 'role id');
-          const name = text(row.name, 'role name', 120);
-          if (ids.has(id) || names.has(name.toLowerCase())) invalid('Duplicate role id or name: ' + id);
-          ids.add(id); names.add(name.toLowerCase());
-          const role = { id, name };
-          for (const field of ['description', 'handoff']) {
-            if (row[field] !== undefined) role[field] = row[field] === '' ? '' : text(row[field], 'role ' + field, 500);
-          }
-          if (!Array.isArray(row.levels) || !row.levels.length || row.levels.length > MAX_LEVELS) {
-            invalid(`Role ${id} requires 1–${MAX_LEVELS} levels`);
-          }
-          const labels = new Set();
-          role.levels = Object.freeze(row.levels.map((item, index) => {
-            keys(item, ['name', 'criteria', ...(candidateIds ? ['candidateId'] : targetFields)], 'role level');
-            const location = `${id} L${index + 1}`;
-            const name = text(item.name, location + ' name', 80);
-            if (labels.has(name.toLowerCase())) invalid('Duplicate level name at ' + location);
-            labels.add(name.toLowerCase());
-            const criteria = text(item.criteria, location + ' criteria', 500);
-            if (!candidateIds) return Object.freeze({ name, criteria, ...targetFieldsOf(item) });
-            if (!candidateIds.has(item.candidateId)) invalid(location + ' must reference a candidate in the same preset');
-            return Object.freeze({ name, criteria, candidateId: item.candidateId });
-          }));
-          return Object.freeze(role);
-        }));
-      }
-
-      // Only the v6 reader accepts named profiles. A v7 level cannot reference one.
-      function profiles({ candidates: rows, defaultCandidateId, roles }, enabled) {
-        if (!Array.isArray(rows) || rows.length > 128 || (enabled && !rows.length)) invalid('Invalid candidates list');
-        const ids = new Set();
-        const candidates = rows.map(candidate => {
-          keys(candidate, ['id', 'name', 'provider', 'model', 'effort', 'description'], 'candidate');
-          const candidateId = id(candidate.id, 'candidate id');
-          if (ids.has(candidateId)) invalid('Duplicate candidate id: ' + candidateId);
-          ids.add(candidateId);
-          const result = { id: candidateId, name: text(candidate.name, 'candidate name', 120),
-            ...targetFieldsOf(candidate) };
-          if (candidate.description !== undefined) result.description = candidate.description === '' ? '' : text(candidate.description, 'candidate description', 1000);
-          return Object.freeze(result);
-        });
-        if ((enabled || defaultCandidateId !== undefined) && !ids.has(defaultCandidateId)) invalid('defaultCandidateId must explicitly reference a candidate id');
-        return { candidates: Object.freeze(candidates), ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }),
-          ...(roles === undefined ? {} : { roles: normalizeRoles(roles, ids) }) };
-      }
-
-      function directModels({defaultModel, manualModels, roles}, enabled) {
-        if (enabled && defaultModel === undefined) invalid('An enabled preset requires an explicit defaultModel');
-        const result = {};
-        if (defaultModel !== undefined) result.defaultModel = normalizeTarget(defaultModel);
-        if (manualModels !== undefined) {
-          if (!Array.isArray(manualModels) || manualModels.length > 128) invalid('Expected at most 128 additional models');
-          const seen = new Set();
-          result.manualModels = Object.freeze(manualModels.map(item => {
-            const target = normalizeTarget(item), key = targetKey(target);
-            if (seen.has(key)) invalid('Duplicate manual model and effort');
-            seen.add(key);
-            return target;
-          }));
-        }
-        if (roles !== undefined) result.roles = normalizeRoles(roles);
-        return result;
-      }
-
-      function normalizeCapabilities(rows = [], { allowSources = true, layers = false } = {}) {
-        if (!Array.isArray(rows) || rows.length > MAX_SOURCES) invalid('Invalid capability list');
-        const models = new Set(), archived = new Set();
-        const fields = ['provider', 'model', 'description', ...(allowSources ? ['sources'] : []), ...(layers ? ['generated', 'basis'] : [])];
+      function normalizeCapabilities(rows = []) {
+        if (!Array.isArray(rows) || rows.length > MAX_ITEMS) invalid('Invalid capability list');
+        const models = new Set();
+        const fields = ['provider', 'model', 'description', 'generated', 'basis'];
         return Object.freeze(rows.map(item => {
           keys(item, fields, 'model capability');
           const row = {provider: text(item.provider, 'provider'), model: text(item.model, 'model'),
@@ -239,54 +156,38 @@ window.__ModuleLoader__.load({
           const key = modelKey(row);
           if (models.has(key)) invalid('Duplicate capability for this provider and model');
           models.add(key);
-          if (item.sources !== undefined) {
-            if (!Array.isArray(item.sources)) invalid('Expected archived descriptions');
-            row.sources = Object.freeze(item.sources.map(source => {
-              keys(source, ['presetId','presetName','id','name','effort','description'], 'archived description');
-              const record = {presetId: configId(source.presetId, 'source preset id'), presetName: text(source.presetName, 'source preset name', 120),
-                id: id(source.id, 'source id'), name: text(source.name, 'source name', 120), effort: exactEffort(source.effort)};
-              const identity = JSON.stringify([record.presetId, record.id]);
-              if (archived.has(identity) || archived.size >= MAX_SOURCES) invalid('Duplicate or excessive archived descriptions');
-              archived.add(identity);
-              if (source.description !== undefined) record.description = source.description === '' ? '' : text(source.description, 'archived description', 1000);
-              return Object.freeze(record);
-            }));
-          }
           return Object.freeze(row);
         }));
       }
 
       function initialConfig() {
-        return { schemaVersion: 7, activeConfigId: 'config-1', configs: [{ id: 'config-1', name: 'Default preset' }], capabilities: [] };
+        return { schemaVersion: 8, activeConfigId: 'pool-1', configs: [
+          { id: 'pool-1', name: 'Default pool', pool: { targets: [], preference: 'balanced' } },
+        ], capabilities: [] };
       }
 
       function namedConfigs(raw) {
-        plain(raw, 'Configuration sets');
-        const version = raw.schemaVersion;
-        if (![6, 7, 8].includes(version)) invalid('Expected a valid v6, v7 or v8 preset collection');
-        const direct = version >= 7;
-        keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs', ...(direct ? ['capabilities'] : [])], 'configuration sets');
+        plain(raw, 'Model pools');
+        if (raw.schemaVersion !== 8) invalid('Unsupported model pool format. Expected schemaVersion 8 with only model pools; back up old settings and configure new pools.');
+        keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs', 'capabilities'], 'model pools');
         const activeConfigId = configId(raw.activeConfigId, 'activeConfigId');
         if (!Array.isArray(raw.configs) || !raw.configs.length || raw.configs.length > MAX_CONFIGS) invalid('Configuration sets must contain between 1 and 32 configurations');
         const enabled = raw.enabled === undefined ? false : raw.enabled;
         if (typeof enabled !== 'boolean') invalid('Invalid enabled');
         const ids = new Set(), names = new Set();
         const configs = raw.configs.map(entry => {
-          const pooled = version === 8 && Object.hasOwn(entry ?? {}, 'pool');
-          const fields = pooled ? ['pool'] : ['roles', ...(direct ? ['defaultModel','manualModels'] : ['defaultCandidateId','candidates'])];
-          keys(entry, ['id', 'name', ...fields], 'configuration preset');
+          keys(entry, ['id', 'name', 'pool'], 'model pool');
+          if (!Object.hasOwn(entry, 'pool')) invalid('Each entry must contain a model pool');
           const id = configId(entry.id, 'configuration id'), name = configName(entry.name);
           if (ids.has(id)) invalid('Duplicate configuration id: ' + id);
           if (names.has(name.toLowerCase())) invalid('Duplicate configuration name: ' + name);
           ids.add(id); names.add(name.toLowerCase());
           const active = enabled && id === activeConfigId;
-          if (pooled) return Object.freeze({ id, name, pool: normalizePool(entry.pool, active) });
-          const read = direct ? directModels : profiles;
-          return Object.freeze({ id, name, ...read(entry, active) });
+          return Object.freeze({ id, name, pool: normalizePool(entry.pool, active) });
         });
         if (!ids.has(activeConfigId)) invalid('activeConfigId must explicitly reference a configuration id');
-        return Object.freeze({ schemaVersion: version, enabled, limits: normalizeLimits(raw.limits), activeConfigId, configs: Object.freeze(configs),
-          ...(direct ? { capabilities: normalizeCapabilities(raw.capabilities, { layers: version === 8 }) } : {}) });
+        return Object.freeze({ schemaVersion: 8, enabled, limits: normalizeLimits(raw.limits), activeConfigId,
+          configs: Object.freeze(configs), capabilities: normalizeCapabilities(raw.capabilities) });
       }
 
       function normalizeConfigSets(raw = initialConfig()) {
@@ -294,80 +195,32 @@ window.__ModuleLoader__.load({
         return namedConfigs(raw);
       }
 
-      // No writes, catalog calls or inferred model defaults. Retain every source,
-      // including inactive presets, aliases of the same target and unused models.
-      function toDirectConfig(raw = initialConfig()) {
-        const valid = normalizeConfigSets(raw);
-        if (valid.schemaVersion !== 6) return raw;
-        const library = new Map();
-        const configs = valid.configs.map((preset, index) => {
-          const result = { id: preset.id, name: raw.configs[index].name };
-          const targets = new Map(), unused = new Map();
-          for (const {id, name, provider, model, effort, description} of preset.candidates) {
-            const target = {provider, model, effort};
-            targets.set(id, target);
-            unused.set(targetKey(target), target);
-            const key = modelKey(target);
-            if (!library.has(key)) library.set(key, {provider, model, description: description ?? '', sources: []});
-            const row = library.get(key);
-            // Never silently make one department's assignment universal. Conflicts
-            // remain visible next to an empty shared description for human editing.
-            if (row.description !== (description ?? '')) row.description = '';
-            row.sources.push({presetId: preset.id, presetName: preset.name, id, name, effort,
-              ...(description === undefined ? {} : {description})});
-          }
-          const bind = id => {
-            const target = targets.get(id);
-            unused.delete(targetKey(target));
-            return {...target};
-          };
-          if (preset.defaultCandidateId !== undefined) result.defaultModel = bind(preset.defaultCandidateId);
-          if (preset.roles !== undefined) result.roles = preset.roles.map(role => ({...role,
-            levels: role.levels.map(({name, criteria, candidateId}) => ({name, criteria, ...bind(candidateId)}))}));
-          if (unused.size) result.manualModels = [...unused.values()];
-          return result;
-        });
-        const next = {...raw, schemaVersion: 7, configs, capabilities: [...library.values()]};
-        normalizeConfigSets(next);
-        return next;
-      }
-
-      // Build a detached, editable draft. Manual-only entries are not grants for
-      // autonomous selection; an explicit pool exclusion wins in either merge order.
+      // Pool copies are detached. Disabled targets stay disabled regardless of merge order.
       function poolDraft(sets, ids) {
         safeData(ids);
-        if (!Array.isArray(ids)) invalid('Expected source preset IDs');
-        const direct = toDirectConfig(sets);
-        const presets = new Map(direct.configs.map(preset => [preset.id, preset]));
+        if (!Array.isArray(ids)) invalid('Expected source pool IDs');
+        const valid = normalizeConfigSets(sets);
+        const pools = new Map(valid.configs.map(({ id, pool }) => [id, pool]));
         const selected = [...new Set(ids)].map(id => {
-          if (!presets.has(id)) invalid('Unknown source preset ID');
-          return presets.get(id);
+          if (!pools.has(id)) invalid('Unknown source pool ID');
+          return pools.get(id);
         });
-        const targets = new Map(), excluded = new Set();
-        function add(target, automatic, metadata) {
-          const key = targetKey(target);
-          if (metadata?.enabled === false) excluded.add(key);
-          const prev = targets.get(key);
-          const row = { ...modelTarget(target), ...metadata, ...prev, enabled: !excluded.has(key) && (automatic || !!prev?.enabled) };
-          if (row.pricing) row.pricing = { ...row.pricing };
-          targets.set(key, row);
-        }
-        for (const preset of selected) {
-          if (preset.pool) {
-            for (const item of preset.pool.targets) add(item, item.enabled !== false, item);
-          } else {
-            if (preset.defaultModel) add(preset.defaultModel, true);
-            for (const role of preset.roles ?? []) for (const level of role.levels) add(level, true);
-            for (const item of preset.manualModels ?? []) add(item, false);
+        const targets = new Map();
+        for (const pool of selected) {
+          for (const item of pool.targets) {
+            const key = targetKey(item), prev = targets.get(key);
+            const row = { ...item, ...prev, enabled: item.enabled && prev?.enabled !== false };
+            if (row.pricing) row.pricing = { ...row.pricing };
+            targets.set(key, row);
           }
         }
-        if (targets.size > MAX_SOURCES) invalid('Too many merged targets; select fewer presets');
-        const source = selected.length === 1 ? selected[0].pool : undefined;
+        if (targets.size > MAX_ITEMS) invalid('Too many merged targets; select fewer pools');
+        const source = selected.length === 1 ? selected[0] : undefined;
         return { preference: 'balanced', experience: false, retentionDays: 90, ...source, targets: [...targets.values()] };
       }
-      return { normalizeConfigSets, toDirectConfig, initialConfig, poolDraft };
+      return { normalizeConfigSets, initialConfig, poolDraft };
     })();
-    // END GENERATED PRESET SCHEMA
+    // END GENERATED POOL SCHEMA
     // Re-home cross-realm input without JSON.stringify silently dropping bad
     // keys, coercing NaN to null or calling a getter before schema validation.
     function clone(value, depth = 0, budget = { nodes: 0 }) {
@@ -391,11 +244,14 @@ window.__ModuleLoader__.load({
   "chatTitle": "确认委派路由变更",
   "chatScope": "适用当前 Profile 的所有会话，仅影响后续委派。主模型不变。",
   "chatCreate": "创建并激活模型池",
-  "chatCopy": "创建副本，不切换预设",
+      "chatCopy": "新建非活动模型池",
+      "chatNewPool": "新建模型池",
+      "chatEditedPool": "编辑模型池",
+      "chatRoutingPool": "路由使用的模型池",
   "chatSave": "确认保存",
   "chatActivate": "保存并激活",
-  "chatKeep": "保留原预设，复制来源",
-  "chatBlank": "新建空池",
+  "chatKeep": "保留原池，复制自",
+  "chatBlank": "不从其他池复制",
   "chatOn": "路由开",
   "chatOff": "路由关",
   "chatEnabled": "可选组合",
@@ -408,7 +264,6 @@ window.__ModuleLoader__.load({
   "chatDisabled": "已保存，插件选模已关闭。原生委派不受影响。",
   "chatRestricted": "已保存，但部分组合或当前会话的路由受限。请核对路由状态。",
   "chatDenied": "未保存。请核对当前模型目录、推理档位和 DSH 选模权限。",
-  "chatMigrate": "配置格式升级，保留原预设和说明来源",
   "chatMore": "其他变更见完整差异",
   "chatCancel": "不保存",
   "chatCancelled": "已取消，未保存。",
@@ -424,20 +279,18 @@ window.__ModuleLoader__.load({
   "workspaceStatus": "保存状态",
   "enabled": "启用创建路由",
   "routingOff": "插件选模已关闭，不影响 DSH 原生委派。",
-  "routingScope": "subagent 从空白会话开始；subagent_fork 继承当前步骤之前的历史。两者都由 DSH 选模，不使用本页预设。",
+  "routingScope": "subagent 从空白会话开始；subagent_fork 继承当前步骤之前的历史。两者都由 DSH 选模，不使用本页模型池。",
   "serviceMounted": "路由服务已加载",
   "serviceUnknown": "未确认路由服务。请检查插件是否启用、版本是否兼容，再刷新。",
   "healthRefresh": "刷新诊断",
   "healthChecking": "正在核对路由服务与目录…",
-  "configValid": "预设结构有效",
-  "configInvalid": "预设无效，请检查路由配置",
-  "configPending": "尚未确认预设生效",
+  "configValid": "模型池结构有效",
+  "configInvalid": "模型池无效，请检查路由配置",
+  "configPending": "尚未确认模型池生效",
   "configMismatch": "开关状态与服务不一致，请刷新诊断",
   "nativeDefault": "DSH 原生默认",
   "nativeDefaultNone": "未设置或不可读取",
-  "nativeScope": "DSH 原生默认与本预设默认互不覆盖，默认值不代表授权。",
   "authList": "按 DSH 允许列表选模，请在目标会话用 router_status 核对。",
-  "defaultDenied": "预设默认模型未获授权。请改选模型或检查 DSH 子智能体选模设置。",
   "poolDenied": "当前池已启用的组合都不在 DSH 允许列表内。请核对模型、推理档位和子智能体选模权限。",
   "authParent": "仅允许父会话当前模型，请在目标会话用 router_status 核对。",
   "authUnavailable": "未能读取授权，请检查 DSH 子智能体选模设置。",
@@ -458,7 +311,6 @@ window.__ModuleLoader__.load({
   "autosaveSuspended": "自动保存已暂停，更改尚未写入。再次修改后才会自动保存。",
   "autosaveComposing": "正在输入，暂不保存。",
   "autosaveIncomplete": "更改尚未保存：",
-  "incompleteDefault": "请补全默认模型和推理档位，启用时不能为空。",
   "incompleteLimits": "配额必须是范围内的整数。",
   "autosaveFailed": "未能自动保存。输入已保留，下次修改时会再次尝试保存。",
   "saveBusy": "仍有委派尚未结清，暂时不能保存此设置。",
@@ -472,47 +324,14 @@ window.__ModuleLoader__.load({
   "connectionReset": "连接已重置，正在等待宿主配置。",
   "connectionChangesNotConfirmed": "连接已恢复，之前的修改未获确认；当前显示宿主配置。",
   "conflict": "配置已在其他页面更新，本次修改未保存。",
-  "switchBusy": "未能切换预设：仍有委派尚未结清。当前预设不变。",
+  "switchBusy": "未能切换模型池：仍有委派尚未结清。当前模型池不变。",
   "closeRename": "结束编辑",
   "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。",
   "invalidSourceTitle": "无效配置",
-  "invalidSource": "仅支持有效的 v6、v7 或 v8 预设。请在原生设置中检查配置；本页不会覆盖原始数据。",
-  "activeConfig": "预设",
-  "managePresetOps": "管理预设",
-  "configSetProtected": "当前修改尚未确认，暂时不能管理或切换预设。",
-  "roles": "职责与难度",
-  "rolesHelp": "按职责和任务难度选择模型。任务难度与模型推理档位相互独立。",
-  "rolesEmpty": "先添加职责，再为每个难度等级直接选择模型和推理档位。",
-  "addRole": "添加职责",
-  "editRole": "编辑职责",
-  "removeRole": "删除职责",
-  "removeRoleWarning": "将删除此职责下的所有等级，自动保存后无法撤销。",
-  "roleId": "职责 ID",
-  "roleName": "职责名称",
-  "roleDescription": "职责说明（可选）",
-  "roleDescriptionHint": "负责哪些任务，交付什么结果？",
-  "roleHandoff": "升级与交回（可选）",
-  "roleHandoffHint": "何时提升难度或交回主智能体？",
-  "levels": "难度等级",
-  "levelsHelp": "由易到难自动编号；不细分时只保留 L1。删除后，后续等级会依次前移。",
-  "addLevel": "添加等级",
-  "removeLevel": "删除等级",
-  "removeLevelWarning": "删除后，后续等级将依次前移。自动保存后无法撤销。",
-  "levelName": "等级名称",
-  "levelCriteria": "判断条件",
-  "levelCriteriaHint": "哪些任务适合这个等级？",
-  "invalidRoles": "每个预设最多设置 32 个职责，须使用数组。",
-  "invalidRoleShape": "职责或等级的字段不符合要求。",
-  "invalidRoleId": "职责 ID 必须唯一，限 1–120 个字符，以英文字母或数字开头，可含点、下划线和连字符。",
-  "invalidRoleName": "请填写职责名称，最多 120 个字符，不含首尾空白或控制符。",
-  "duplicateRole": "同一预设的职责名称不能重复（不区分大小写）。",
-  "invalidRoleNotes": "每项说明最多 500 个字符，不含首尾空白或控制符。",
-  "invalidLevels": "每个职责须有 1–8 个难度等级。",
-  "invalidLevelName": "请填写等级名称，最多 80 个字符，不含首尾空白或控制符。",
-  "duplicateLevel": "同一职责的等级名称不能重复（不区分大小写）。",
-  "invalidCriteria": "请填写判断条件，最多 500 个字符，不含首尾空白或控制符。",
-  "clearDefault": "清除默认项",
-  "defaultBadge": "默认",
+  "invalidSource": "仅支持 schemaVersion 8 的纯模型池配置。请先备份并在原生设置中检查配置；本页不会覆盖原始数据。",
+  "activeConfig": "模型池",
+  "managePresetOps": "管理模型池",
+  "configSetProtected": "当前修改尚未确认，暂时不能管理或切换模型池。",
   "advancedLink": "配额与超时",
   "executionEvidence": "保存或列出模型不会执行委派，也不能证明实际路由。用 router_status 查询当前会话的路由能力及子会话首条请求，不跟踪后续换模。",
   "sessionToolHint": "也可以在会话中让主智能体使用 delegation_config 工具预览配置变更。",
@@ -520,10 +339,9 @@ window.__ModuleLoader__.load({
   "chooseModelPlaceholder": "选择模型",
   "effort": "推理档位",
   "description": "能力说明",
-  "descriptionHelp": "描述适合的任务和局限，可留空。修改会立即参与所有相关预设的自动保存。",
+  "descriptionHelp": "描述适合的任务和局限，可留空。更改自动保存后，使用该模型的所有模型池都会看到新说明。",
   "capabilityLimit": "全局能力说明已达 4096 个模型的上限。仍可编辑已有说明，无法新增。",
   "descriptionInvalid": "能力说明不能有首尾空格或控制符，最多 1000 个字符。",
-  "remove": "移除附加项",
   "catalogReady": "模型已更新",
   "catalogTimeout": "读取超过 20 秒，请重试；现有配置未改变。",
   "providers": "个 Provider",
@@ -540,13 +358,11 @@ window.__ModuleLoader__.load({
   "noReasoning": "此模型没有可选推理档位，委派时不发送档位。",
   "noEffort": "无可选档位",
   "effortRequired": "请选择模型支持的推理档位。",
-  "configSetsHelp": "同一 Profile 最多保存 32 套预设。切换后用于之后的委派，不会取消已有委派。",
-  "configName": "新建或复制预设",
-  "configNameHint": "输入预设名（1–120 个字符）",
-  "newConfig": "新建",
-  "copyConfig": "复制当前预设",
-  "configSetLimit": "新建只沿用默认模型和档位；复制保留当前职责和手动附加项，可独立编辑。能力说明始终全局共用。",
-  "invalidConfigName": "预设名须为 1–120 个字符，不能含控制符或与其他预设重名（不区分大小写）。",
+  "configSetsHelp": "同一 Profile 最多保存 32 个模型池。切换后用于之后的委派，不会取消已有委派。",
+  "configName": "副本名称",
+  "configNameHint": "输入新模型池名称（1–120 个字符）",
+  "copyConfig": "复制当前模型池",
+  "invalidConfigName": "模型池名须为 1–120 个字符，不能含控制符或与其他模型池重名（不区分大小写）。",
   "renameConfig": "重命名",
   "switchConfig": "设为当前",
   "deleteConfig": "删除",
@@ -555,63 +371,36 @@ window.__ModuleLoader__.load({
   "confirmDeleteConfig": "确认删除",
   "cancelDeleteConfig": "取消",
   "modelsUnit": "个模型与档位组合",
-  "noDefault": "未设置默认项",
   "configSwitchHelp": "切换保存成功后用于后续创建；如仍有未结委派，宿主可能拒绝切换。不会取消已有委派。",
-  "initialConfig": "默认预设",
-  "switchNeedsDefault": "该预设未设置默认委派模型。请先关闭创建路由，再切换并设置默认项。",
+  "initialConfig": "默认模型池",
   "back": "返回",
   "advanced": "高级设置",
-  "advancedHelp": "同一 Profile 的预设共用这些设置。每个父会话按模型单独计数；总并发与委派深度由 DSH 管理。",
+  "advancedHelp": "同一 Profile 的模型池共用这些设置。每个父会话按模型单独计数；总并发与委派深度由 DSH 管理。",
   "limits": "配额与超时",
   "maxActivePerModel": "每模型并发上限（含创建中）",
   "metadataTimeoutMs": "元数据与预检超时（毫秒）",
   "authority": "能力说明仅为选型资料，不授予权限或安排任务。非法提案将被拒绝，不自动换模型。当前创建仅传文本，不转发图片。",
-  "summary": "在设置 → 委派路由中管理智能模型池、经典预设、能力说明与本地经验。",
-  "invalidDraft": "请检查默认模型、手动附加项、能力说明和职责等级后再试。",
-  "migrationPending": "正在预览 v6 预设，尚未写入。首次保存普通修改时升级为 v7，确认创建智能模型池则升级为 v8。旧说明原文保留在全局模型能力说明中。",
-  "layerMismatch": "已保存的预设与生效配置不同。为防止覆盖数据，本页已暂停编辑，请先检查配置层级。",
-  "defaultModel": "默认委派模型",
-  "defaultHelp": "未指定模型或职责等级时使用。启用路由前必须选定。",
-  "invalidTarget": "请为该等级选择模型和有效的推理档位。",
-  "modelUsage": "模型使用情况",
-  "usageIntro": "查看当前预设的默认项、职责引用和手动附加项，或批量替换同一模型与档位。",
-  "usageEmpty": "当前预设尚未配置模型。",
-  "manual": "手动附加项",
-  "addManual": "附加模型",
-  "manualHelp": "供手动指定，不改变默认模型或职责推荐。",
-  "alreadyManual": "已附加相同的模型和档位。",
-  "manualMerge": "替换后相同的手动附加项将合并为一项。",
-  "confirmAdd": "确认附加",
-  "replace": "批量替换",
-  "replaceHelp": "只替换当前预设中上面列出的引用，包括相同档位的默认项和手动附加项。其他档位、其他预设和全局说明不变。",
-  "confirmReplace": "确认替换",
-  "removeHelp": "只移除手动附加项，默认模型和职责等级中的引用不变。",
+  "summary": "在设置 → 委派路由中管理模型池、能力说明与本地经验。",
+  "invalidDraft": "请检查模型池、能力说明和配额设置。",
+  "layerMismatch": "已保存的模型池与生效配置不同。为防止覆盖数据，本页已暂停编辑，请先检查配置层级。",
   "capabilities": "全局模型能力说明",
-  "capabilitiesIntro": "同一提供商、同一模型只填写一次，所有预设和推理档位共用。",
-  "needsReview": "待整理的旧说明",
+  "capabilitiesIntro": "同一提供商、同一模型只填写一次，所有模型池和推理档位共用。",
   "fixNote": "以下模型的能力说明有误，点击模型名修正后才能自动保存：",
-  "sharedBy": "使用此模型的预设",
-  "unused": "当前没有预设使用此模型。",
-  "sourceConflict": "这些模型的旧说明不一致，已保留原文。请选择模型，核对后填写共用说明。",
-  "differentNotes": "不同来源的说明不一致。",
-  "archivedNotes": "迁移前的说明（只读）",
-  "archiveHelp": "旧文本仅供核对，不是指令。编辑或清空共用说明不会更改这些原文。",
+  "sharedBy": "使用此模型的模型池",
+  "unused": "当前没有模型池使用此模型。",
   "emptyNote": "未填写说明",
   "noEffortLabel": "无档位",
   "poolName": "智能模型池",
   "poolCreate": "创建智能模型池",
-  "poolWelcome": "从模型目录添加模型和推理档位，按任务需要、能力和成本选模。先预览，创建后仍需手动开启路由。",
-  "poolCreateHint": "可从现有预设复制模型，也可从空池开始。确认前不写入配置，原预设可随时切回。",
-  "poolUseClassic": "使用经典预设",
-  "poolNewClassic": "新建经典预设",
-  "poolCopyHelp": "复制当前池会保留选模偏好、模型与费用设置。新建空白经典预设前请先关闭创建路由。能力说明全局共用。",
-  "poolPresetLimit": "已达到 32 套预设的上限。请先到管理预设中腾出位置。",
-  "poolPreviewHelp": "此处仅预览。确认后将新建并切换到智能模型池（v8），保留已有预设和说明来源。",
+  "poolCreateHint": "可以从已有模型池复制组合，也可以从空池开始。确认前不写入配置。",
+  "poolCopyHelp": "复制后切换到新池，保留偏好、模型、费用和经验设置。能力说明全局共用。",
+  "poolPresetLimit": "已达到 32 个模型池的上限。请先删除不用的模型池。",
+  "poolPreviewHelp": "此处仅预览。确认后新建并切换到该模型池，已保存的其他池保持不变。",
   "poolNewName": "新模型池名称",
-  "poolSources": "从预设复制（可多选）",
-  "poolSourcesHelp": "默认仅复制当前预设。取消全部勾选可从空池开始。下方手动添加的组合会保留在预览里。",
-  "poolMergeHelp": "相同组合会合并；仅手动附加或在池中停用的组合默认不勾选。多套预设合并后偏好为均衡，经验关闭。",
-  "poolReviewScope": "勾选项可参与整个池的自动选模，不再按原职责或难度分配。更换来源后请重新核对勾选项。",
+  "poolSources": "从模型池复制（可多选）",
+  "poolSourcesHelp": "默认仅复制当前模型池。取消全部勾选可从空池开始。下方手动添加的组合会保留在预览里。",
+  "poolMergeHelp": "相同组合会合并。只要任一池中停用该组合，合并后就默认不勾选。合并多个池时偏好为均衡，经验关闭。",
+  "poolReviewScope": "勾选项可参与自动选模。更改复制范围后，请重新核对勾选项。",
   "poolPreview": "与当前自动选模范围对比",
   "poolEnabled": "已启用",
   "poolExcluded": "未启用",
@@ -620,10 +409,10 @@ window.__ModuleLoader__.load({
   "poolOmitted": "不再参与自动选模",
   "poolEmpty": "池中还没有模型。可在下方添加，或在创建后再配置。",
   "poolAfterOn": "创建路由保持开启。确认后，新委派可在上方已启用的组合中选模，仍受 DSH 授权限制。",
-  "poolAfterOff": "创建路由保持关闭。新池将设为当前预设，不会自动开启选模。",
+  "poolAfterOff": "创建路由保持关闭。新池将设为当前池，不会自动开启选模。",
   "poolConfirmCreate": "确认创建并设为当前",
   "poolNeedsModel": "开启创建路由前，模型池中至少要有一个已启用的模型与档位组合。",
-  "poolTooMany": "每个池最多 4096 个组合。请减少来源或移除部分组合。",
+  "poolTooMany": "每个池最多 4096 个组合。请减少所选池或移除部分组合。",
   "poolDuplicate": "该模型和档位已在池中。",
   "poolAdd": "加入模型池",
   "poolRemove": "移除组合",
@@ -631,7 +420,7 @@ window.__ModuleLoader__.load({
   "poolEnableTarget": "允许选用",
   "poolLast": "这是最后一个启用的组合。请先启用其他组合，或关闭创建路由。",
   "poolNativeScope": "原生默认不决定本池选模，也不代表授权。",
-  "poolHomeHelp": "主智能体在已启用且获授权的组合中按任务自主选模。偏好、费用和经验只作参考，不会弹出升降级请求。",
+  "poolHomeHelp": "主智能体按任务需要，从已启用且获授权的组合中自主选模。偏好、费用和经验仅作参考。",
   "poolPreference": "选模偏好",
   "preference_balanced": "均衡",
   "preference_quality": "质量优先",
@@ -691,7 +480,7 @@ window.__ModuleLoader__.load({
   "poolGenerate": "生成本地草稿",
   "poolGenerateAI": "使用所选 AI 生成草稿",
   "poolReview": "核对能力草稿",
-  "poolAdoptHelp": "只采纳勾选项，替换其已采纳的草稿与依据。所有预设共用；不会覆盖手写说明或旧说明原文。",
+  "poolAdoptHelp": "只替换勾选模型的已采纳草稿与生成依据。所有模型池共用，不会覆盖手写说明。",
   "poolPreviewNote": "能力草稿（可编辑）",
   "poolDraftInvalid": "请填写 1–1000 个字符，不含首尾空白或换行。",
   "poolAdopt": "采纳勾选的草稿",
@@ -701,7 +490,7 @@ window.__ModuleLoader__.load({
   "poolBasis": "生成依据",
   "poolLoading": "正在处理…",
   "poolDraftFailed": "未获得可核对的完整草稿。未自动重试，配置未更改。",
-  "POOL_STALE": "当前预设或版本已变化。请返回设置页，核对当前池后重新打开。",
+  "POOL_STALE": "当前模型池或版本已变化。请返回设置页，核对当前池后重新打开。",
   "POOL_UNAVAILABLE": "当前模型池服务不可用。请核对已保存的当前池和服务状态。",
   "DRAFT_AUTHORIZATION": "未能确认生成模型的授权。请检查 DSH 允许列表。",
   "DRAFT_PREPARE": "所选生成模型准备失败。未发起生成请求。",
@@ -711,14 +500,13 @@ window.__ModuleLoader__.load({
   "DRAFT_TIMEOUT": "草稿生成超时。未自动重试，配置未更改。",
   "DRAFT_GENERATION": "所选生成模型未完成请求。未重试或换用其他模型。",
   "poolHistory": "经验记录与建议",
-  "poolHistoryHelp": "显示本机所有项目在保留期内的记录，按当前池的提供商、模型和推理档位精确匹配，含未启用组合。项目代号仅用于区分来源，不显示目录。管理记录不会改动委派审计日志。",
+  "poolHistoryHelp": "显示本机所有项目在保留期内的记录，按当前池的提供商、模型和推理档位精确匹配，含未启用组合。项目以代号区分，不显示目录。管理记录不会改动委派审计日志。",
   "poolProject": "项目代号",
   "poolHistoryRefresh": "刷新记录与建议",
   "poolSuggestions": "长期优化建议（只读）",
   "poolSuggestionsHelp": "仅在此页展示，不会自动修改设置或在委派时弹出。",
   "poolNoSuggestions": "目前没有可展示的建议。",
   "suggest_missing": "缺少能力说明，可补充适用任务和局限。",
-  "suggest_conflict": "说明来源存在差异，建议核对原文。",
   "suggest_cost": "建议核对计费方式、单价与实际用量。",
   "suggest_review": "建议复核近期验收结果及适用场景。",
   "poolSamples": "记录数",
@@ -761,11 +549,14 @@ window.__ModuleLoader__.load({
   "chatTitle": "Review delegation changes",
   "chatScope": "All sessions in this profile. Future delegations only. The parent model stays unchanged.",
   "chatCreate": "Create and activate pool",
-  "chatCopy": "Create an inactive copy",
+      "chatCopy": "Create an inactive pool",
+      "chatNewPool": "New pool",
+      "chatEditedPool": "Edited pool",
+      "chatRoutingPool": "Pool selected for routing",
   "chatSave": "Confirm save",
   "chatActivate": "Save and activate",
-  "chatKeep": "Keep original presets. Copy from",
-  "chatBlank": "New empty pool",
+  "chatKeep": "Keep the original pools. Copy from",
+  "chatBlank": "No pools copied",
   "chatOn": "Routing on",
   "chatOff": "Routing off",
   "chatEnabled": "Selectable combinations",
@@ -778,7 +569,6 @@ window.__ModuleLoader__.load({
   "chatDisabled": "Saved. Router selection is off. Native delegation is unaffected.",
   "chatRestricted": "Saved, but some choices or this session are restricted. Check router status.",
   "chatDenied": "Not saved. Check the catalog, effort and DSH model-selection permissions.",
-  "chatMigrate": "Format upgrade keeps presets and source notes",
   "chatMore": "Additional edits in the full diff",
   "chatCancel": "Do not save",
   "chatCancelled": "Cancelled without saving.",
@@ -794,20 +584,18 @@ window.__ModuleLoader__.load({
   "workspaceStatus": "Save status",
   "enabled": "Enable creation routing",
   "routingOff": "Router selection is off. Native DSH delegation is unaffected.",
-  "routingScope": "subagent starts fresh. subagent_fork inherits history before the current step. Both use DSH model selection, not these presets.",
+  "routingScope": "subagent starts fresh. subagent_fork inherits history before the current step. Both use DSH model selection, not these pools.",
   "serviceMounted": "Router service loaded",
   "serviceUnknown": "Router service unconfirmed. Check that the plugin is enabled and compatible, then refresh.",
   "healthRefresh": "Refresh checks",
   "healthChecking": "Checking router service and catalog…",
-  "configValid": "Valid preset structure",
-  "configInvalid": "Invalid preset. Check the router configuration",
-  "configPending": "Effective preset not confirmed",
+  "configValid": "Valid pool structure",
+  "configInvalid": "Invalid pool. Check the router configuration",
+  "configPending": "Effective pool not confirmed",
   "configMismatch": "Switch and service disagree. Refresh checks",
   "nativeDefault": "DSH native default",
   "nativeDefaultNone": "Not set or unavailable",
-  "nativeScope": "The native and preset defaults are independent. Neither grants authorization.",
   "authList": "DSH allowlist applies. Check router_status in the target session.",
-  "defaultDenied": "The preset default is not authorized. Choose another model or check DSH subagent permissions.",
   "poolDenied": "No enabled combination in this pool is on the DSH allowlist. Check the model, effort and subagent permissions.",
   "authParent": "Only the current parent model is allowed. Check router_status in the target session.",
   "authUnavailable": "Authorization unavailable. Check DSH subagent model selection settings.",
@@ -828,7 +616,6 @@ window.__ModuleLoader__.load({
   "autosaveSuspended": "Autosave is paused. Changes are unsaved. Make another edit to resume autosave.",
   "autosaveComposing": "Text input in progress. Autosave is paused.",
   "autosaveIncomplete": "Not saved yet:",
-  "incompleteDefault": "Choose a complete default model and effort before enabling routing.",
   "incompleteLimits": "Quotas must be whole numbers within range.",
   "autosaveFailed": "Could not save automatically. Your input is kept; saving will be attempted on your next edit.",
   "saveBusy": "Previous delegations have not settled. This setting cannot be saved yet.",
@@ -842,47 +629,14 @@ window.__ModuleLoader__.load({
   "connectionReset": "Connection reset. Waiting for host settings.",
   "connectionChangesNotConfirmed": "Reconnected. Previous changes were not confirmed; showing the host settings.",
   "conflict": "Settings changed in another page. Your changes were not saved.",
-  "switchBusy": "Could not switch presets: previous delegations have not settled. The current preset did not change.",
+  "switchBusy": "Could not switch pools: previous delegations have not settled. The current pool did not change.",
   "closeRename": "Finish editing",
   "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration.",
   "invalidSourceTitle": "Invalid configuration",
-  "invalidSource": "Only valid v6, v7 and v8 presets are supported. Check native settings. This page will not overwrite the original data.",
-  "activeConfig": "Presets",
-  "managePresetOps": "Manage presets",
-  "configSetProtected": "Current changes are not confirmed; presets cannot be managed or switched yet.",
-  "roles": "Roles and difficulty",
-  "rolesHelp": "Select a model by role and task difficulty. Difficulty is independent of reasoning effort.",
-  "rolesEmpty": "Add a role, then choose a model and reasoning effort for each level.",
-  "addRole": "Add role",
-  "editRole": "Edit role",
-  "removeRole": "Delete role",
-  "removeRoleWarning": "This removes all levels in the role. Automatic saving makes this permanent.",
-  "roleId": "Role ID",
-  "roleName": "Role name",
-  "roleDescription": "Responsibilities (optional)",
-  "roleDescriptionHint": "Which tasks and deliverables does this role cover?",
-  "roleHandoff": "Escalation and handoff (optional)",
-  "roleHandoffHint": "When should work move up a level or return to the parent?",
-  "levels": "Difficulty levels",
-  "levelsHelp": "Levels run from easiest to hardest. Keep just L1 for a single tier. Removing a level renumbers those that follow.",
-  "addLevel": "Add level",
-  "removeLevel": "Delete level",
-  "removeLevelWarning": "Later levels will be renumbered. You cannot undo this after autosave.",
-  "levelName": "Level name",
-  "levelCriteria": "Decision criteria",
-  "levelCriteriaHint": "What makes a task fit this level?",
-  "invalidRoles": "Use a list of at most 32 roles per preset.",
-  "invalidRoleShape": "A role or level contains unsupported fields.",
-  "invalidRoleId": "Role IDs must be unique, use 1–120 letters, digits, dots, underscores or hyphens, and start with a letter or digit.",
-  "invalidRoleName": "Enter a role name of 1–120 characters without surrounding whitespace or control characters.",
-  "duplicateRole": "Role names must be unique within this preset (case-insensitive).",
-  "invalidRoleNotes": "Responsibilities and handoff each allow up to 500 characters without surrounding whitespace or control characters.",
-  "invalidLevels": "Each role needs 1–8 difficulty levels.",
-  "invalidLevelName": "Enter a level name of 1–80 characters without surrounding whitespace or control characters.",
-  "duplicateLevel": "Level names must be unique within this role (case-insensitive).",
-  "invalidCriteria": "Enter decision criteria of 1–500 characters without surrounding whitespace or control characters.",
-  "clearDefault": "Clear default",
-  "defaultBadge": "Default",
+  "invalidSource": "Only schemaVersion 8 configurations containing exclusively model pools are supported. Back up your data and check native settings. This page will not overwrite the original data.",
+  "activeConfig": "Pools",
+  "managePresetOps": "Manage pools",
+  "configSetProtected": "Current changes are not confirmed; pools cannot be managed or switched yet.",
   "advancedLink": "Quotas and timeouts",
   "executionEvidence": "Saving or listing models does not execute delegation or prove actual child routing. Check router_status for session capabilities and the first child request, not later switches.",
   "sessionToolHint": "You can also ask the parent agent to preview changes with the delegation_config tool in a session.",
@@ -890,10 +644,9 @@ window.__ModuleLoader__.load({
   "chooseModelPlaceholder": "Select a model",
   "effort": "Reasoning effort",
   "description": "Capability note",
-  "descriptionHelp": "Describe strengths and limitations, or leave blank. Autosave applies changes across all presets using this model.",
+  "descriptionHelp": "Describe strengths and limitations, or leave blank. Autosave applies changes across all pools using this model.",
   "capabilityLimit": "The limit of 4096 models with global notes has been reached. Existing notes can still be edited, but new ones cannot be added.",
   "descriptionInvalid": "Capability notes allow at most 1000 characters without surrounding whitespace or control characters.",
-  "remove": "Remove manual option",
   "catalogReady": "Models updated",
   "catalogTimeout": "Loading exceeded 20 seconds. Retry; existing settings are unchanged.",
   "providers": "providers",
@@ -910,12 +663,10 @@ window.__ModuleLoader__.load({
   "noReasoning": "No reasoning effort is available for this model. No effort will be sent.",
   "noEffort": "No selectable effort",
   "effortRequired": "Choose an effort supported by the model.",
-  "configSetsHelp": "A profile keeps at most 32 presets. Switching applies to later delegations and never cancels existing ones.",
-  "configName": "New or copied preset",
-  "configNameHint": "Enter a preset name (1–120 characters)",
-  "newConfig": "New",
-  "copyConfig": "Copy current preset",
-  "configSetLimit": "New keeps just the default model and effort. Copy includes independent roles and manual options. Capability notes are always shared.",
+  "configSetsHelp": "A profile keeps at most 32 pools. Switching applies to later delegations and never cancels existing ones.",
+  "configName": "Copy name",
+  "configNameHint": "Enter a new pool name (1–120 characters)",
+  "copyConfig": "Copy current pool",
   "invalidConfigName": "Use 1–120 characters without control characters or duplicate names (case-insensitive).",
   "renameConfig": "Rename",
   "switchConfig": "Make current",
@@ -925,63 +676,36 @@ window.__ModuleLoader__.load({
   "confirmDeleteConfig": "Confirm delete",
   "cancelDeleteConfig": "Cancel",
   "modelsUnit": "model/effort combinations",
-  "noDefault": "no default set",
   "configSwitchHelp": "After a confirmed save, the selection applies to future starts. Outstanding delegations may prevent switching; existing work is never cancelled.",
-  "initialConfig": "Default preset",
-  "switchNeedsDefault": "This preset has no default. Turn off creation routing before switching to it and setting a default.",
+  "initialConfig": "Default pool",
   "back": "Back",
   "advanced": "Advanced settings",
-  "advancedHelp": "These settings apply across presets. Model limits count separately for each parent session. DSH controls total capacity and delegation depth.",
+  "advancedHelp": "These settings apply across pools. Model limits count separately for each parent session. DSH controls total capacity and delegation depth.",
   "limits": "Quotas and timeouts",
   "maxActivePerModel": "Maximum active children per model (including starts)",
   "metadataTimeoutMs": "Metadata and preflight timeout (milliseconds)",
   "authority": "Capability notes guide selection, not authorization or task assignment. Invalid proposals are rejected without switching models. Creation is text-only and does not forward images.",
-  "summary": "Manage smart model pools, classic presets, model capabilities and local experience in Settings → Delegation Router.",
-  "invalidDraft": "Check the default, manual options, capability notes and role levels.",
-  "migrationPending": "Previewing v6 without writing it. A regular save upgrades to v7; confirming a new smart model pool upgrades to v8. Original notes are retained under global model capabilities.",
-  "layerMismatch": "Saved and effective presets differ. Editing is paused to protect your data. Check higher-priority settings.",
-  "defaultModel": "Default delegation model",
-  "defaultHelp": "Used when no model or role level is specified. Required to enable routing.",
-  "invalidTarget": "Choose a model and a valid reasoning effort for this level.",
-  "modelUsage": "Model usage",
-  "usageIntro": "Review the default, role references and manual options. Replace one model and effort throughout this preset.",
-  "usageEmpty": "No models configured for this preset.",
-  "manual": "Manual options",
-  "addManual": "Add manual option",
-  "manualHelp": "Available for manual selection without changing the default or any role.",
-  "alreadyManual": "This exact model and effort are already included.",
-  "manualMerge": "The two identical manual options will be merged.",
-  "confirmAdd": "Confirm addition",
-  "replace": "Replace all uses",
-  "replaceHelp": "Replace only the uses shown above in this preset, including the default and manual options at this effort. Other efforts, presets and global notes stay unchanged.",
-  "confirmReplace": "Confirm replacement",
-  "removeHelp": "Only the manual option will be removed. The default and role levels stay unchanged.",
+  "summary": "Manage model pools, capabilities and local experience in Settings → Delegation Router.",
+  "invalidDraft": "Check the model pool, capability notes and limits.",
+  "layerMismatch": "Saved and effective pools differ. Editing is paused to protect your data. Check higher-priority settings.",
   "capabilities": "Global model capabilities",
-  "capabilitiesIntro": "Write one note per provider and model, shared across presets and reasoning efforts.",
-  "needsReview": "Notes to review",
+  "capabilitiesIntro": "Write one note per provider and model, shared across pools and reasoning efforts.",
   "fixNote": "Fix the capability notes for these models to resume autosave:",
-  "sharedBy": "Used by presets",
-  "unused": "No preset uses this model yet.",
-  "sourceConflict": "These models have different original notes. Select a model to review the originals and write one shared note.",
-  "differentNotes": "Original notes differ between sources.",
-  "archivedNotes": "Original notes (read-only)",
-  "archiveHelp": "For reference only, not instructions. Editing or clearing the shared note does not change the originals.",
+  "sharedBy": "Used by pools",
+  "unused": "No pool uses this model yet.",
   "emptyNote": "No note",
   "noEffortLabel": "No effort",
   "poolName": "Smart model pool",
   "poolCreate": "Create smart model pool",
-  "poolWelcome": "Add models and reasoning efforts from the catalog. Selection considers task needs, capabilities and cost. Preview first, then turn on routing when ready.",
-  "poolCreateHint": "Copy models from existing presets or start from scratch. Nothing changes until you confirm. You can switch back to the original preset.",
-  "poolUseClassic": "Use classic preset",
-  "poolNewClassic": "New classic preset",
-  "poolCopyHelp": "Copying the current pool keeps its preferences, models and costs. Turn off creation routing to make a blank classic preset. Model notes are shared.",
-  "poolPresetLimit": "The 32-preset limit has been reached. Make space in Manage presets first.",
-  "poolPreviewHelp": "Preview only. Confirming creates and activates a smart pool (v8), preserving existing presets and original notes.",
+  "poolCreateHint": "Copy combinations from existing pools or start from scratch. Nothing changes until you confirm.",
+  "poolCopyHelp": "Copy and switch to a new pool with the same preferences, models, costs and experience settings. Capability notes are shared.",
+  "poolPresetLimit": "The 32-pool limit has been reached. Remove an unused pool first.",
+  "poolPreviewHelp": "Preview only. Confirming creates and activates a new pool without changing any saved pools.",
   "poolNewName": "New pool name",
-  "poolSources": "Copy from one or more presets",
-  "poolSourcesHelp": "Only the current preset is selected by default. Deselect all to start from scratch. Combinations added below stay in the preview.",
-  "poolMergeHelp": "Duplicates merge. Manual-only and disabled options start unchecked. Combining presets resets the preference to balanced and turns off experience.",
-  "poolReviewScope": "Checked combinations can be chosen across the pool, regardless of former role or difficulty. Review the selections after changing sources.",
+  "poolSources": "Copy from one or more pools",
+  "poolSourcesHelp": "Only the current pool is selected by default. Deselect all to start from scratch. Combinations added below stay in the preview.",
+  "poolMergeHelp": "Duplicate combinations are merged and start unchecked if disabled in any selected pool. Combining pools resets the preference to balanced and turns off experience.",
+  "poolReviewScope": "Checked combinations can be selected automatically. Review them after changing which pools to copy.",
   "poolPreview": "Changes to automatic selection",
   "poolEnabled": "Enabled",
   "poolExcluded": "Disabled",
@@ -990,10 +714,10 @@ window.__ModuleLoader__.load({
   "poolOmitted": "No longer selected automatically",
   "poolEmpty": "No models yet. Add one below or configure the pool after creation.",
   "poolAfterOn": "Creation routing will stay on. New delegations can use the enabled combinations above, subject to DSH authorization.",
-  "poolAfterOff": "Creation routing will stay off. Making this the current preset does not enable routing.",
+  "poolAfterOff": "Creation routing will stay off. Activating the new pool does not enable routing.",
   "poolConfirmCreate": "Create and make current",
   "poolNeedsModel": "Enable at least one model and effort combination before turning on creation routing.",
-  "poolTooMany": "Each pool can hold up to 4096 combinations. Select fewer sources or remove some combinations.",
+  "poolTooMany": "Each pool can hold up to 4096 combinations. Select fewer pools or remove some combinations.",
   "poolDuplicate": "This model and effort are already in the pool.",
   "poolAdd": "Add to pool",
   "poolRemove": "Remove combination",
@@ -1001,7 +725,7 @@ window.__ModuleLoader__.load({
   "poolEnableTarget": "Allow selection",
   "poolLast": "This is the last enabled combination. Enable another one or turn off creation routing first.",
   "poolNativeScope": "The native default neither controls pool selection nor grants authorization.",
-  "poolHomeHelp": "The parent agent chooses an enabled, authorized combination for the task. Preferences, costs and experience guide the choice without upgrade or downgrade prompts.",
+  "poolHomeHelp": "The parent agent chooses an enabled, authorized combination for each task. Preferences, costs and experience guide the choice.",
   "poolPreference": "Selection preference",
   "preference_balanced": "Balanced",
   "preference_quality": "Prioritize quality",
@@ -1061,7 +785,7 @@ window.__ModuleLoader__.load({
   "poolGenerate": "Generate local drafts",
   "poolGenerateAI": "Generate with selected AI",
   "poolReview": "Review capability drafts",
-  "poolAdoptHelp": "Accept only checked drafts, replacing their previous generated notes and sources across presets. Your own notes and archived originals stay intact.",
+  "poolAdoptHelp": "Replace the generated notes and supporting details for checked models across all pools. Your own notes stay intact.",
   "poolPreviewNote": "Editable draft",
   "poolDraftInvalid": "Enter 1–1000 characters without surrounding whitespace or line breaks.",
   "poolAdopt": "Accept checked drafts",
@@ -1071,7 +795,7 @@ window.__ModuleLoader__.load({
   "poolBasis": "Evidence",
   "poolLoading": "Working…",
   "poolDraftFailed": "Could not verify the complete batch. No automatic retry or settings change.",
-  "POOL_STALE": "The preset or revision changed. Go back, check the current pool and reopen this page.",
+  "POOL_STALE": "The pool or revision changed. Go back, check the current pool and reopen this page.",
   "POOL_UNAVAILABLE": "The pool service is unavailable. Verify the saved active pool and service status.",
   "DRAFT_AUTHORIZATION": "Could not verify generator authorization. Check the DSH allowlist.",
   "DRAFT_PREPARE": "Could not prepare the selected generator. No generation request was made.",
@@ -1081,14 +805,13 @@ window.__ModuleLoader__.load({
   "DRAFT_TIMEOUT": "Drafting timed out. No automatic retry or settings change.",
   "DRAFT_GENERATION": "The chosen generator did not complete the request. No retry or model substitution was attempted.",
   "poolHistory": "Experience and suggestions",
-  "poolHistoryHelp": "Shows retained records from all local projects for the exact combinations in this pool, including disabled ones. Project codes distinguish sources without showing paths. Managing records does not change the delegation audit log.",
+  "poolHistoryHelp": "Shows retained records from all local projects for the exact combinations in this pool, including disabled ones. Project codes identify projects without showing paths. Managing records does not change the delegation audit log.",
   "poolProject": "Project code",
   "poolHistoryRefresh": "Refresh records and suggestions",
   "poolSuggestions": "Long-term optimization suggestions (read-only)",
   "poolSuggestionsHelp": "Shown only on this page. Suggestions never change settings or prompt during delegation.",
   "poolNoSuggestions": "No suggestions to show yet.",
   "suggest_missing": "Consider describing suitable tasks and limitations for this model.",
-  "suggest_conflict": "Notes differ between sources. Review the originals.",
   "suggest_cost": "Check the billing method, prices and observed usage.",
   "suggest_review": "Review recent evaluations and the tasks this model suits.",
   "poolSamples": "Records",
@@ -1128,16 +851,12 @@ window.__ModuleLoader__.load({
     };
 
     const defaultLimits = { maxActivePerModel: 8, metadataTimeoutMs: 5000 };
-    const emptyDraft = () => ({ enabled: false, manualModels: [], capabilities: [], limits: { ...defaultLimits } });
+    const emptyDraft = () => projectConfigSet(configSchema.initialConfig());
     const PLUGIN_KEYS = ['ui', 'auditFile'];
-    const UI_KEYS = ['enabled', 'defaultModel', 'manualModels', 'roles', 'pool', 'limits', 'capabilities'];
+    const UI_KEYS = ['enabled', 'pool', 'limits', 'capabilities'];
     const LIMIT_KEYS = Object.keys(defaultLimits);
-    const ROLE_KEYS = ['id', 'name', 'description', 'handoff', 'levels'];
-    const LEVEL_KEYS = ['name', 'criteria', 'provider', 'model', 'effort'];
-    const MAX_ROLES = 32, MAX_LEVELS = 8, MAX_MANUAL = 128, MAX_CAPABILITIES = 4096;
+    const MAX_CAPABILITIES = 4096;
     const blankTarget = () => ({ provider: '', model: '', effort: '' });
-    const blankLevel = () => ({ name: '', criteria: '', ...blankTarget() });
-    const isBlankLevel = level => !level.name && !level.criteria && !level.provider && !level.model && level.effort === '';
     const configName = value => typeof value === 'string' ? value.trim() : '';
     const validConfigName = value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !/[\x00-\x1f\x7f]/.test(value);
 
@@ -1154,7 +873,7 @@ window.__ModuleLoader__.load({
     }
     function inspectHost(host) {
       const user = readSource(host.user), effective = readSource(host.value);
-      // Never replace hidden presets or archived descriptions with a different
+      // Never replace hidden pools or capability notes with a different
       // higher-layer collection. A base-only configuration is still editable.
       const mismatch = !user.invalid && !effective.invalid && user.normalized !== undefined && stable(user.normalized) !== stable(effective.normalized);
       return { invalid: !!(user.invalid || effective.invalid || mismatch), mismatch,
@@ -1170,70 +889,31 @@ window.__ModuleLoader__.load({
       (row.effort === null || validText(row.effort, 200) && row.effort !== 'default');
     const validDescription = text => text === '' || validText(text, 1000);
     const limitValid = (key, value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= (key === 'metadataTimeoutMs' ? 600000 : 1000000));
-    // Return only a locale key and positions: even a malformed inactive preset
-    // can be diagnosed without exposing values from an unsupported document.
     const supportedFields = (item, keys) => item && typeof item === 'object' && !Array.isArray(item) && Object.keys(item).every(key => keys.includes(key));
-    function roleIssue(roles, candidateIds) {
-      if (roles === undefined) return;
-      if (!Array.isArray(roles) || roles.length > MAX_ROLES) return { key: 'invalidRoles' };
-      const ids = new Set(), names = new Set();
-      for (const [roleIndex, role] of roles.entries()) {
-        const issue = (key, field, levelIndex) => ({ key, roleIndex, field, levelIndex });
-        if (!supportedFields(role, ROLE_KEYS)) return issue('invalidRoleShape');
-        if (typeof role.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(role.id) || ids.has(role.id)) return issue('invalidRoleId');
-        if (!validText(role.name, 120)) return issue('invalidRoleName', 'name');
-        if (names.has(role.name.toLowerCase())) return issue('duplicateRole', 'name');
-        ids.add(role.id); names.add(role.name.toLowerCase());
-        for (const key of ['description', 'handoff']) {
-          if (role[key] !== undefined && role[key] !== '' && !validText(role[key], 500)) return issue('invalidRoleNotes', key);
-        }
-        if (!Array.isArray(role.levels) || !role.levels.length || role.levels.length > MAX_LEVELS) return issue('invalidLevels');
-        const labels = new Set();
-        for (const [index, level] of role.levels.entries()) {
-          if (!supportedFields(level, candidateIds ? ['name', 'criteria', 'candidateId'] : LEVEL_KEYS)) return issue('invalidRoleShape', undefined, index);
-          if (!validText(level.name, 80)) return issue('invalidLevelName', 'name', index);
-          if (labels.has(level.name.toLowerCase())) return issue('duplicateLevel', 'name', index);
-          labels.add(level.name.toLowerCase());
-          if (!validText(level.criteria, 500)) return issue('invalidCriteria', 'criteria', index);
-          if (candidateIds ? !candidateIds.has(level.candidateId) : !targetComplete(level)) return issue('invalidTarget', 'model', index);
-        }
-      }
-    }
-    function sourceRoleIssue(ui) {
-      if (![6, 7, 8].includes(ui?.schemaVersion) || !Array.isArray(ui.configs) || ui.configs.length > 32) return;
-      for (const [presetIndex, row] of ui.configs.entries()) {
-        if (row?.roles === undefined || ui.schemaVersion === 6 && (!Array.isArray(row.candidates) || row.candidates.length > 128)) continue;
-        const issue = roleIssue(row.roles, ui.schemaVersion === 6 ? new Set(row.candidates.map(item => item?.id)) : undefined);
-        if (issue) return { ...issue, presetIndex };
-      }
-    }
     function validDraft(ui, schemaVersion) {
       try {
         const data = clone(ui);
         if (!supportedFields(data, UI_KEYS)) return false;
-        const { enabled, limits, capabilities, ...preset } = data;
-        configSchema.normalizeConfigSets({ schemaVersion: schemaVersion ?? (preset.pool ? 8 : 7), enabled, limits, capabilities,
-          activeConfigId: 'draft', configs: [{ id: 'draft', name: 'Draft', ...preset }] });
+        const { enabled, limits, capabilities, pool } = data;
+        configSchema.normalizeConfigSets({ schemaVersion: schemaVersion ?? 8, enabled, limits, capabilities,
+          activeConfigId: 'draft', configs: [{ id: 'draft', name: 'Draft', pool }] });
         return true;
       } catch { return false; }
     }
     function projectConfigSet(value) {
-      const { defaultModel, manualModels, roles, pool } = value.configs.find(row => row.id === value.activeConfigId);
-      const shared = { enabled: value.enabled ?? false, capabilities: clone(value.capabilities ?? []), limits: { ...defaultLimits, ...value.limits } };
-      if (pool) return { ...shared, pool: clone(pool) };
-      return { ...shared, manualModels: clone(manualModels ?? []),
-        ...(roles === undefined ? {} : { roles: clone(roles) }),
-        ...(defaultModel === undefined ? {} : { defaultModel: clone(defaultModel) }) };
+      const { pool } = value.configs.find(row => row.id === value.activeConfigId);
+      return { enabled: value.enabled ?? false, pool: clone(pool), capabilities: clone(value.capabilities ?? []),
+        limits: { ...defaultLimits, ...value.limits } };
     }
     function validConfigSets(value) {
-      try { return [7, 8].includes(configSchema.normalizeConfigSets(clone(value)).schemaVersion); } catch { return false; }
+      try { configSchema.normalizeConfigSets(clone(value)); return true; } catch { return false; }
     }
     function configSetFrom(value, initialName) {
       const checked = readSource(value);
       const source = checked.invalid ? undefined : checked.data?.ui;
-      const direct = source ? configSchema.toDirectConfig(source) : configSchema.initialConfig();
-      if (!source && initialName) direct.configs[0].name = initialName;
-      return { ...direct, enabled: direct.enabled ?? false, limits: { ...defaultLimits, ...direct.limits } };
+      const sets = source ?? configSchema.initialConfig();
+      if (!source && initialName) sets.configs[0].name = initialName;
+      return { ...sets, enabled: sets.enabled ?? false, limits: { ...defaultLimits, ...sets.limits } };
     }
     const CATALOG_EVENTS = ['llm/adapters-updated', 'llm/models-updated', 'settings/document-updated', 'credentials/record-updated', 'credentials/reference-updated'];
     const modelKey = model => JSON.stringify([model.provider, model.model]);
@@ -1249,35 +929,6 @@ window.__ModuleLoader__.load({
       }
       return groups;
     };
-    const archived = rows => (rows ?? []).filter(row => row.sources !== undefined).map(row => [modelKey(row), row.sources]);
-    // Usage and replacement share one identity: a provider/model pair alone
-    // identifies a capability, but never a replaceable reasoning selection.
-    function modelUsage(preset) {
-      const rows = new Map();
-      const add = item => {
-        const key = targetKey(item);
-        if (!rows.has(key)) rows.set(key, { key, target: targetOf(item), references: [] });
-        return rows.get(key);
-      };
-      if (preset.defaultModel) add(preset.defaultModel).isDefault = true;
-      for (const role of preset.roles ?? []) role.levels.forEach((level, index) => {
-        if (level.model) add(level).references.push({ role, index });
-      });
-      for (const target of preset.manualModels ?? []) add(target).manual = true;
-      for (const target of preset.pool?.targets ?? []) add(target);
-      return [...rows.values()];
-    }
-    function replaceTarget(preset, key, replacement) {
-      if (preset.defaultModel && targetKey(preset.defaultModel) === key) preset.defaultModel = targetOf(replacement);
-      for (const role of preset.roles ?? []) for (const level of role.levels) {
-        if (targetKey(level) === key) Object.assign(level, targetOf(replacement));
-      }
-      if (preset.manualModels?.some(row => targetKey(row) === key)) {
-        const alreadyAdded = preset.manualModels.some(row => targetKey(row) === targetKey(replacement));
-        preset.manualModels = alreadyAdded ? preset.manualModels.filter(row => targetKey(row) !== key)
-          : preset.manualModels.map(row => targetKey(row) === key ? targetOf(replacement) : row);
-      }
-    }
     // Keep only display fields from the host catalog.
     function normalizeCatalog(value) {
       const invalid = () => { throw Error('Invalid native model catalog'); };
@@ -1436,25 +1087,6 @@ window.__ModuleLoader__.load({
         const option = catalogEfforts(this.find(row.provider, row.model), t).find(option => effortKey(option.id) === value);
         if (option) return { ...targetOf(row), effort: option.id };
       }
-      select(editor, slot, key, expected, viewToken) {
-        return this.bind(editor, slot, this.resolve(key, editor.t), expected, viewToken);
-      }
-      setEffort(editor, slot, value, expected, viewToken) {
-        const row = this.bound(editor.draft, slot);
-        return this.bind(editor, slot, this.withEffort(row, value, editor.t), expected, viewToken);
-      }
-      bound(draft, slot) {
-        return slot === 'defaultModel' ? draft?.defaultModel : draft?.roles?.find(row => row.id === slot.roleId)?.levels[slot.index];
-      }
-      bind(editor, slot, target, expected, viewToken) {
-        if (!target || !editor.matchesView(viewToken ?? editor.viewToken())) return false;
-        const row = this.bound(editor.draft, slot);
-        if (expected !== undefined && stable(row) !== stable(expected) || !row && slot !== 'defaultModel') return false;
-        return editor.edit(next => {
-          if (slot === 'defaultModel') next.defaultModel = target;
-          else Object.assign(this.bound(next, slot), target);
-        });
-      }
       dispose() {
         if (this.disposed) return;
         this.disposed = true; this.cancelLoad();
@@ -1475,7 +1107,6 @@ window.__ModuleLoader__.load({
         if (current !== this.host) this.checked = inspectHost(current);
         this.configSet = configSetFrom(this.checked.source, this.t('initialConfig'));
         this.draft = projectConfigSet(this.configSet);
-        this.provenance = stable(archived(this.configSet.capabilities));
         this.baseSource = stable(this.checked.source?.ui);
         this.baseRevision = current.revision;
       }
@@ -1563,14 +1194,13 @@ window.__ModuleLoader__.load({
         this.publish();
       }
       publish() {
-        const { invalid, mismatch, badUi, source } = this.checked;
+        const { invalid, mismatch, badUi } = this.checked;
         // Unsupported documents may contain credentials. Leave the source in the host form.
         const invalidVersion = Number.isSafeInteger(badUi?.schemaVersion) ? badUi.schemaVersion : undefined;
         const canRenameConfig = this.canRenameConfig();
         this.snapshot = { revision: this.baseRevision, status: this.host?.status, writable: this.host?.writable, draft: this.draft, configSet: this.storedDraft(), canManageConfigs: canRenameConfig && !this.renamePending, canRenameConfig, renamePending: !!this.renamePending, dirty: this.dirty, saving: this.saving, reloading: this.reloading, saved: this.saved, savedButNotLive: this.savedButNotLive, autosavePaused: this.autosavePaused, error: this.error, conflicted: this.conflicted, invalidSource: invalid, invalidVersion,
           autosaveQueued: this.autosaveTimer !== undefined, composing: this.composing,
-          layerMismatch: mismatch, migrationPending: !invalid && source?.ui?.schemaVersion === 6,
-          roleIssue: invalid ? sourceRoleIssue(badUi) : roleIssue(this.draft.roles),
+          layerMismatch: mismatch,
           auditFile: invalid ? undefined : this.host?.value?.auditFile, receiptUnverified: this.receiptUnverified, connectionReset: this.connectionReset };
         for (const listener of this.listeners) listener();
       }
@@ -1603,16 +1233,12 @@ window.__ModuleLoader__.load({
         const next = clone(this.configSet);
         next.enabled = this.draft.enabled; next.limits = clone(this.draft.limits);
         const current = next.configs.find(item => item.id === next.activeConfigId);
-        for (const key of ['roles', 'defaultModel', 'pool']) {
-          if (this.draft[key] === undefined) delete current[key]; else current[key] = clone(this.draft[key]);
-        }
-        // Keep absent optional lists absent on unrelated edits.
-        if (current.manualModels !== undefined || this.draft.manualModels?.length) current.manualModels = clone(this.draft.manualModels);
+        current.pool = clone(this.draft.pool);
         if (next.capabilities !== undefined || this.draft.capabilities?.length) next.capabilities = clone(this.draft.capabilities);
         return next;
       }
       draftComplete() {
-        return validDraft(this.draft, this.configSet.schemaVersion) && stable(archived(this.draft.capabilities)) === this.provenance;
+        return validDraft(this.draft, this.configSet.schemaVersion);
       }
       canRenameConfig() {
         return this.editable() && !this.dirty && !this.composing && !this.autosavePaused && !this.savedButNotLive && this.draftComplete();
@@ -1621,7 +1247,7 @@ window.__ModuleLoader__.load({
       availableConfigName(name, exceptId) {
         return validConfigName(name) && !this.configSet.configs.some(row => row.id !== exceptId && configName(row.name).toLowerCase() === configName(name).toLowerCase());
       }
-      async changeConfigSet(update, operation = 'preset') {
+      async changeConfigSet(update, operation = 'pool') {
         // A discrete operation is not an editable draft; show only the confirmed collection.
         if (!this.canManageConfigs()) return false;
         const before = stable([this.host.value, this.host.user]), revision = this.baseRevision;
@@ -1633,26 +1259,19 @@ window.__ModuleLoader__.load({
         return this.persist(next, operation);
       }
       createConfig(name, copyCurrent = false) {
-        if (typeof copyCurrent !== 'boolean' || !this.availableConfigName(name) || this.configSet.configs.length >= 32) return Promise.resolve(false);
-        return this.changeConfigSet(next => {
-          let index = 1; while (next.configs.some(row => row.id === 'config-' + index)) index++;
-          const id = 'config-' + index;
-          const source = next.configs.find(row => row.id === next.activeConfigId);
-          if (source.pool && !copyCurrent && next.enabled) return false;
-          const fields = copyCurrent ? clone(source) : source.defaultModel ? { defaultModel: clone(source.defaultModel) } : {};
-          next.configs.push({ ...fields, id, name: configName(name) });
-          next.activeConfigId = id;
-        });
+        if (typeof copyCurrent !== 'boolean') return Promise.resolve(false);
+        const pool = copyCurrent ? this.draft.pool : emptyDraft().pool;
+        return this.createPool(name, pool, this.viewToken());
       }
       createPool(name, pool, token) {
-        if (!this.matchesView(token) || !this.availableConfigName(name) || this.configSet.configs.length >= 32) return Promise.resolve(false);
         return this.changeConfigSet(next => {
+          const saved = this.checked.source?.ui !== undefined;
+          const exceptId = saved ? undefined : next.activeConfigId;
+          if (!this.matchesView(token) || !this.availableConfigName(name, exceptId) || next.configs.length >= 32) return false;
+          // The initial editable pool is not a saved pool. Reuse its slot on first creation.
+          if (!saved) next.configs = [];
           let index = 1; while (next.configs.some(row => row.id === 'pool-' + index)) index++;
           const id = 'pool-' + index;
-          // The empty profile's placeholder was never a saved preset. Never
-          // remove even a blank preset when the user already has a document.
-          if (this.checked.source?.ui === undefined) next.configs = [];
-          next.schemaVersion = 8;
           next.configs.push({ id, name: configName(name), pool: clone(pool) });
           next.activeConfigId = id;
         }, 'switch');
@@ -1670,8 +1289,8 @@ window.__ModuleLoader__.load({
         return this.changeConfigSet(next => {
           const target = next.configs.find(row => row.id === id);
           if (!target || id === next.activeConfigId) return false;
-          if (next.enabled && !(target.pool ? target.pool.targets.some(isEnabled) : target.defaultModel)) {
-            this.error = this.t(target.pool ? 'poolNeedsModel' : 'switchNeedsDefault'); this.publish(); return false;
+          if (next.enabled && !target.pool.targets.some(isEnabled)) {
+            this.error = this.t('poolNeedsModel'); this.publish(); return false;
           }
           next.activeConfigId = id;
         }, 'switch');
@@ -1682,35 +1301,6 @@ window.__ModuleLoader__.load({
           if (id === next.activeConfigId || next.configs.length <= 1 || !next.configs.some(row => row.id === id)) return false;
           next.configs = next.configs.filter(row => row.id !== id);
         });
-      }
-      addRole() {
-        const roles = this.draft.roles ?? [];
-        if (roles.length >= MAX_ROLES) return false;
-        const original = this.configSet.configs.find(row => row.id === this.configSet.activeConfigId).roles ?? [];
-        const reserved = new Set([...roles, ...original].map(row => row.id));
-        let index = 1; while (reserved.has('role-' + index)) index++;
-        // Choose each level independently, including the very first one.
-        return this.edit(next => { (next.roles ??= []).push({ id: 'role-' + index, name: '', levels: [blankLevel()] }); });
-      }
-      discardBlankRole(role) {
-        if (this.composing || !this.draft.roles?.includes(role) || role.name || role.description || role.handoff || !role.levels.every(isBlankLevel)) return;
-        // The public snapshot includes unsaved rows. Only the baseline distinguishes new roles.
-        const original = this.configSet.configs.find(row => row.id === this.configSet.activeConfigId);
-        if (!original.roles?.some(row => row.id === role.id)) this.removeRole(role.id);
-      }
-      removeRole(id) {
-        if (!this.draft.roles?.some(row => row.id === id)) return false;
-        const original = this.configSet.configs.find(row => row.id === this.configSet.activeConfigId);
-        return this.edit(next => {
-          next.roles = next.roles.filter(row => row.id !== id);
-          // Discarding the first unfinished role is a no-op on legacy presets.
-          if (!next.roles.length && original.roles === undefined) delete next.roles;
-        });
-      }
-      addManual(target) {
-        const rows = this.draft.manualModels ?? [];
-        if (!targetComplete(target) || rows.length >= MAX_MANUAL || rows.some(row => targetKey(row) === targetKey(target))) return false;
-        return this.edit(next => (next.manualModels ??= []).push(targetOf(target)));
       }
       resetConnection() {
         if (this.disposed) return;
@@ -1738,7 +1328,7 @@ window.__ModuleLoader__.load({
         const raw = readSource(current.user);
         if (raw.invalid || stable(raw.data?.ui) !== stable(this.pendingDesired)) return false;
         // An effective match alone is not a receipt: the surrounding documents must
-        // also be legitimate sources; outer illegal keys keep the save not-live.
+        // also be valid; outer illegal keys keep the save not-live.
         const live = readSource(current.value);
         const effective = !live.invalid && stable(live.normalized) === stable(raw.normalized);
         this.receiptUnverified = false; this.pendingDesired = undefined;
@@ -1773,7 +1363,6 @@ window.__ModuleLoader__.load({
         return this.persist(desired, 'edit');
       }
       async persist(desired, operation) {
-        if (stable(archived(desired.capabilities)) !== this.provenance) return false;
         const revision = this.baseRevision, generation = this.generation;
         const live = () => !this.disposed && generation === this.generation;
         this.autosavePaused = true;
@@ -1825,17 +1414,15 @@ window.__ModuleLoader__.load({
       plus: ['M12 5l0 14', 'M5 12l14 0'],
       chevron: ['M9 6l6 6l-6 6'],
       back: ['M5 12l14 0', 'M5 12l6 6', 'M5 12l6 -6'],
-      trash: ['M4 7l16 0', 'M10 11l0 6', 'M14 11l0 6', 'M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12', 'M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3'],
     };
     const STYLE = [
-      '.dr-root { --dr-text: var(--dsw-alias-label-primary); --dr-text-2: var(--dsw-alias-label-secondary); --dr-text-3: var(--dr-text-2); --dr-border: var(--dsw-alias-border-l2); --dr-border-soft: var(--dsw-alias-border-l1); --dr-fill: var(--dsw-alias-bg-layer-2); --dr-stroke: var(--dsw-alias-border-l1); --dr-accent: var(--dsw-alias-brand-primary); --dr-link: color-mix(in srgb, var(--dsw-alias-brand-primary) 80%, var(--dsw-alias-label-primary)); --dr-error: var(--dsw-alias-state-error-primary); --dr-hover: color-mix(in srgb, var(--dr-text) 6%, transparent); display: grid; min-width: 0; color: var(--dr-text); font-size: 14px; line-height: 1.6; }',
+      '.dr-root { --dr-text: var(--dsw-alias-label-primary); --dr-text-2: var(--dsw-alias-label-secondary); --dr-border: var(--dsw-alias-border-l2); --dr-border-soft: var(--dsw-alias-border-l1); --dr-fill: var(--dsw-alias-bg-layer-2); --dr-stroke: var(--dsw-alias-border-l1); --dr-accent: var(--dsw-alias-brand-primary); --dr-link: color-mix(in srgb, var(--dsw-alias-brand-primary) 80%, var(--dsw-alias-label-primary)); --dr-error: var(--dsw-alias-state-error-primary); --dr-hover: color-mix(in srgb, var(--dr-text) 6%, transparent); display: grid; min-width: 0; color: var(--dr-text); font-size: 14px; line-height: 1.6; }',
       '.dr-root *, .dr-root *::before, .dr-root *::after { box-sizing: border-box; }',
       '.dr-root h2, .dr-root h3, .dr-root h4, .dr-root p { margin: 0; }',
       // :where keeps this reset at one class of specificity, so a single-class colour rule such as .dr-btn-primary still wins.
       '.dr-root :where(button, input, select, textarea) { font: inherit; color: inherit; }',
       '.dr-i { width: 16px; height: 16px; flex: none; }',
       '.dr-page { display: grid; gap: 20px; min-width: 0; padding-bottom: 8px; }',
-      '.dr-page[hidden] { display: none; }',
       '.dr-head, .dr-sec, .dr-sub-head { display: grid; gap: 8px; min-width: 0; }',
       '.dr-head-top, .dr-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }',
       '.dr-sec-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
@@ -1879,24 +1466,11 @@ window.__ModuleLoader__.load({
       '.dr-chip.on { border-color: transparent; background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); font-weight: 500; }',
       '.dr-list { display: grid; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); overflow: hidden; }',
       '.dr-row-meta { color: var(--dr-text-2); font: 12px/1.5 monospace; overflow-wrap: anywhere; }',
-      '.dr-row-chevron { margin-right: 4px; color: var(--dr-text-3); pointer-events: none; }',
       '.dr-tag { display: inline-flex; align-items: center; flex: none; padding: 0 6px; border-radius: 4px; background: var(--dr-hover); color: var(--dr-text-2); font-size: 12px; line-height: 20px; font-weight: 500; }',
       '.dr-tag-strong { background: color-mix(in srgb, var(--dr-accent) 14%, transparent); color: var(--dr-link); }',
-      '.dr-role-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; padding: 10px 14px; text-align: start; border: 0; background: transparent; overflow-wrap: anywhere; cursor: pointer; }',
-      '.dr-role-content { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }',
-      '.dr-role-row + .dr-role-row, .dr-level { border-top: 1px solid var(--dr-border-soft); }',
-      '.dr-role-row:hover { background: var(--dr-hover); }',
-      '.dr-role-row:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: -3px; }',
-      '.dr-role-title { display: grid; flex: 1 1 124px; min-width: 0; }',
-      '.dr-role-levels { overflow-wrap: anywhere; flex: 4 1 290px; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); gap: 8px 12px; }',
-      '.dr-role-cell { display: grid; align-content: start; gap: 2px; min-width: 0; font-size: 13px; }',
-      '.dr-level { display: grid; gap: 8px; padding-top: 10px; min-width: 0; }',
-      '.dr-level[aria-current=true] { border-inline-start: 3px solid var(--dr-accent); padding-inline-start: 12px; scroll-margin-block: 16px; }',
-      '.dr-role-editor, .dr-role-editor .dr-sec-head { min-width: 0; overflow-wrap: anywhere; }',
-      '.dr-role-editor .dr-textarea { min-height: 64px; }',
+      '.dr-pool-row { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--dr-border-soft); min-width: 0; }',
       '.dr-input[aria-invalid=true] { border-color: var(--dr-error); }',
-      '.dr-role-editor :focus-visible, .dr-root [data-role-matrix] .dr-btn:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: 2px; }',
-      '.dr-source { white-space: pre-wrap; overflow-wrap: anywhere; }',
+      '.dr-note { white-space: pre-wrap; overflow-wrap: anywhere; }',
       '.dr-review { color: var(--dsw-alias-state-warn-primary); }',
       '.dr-field { display: grid; gap: 6px; min-width: 0; }',
       '.dr-field > span { color: var(--dr-text-2); font-size: 13px; }',
@@ -1944,14 +1518,12 @@ window.__ModuleLoader__.load({
     const noopSubscribe = () => () => {};
     const cx = (...names) => names.filter(Boolean).join(' ');
     const routeLabel = (row, t) => [row.provider, row.model, row.effort === null ? t('noEffortLabel') : row.effort].filter(Boolean).join(' / ');
-    const differentNotes = row => new Set((row.sources ?? []).map(source => source.description ?? '')).size > 1;
-    const needsReview = row => !row.description && differentNotes(row);
     const validDays = value => Number.isSafeInteger(value) && value >= 1 && value <= 365;
     const nonnegative = value => Number.isFinite(value) && value >= 0;
     const validPrices = prices => /^[A-Z]{3}$/.test(prices.currency) && nonnegative(prices.input) && nonnegative(prices.output) &&
       ['cacheRead', 'cacheWrite'].every(key => prices[key] === undefined || nonnegative(prices[key]));
     const outcomes = ['first_pass', 'corrected', 'partial', 'insufficient', 'environment', 'cancelled', 'unknown'];
-    const suggestions = ['missing', 'conflict', 'cost', 'review'];
+    const suggestions = ['missing', 'cost', 'review'];
     const MAX_DRAFT_TARGETS = 512;
     function checkPoolRequest(request) {
       const invalid = () => { throw Error('Invalid pool request'); };
@@ -2036,16 +1608,13 @@ window.__ModuleLoader__.load({
     }
     function incompleteReason(state) {
       const { pool } = state.draft;
-      if (!pool && (state.draft.enabled || state.draft.defaultModel !== undefined) && !targetComplete(state.draft.defaultModel)) return 'incompleteDefault';
       if (state.draft.capabilities?.some(row => !validDescription(row.description))) return 'descriptionInvalid';
       if (LIMIT_KEYS.some(key => !limitValid(key, state.draft.limits?.[key]))) return 'incompleteLimits';
-      if (pool) {
-        if (state.draft.enabled && !pool.targets.some(isEnabled)) return 'poolNeedsModel';
-        if (!validDays(pool.retentionDays ?? 90)) return 'poolDaysInvalid';
-        if (pool.targets.some(row => row.pricing && !validPrices(row.pricing))) return 'poolPriceInvalid';
-        return 'poolInvalid';
-      }
-      return state.roleIssue?.key ?? 'invalidDraft';
+      if (!pool) return 'invalidDraft';
+      if (state.draft.enabled && !pool.targets.some(isEnabled)) return 'poolNeedsModel';
+      if (!validDays(pool.retentionDays ?? 90)) return 'poolDaysInvalid';
+      if (pool.targets.some(row => row.pricing && !validPrices(row.pricing))) return 'poolPriceInvalid';
+      return 'poolInvalid';
     }
     function statusInfo(editor, state) {
       if (state.status !== 'ready') return { key: state.status === 'loading' ? 'loading' : 'unavailable' };
@@ -2072,20 +1641,14 @@ window.__ModuleLoader__.load({
       if (view?.poolAction && ['autosave', 'saved'].includes(status.key)) return null;
       const message = t(status.key);
       const showError = state.error && state.error !== message && !state.invalidSource;
-      const issue = state.roleIssue;
-      const issueText = issue && [issue.presetIndex !== undefined && t('activeConfig') + ' #' + (issue.presetIndex + 1),
-        issue.roleIndex !== undefined && t('roles') + ' #' + (issue.roleIndex + 1),
-        issue.levelIndex !== undefined && 'L' + (issue.levelIndex + 1), t(issue.key)].filter(Boolean).join(' · ');
       return h('div', {
         className: cx('dr-status', (state.error || state.invalidSource || state.conflicted) && 'is-error', ['saved', 'autosave'].includes(status.key) && 'is-quiet'),
         'data-autosave': true
       }, h('div', { className: 'dr-status-row' },
         h('span', { role: 'status', 'aria-label': t('workspaceStatus'), 'aria-live': 'polite', 'aria-atomic': true, className: 'dr-status-text' },
-          message, status.reason ? ' ' + (status.reason === issue?.key ? issueText : t(status.reason)) : null)),
-        state.migrationPending ? h('p', { role: 'status', className: 'dr-banner', 'data-migration': 6 }, t('migrationPending')) : null,
+          message, status.reason ? ' ' + t(status.reason) : null)),
         state.invalidSource ? h('p', { role: 'alert', className: 'dr-hint' }, state.layerMismatch ? t('layerMismatch') : t('invalidSourceTitle') +
           (state.invalidVersion === undefined ? '' : ' (ui.schemaVersion: ' + state.invalidVersion + ')') + ' · ' + t('invalidSource')) : null,
-        issueText && status.reason !== issue.key ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, issueText) : null,
         state.receiptUnverified || state.savedButNotLive || state.error && state.dirty ? h('p', { role: 'status', className: 'dr-hint' }, t('configNotConfirmed')) : null,
         showError ? h('p', { role: 'alert', className: 'dr-hint' }, state.error) : null);
     }
@@ -2101,10 +1664,9 @@ window.__ModuleLoader__.load({
       update(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const listener of this.listeners) listener(); }
       go(view, fields) {
         this.cancelPoolRequest();
-        this.update({ view, action: undefined, poolAction: undefined, poolDetail: undefined, capability: undefined, role: undefined,
+        this.update({ view, action: undefined, poolAction: undefined, poolDetail: undefined, capability: undefined,
           newName: '', renameId: undefined, renameName: '', deletion: undefined, ...fields });
       }
-      openRole(id, presetId, focusIndex, from = 'main') { this.update({ view: 'role', role: { id, presetId, focusIndex, from }, action: undefined }); }
       cancelPoolRequest() {
         this.poolRequest?.controller?.abort();
         this.poolRequest = undefined;
@@ -2180,26 +1742,26 @@ window.__ModuleLoader__.load({
     }
     const onAllowlist = (health, row) => health.allowedRoutes.some(route => route.provider === row.provider && route.model === row.model &&
       (route.effort === undefined || route.effort === row.effort) && (!route.efforts || route.efforts.includes(row.effort)));
-    function HealthPanel({ catalog, snapshot, state, editing, t }) {
+    function HealthPanel({ catalog, snapshot, state, t }) {
       const loading = snapshot.status === 'loading';
       const health = snapshot.health;
       const config = state.invalidSource || health?.configuration === 'invalid' ? 'configInvalid'
         : state.status !== 'ready' || state.dirty || state.receiptUnverified || state.saving || state.reloading || state.connectionReset || state.savedButNotLive || state.renamePending || state.conflicted ? 'configPending'
         : health?.enabled !== state.draft.enabled ? 'configMismatch' : 'configValid';
       const auth = health?.authorization === 'allowlist' ? 'authList' : health?.authorization === 'parent-only' ? 'authParent' : 'authUnavailable';
-      const { pool, defaultModel } = state.draft;
+      const { pool } = state.draft;
       const denied = !loading && config === 'configValid' && health?.enabled && health.authorization === 'allowlist' &&
-        (pool ? !pool.targets.some(row => isEnabled(row) && onAllowlist(health, row)) : defaultModel && !onAllowlist(health, defaultModel));
+        !pool.targets.some(row => isEnabled(row) && onAllowlist(health, row));
       const issue = !loading && (!health || config === 'configInvalid' || config === 'configMismatch' || auth === 'authUnavailable' || denied);
       return h('section', { className: cx('dr-status', issue && 'is-error'), 'data-router-health': true },
         h('div', { className: 'dr-status-row' },
           h('span', { className: 'dr-status-text', role: 'status' }, loading ? t('healthChecking') : !health ? t('serviceUnknown') : [t('serviceMounted'), t(config)].join(' · ')),
-          !editing && catalog ? h(Button, { label: t('healthRefresh'), variant: 'sm', disabled: loading, onClick: () => catalog.load() }) : null),
+          catalog ? h(Button, { label: t('healthRefresh'), variant: 'sm', disabled: loading, onClick: () => catalog.load() }) : null),
         !loading && health ? h('p', { className: 'dr-hint' }, t(auth)) : null,
-        denied ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, t(pool ? 'poolDenied' : 'defaultDenied')) : null,
-        health ? h('p', { className: 'dr-hint' }, t('nativeDefault') + ': ' + (health.nativeDefault ? routeLabel(health.nativeDefault, t) : t('nativeDefaultNone')) + ' · ' + t(state.draft.pool ? 'poolNativeScope' : 'nativeScope')) : null,
-        !editing && snapshot.failures.length ? h('p', { className: 'dr-hint' }, t('catalogPartial')) : null,
-        !editing && snapshot.status === 'error' ? h('p', { className: 'dr-hint' }, t(snapshot.errorCode === 'catalog/timeout' ? 'catalogTimeout' : 'catalogFailed')) : null);
+        denied ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, t('poolDenied')) : null,
+        health ? h('p', { className: 'dr-hint' }, t('nativeDefault') + ': ' + (health.nativeDefault ? routeLabel(health.nativeDefault, t) : t('nativeDefaultNone')) + ' · ' + t('poolNativeScope')) : null,
+        snapshot.failures.length ? h('p', { className: 'dr-hint' }, t('catalogPartial')) : null,
+        snapshot.status === 'error' ? h('p', { className: 'dr-hint' }, t(snapshot.errorCode === 'catalog/timeout' ? 'catalogTimeout' : 'catalogFailed')) : null);
     }
     function TargetHealth({ row, id, snapshot, t }) {
       if (!row.model || !row.provider) return null;
@@ -2214,25 +1776,20 @@ window.__ModuleLoader__.load({
       return h('span', { className: cx('dr-hint', (auth === 'routeDenied' || match === 'routeEffort') && 'dr-text-error'),
         'data-route-check': id }, t(match), ' · ', t(auth));
     }
-    function TargetPicker({ editor, catalog, catalogState, ui, view, state, t, slot, staged, onStage, error, prefix = '' }) {
+    function TargetPicker({ editor, catalog, catalogState, ui, view, state, t, staged: row, onStage }) {
       const token = editor.viewToken(), disabled = fieldsDisabled(state);
-      const bound = slot === 'defaultModel' ? state.draft.defaultModel : staged ?? state.draft.roles.find(item => item.id === slot.roleId).levels[slot.index];
-      const row = bound ?? blankTarget(), model = catalog?.find(row.provider, row.model);
+      const model = catalog?.find(row.provider, row.model);
       const efforts = catalogEfforts(model, t), selected = row.effort !== '' && row.effort !== undefined;
       const unverified = catalogState.status !== 'ready' || catalogState.failures.some(failure => failure.id === row.provider);
       const current = () => !disabled && ui.getSnapshot() === view && editor.matchesView(token) &&
         catalog?.getSnapshot() === catalogState && catalogState.status === 'ready' && editor.draft === state.draft;
       const choose = event => {
         if (!current()) return;
-        const key = event.target.value;
-        if (onStage) onStage(catalog.resolve(key, t));
-        else catalog.select(editor, slot, key, bound, token);
+        onStage(catalog.resolve(event.target.value, t));
       };
       const setEffort = event => {
         if (!current()) return;
-        const value = event.target.value;
-        if (onStage) onStage(catalog.withEffort(row, value, t));
-        else catalog.setEffort(editor, slot, value, bound, token);
+        onStage(catalog.withEffort(row, event.target.value, t));
       };
       const options = catalogState.groups.map(group => {
         if (catalogState.failures.some(failure => failure.id === group.id)) return null;
@@ -2240,173 +1797,32 @@ window.__ModuleLoader__.load({
         return !models.length ? null : h('optgroup', { key: group.id, label: group.name + ' (' + group.id + ')' }, models.map(item =>
           h('option', { key: item.id, value: modelKey({ provider: group.id, model: item.id }), title: group.id + ' / ' + item.id }, item.name === item.id ? item.id : item.name + ' — ' + item.id)));
       });
-      const check = slot === 'defaultModel' ? slot : onStage ? 'staged' : slot.roleId + ':' + slot.index;
       const note = row.model && state.draft.capabilities?.find(entry => modelKey(entry) === modelKey(row));
-      const errorId = error ? 'dr-target-error-' + check : undefined;
-      return h('div', { className: 'dr-sec', 'data-model-picker': check },
+      return h('div', { className: 'dr-sec', 'data-model-picker': 'staged' },
         h('div', { className: 'dr-grid-2' },
           h('label', { className: 'dr-field' }, h('span', null, t('chooseModel')),
-            h('select', { className: 'dr-input', 'aria-label': prefix + t('chooseModel'), disabled: disabled || catalogState.status !== 'ready',
-              value: row.model ? modelKey(row) : '', onChange: choose, 'aria-invalid': !!error && !model, 'aria-describedby': errorId },
+            h('select', { className: 'dr-input', 'aria-label': t('chooseModel'), disabled: disabled || catalogState.status !== 'ready',
+              value: row.model ? modelKey(row) : '', onChange: choose },
               row.model ? null : h('option', { value: '', disabled: true }, t('chooseModelPlaceholder')), options,
               row.model && !model ? h('option', { value: modelKey(row), disabled: true }, row.provider + ' / ' + row.model) : null)),
           h('label', { className: 'dr-field' }, h('span', null, t('effort')),
-            h('select', { className: 'dr-input', 'aria-label': prefix + t('effort'), disabled: disabled || !model,
-              value: selected ? effortKey(row.effort) : '', onChange: setEffort, 'aria-invalid': !!error && !selected, 'aria-describedby': errorId },
+            h('select', { className: 'dr-input', 'aria-label': t('effort'), disabled: disabled || !model,
+              value: selected ? effortKey(row.effort) : '', onChange: setEffort },
               h('option', { value: '', disabled: true }, t('chooseEffort')),
               efforts.map(option => h('option', { key: effortKey(option.id), value: effortKey(option.id) }, option.name + (option.id === null || option.id === option.name ? '' : ' (' + option.id + ')'))),
               selected && !efforts.some(option => option.id === row.effort) ? h('option', { value: effortKey(row.effort), disabled: true },
                 (row.effort === null ? t('noEffort') : row.effort) + ' — ' + t(!model ? 'catalogUnverified' : 'unknownEffort')) : null))),
-        errorId ? h('small', { id: errorId, className: 'dr-hint dr-text-error' }, t(slot === 'defaultModel' ? 'incompleteDefault' : 'invalidTarget')) : null,
         row.model && !model ? h('p', { role: 'status', className: 'dr-hint' }, t(unverified ? 'catalogUnverified' : 'catalogMissing')) : null,
         model && !selected ? h('p', { role: 'status', className: 'dr-hint' }, t('effortRequired')) : null,
         row.effort === null && efforts.some(option => option.id === null) ? h('p', { className: 'dr-hint' }, t('noReasoning')) : null,
         row.model ? h('div', { className: 'dr-hint' }, h('span', { className: 'dr-row-meta' }, routeLabel(row, t)), ' · ',
-          h(TargetHealth, { row, id: check, snapshot: catalogState, t })) : null,
+          h(TargetHealth, { row, id: 'staged', snapshot: catalogState, t })) : null,
         note?.description ? h('p', { className: 'dr-hint' }, t('description') + ': ', note.description) : null);
     }
     // Keep focused text fields read-only during a save. A missing receipt after it ends still locks all fields.
     const textFieldsDisabled = state => state.status !== 'ready' || !state.writable || state.reloading || state.connectionReset ||
       (state.receiptUnverified && !state.saving) || state.invalidSource || state.conflicted || state.renamePending;
     const fieldsDisabled = state => state.saving || textFieldsDisabled(state);
-    function RoleMatrix({ editor, ui, state, t }) {
-      const { roles = [] } = state.draft;
-      const viewToken = editor.viewToken(), presetId = state.configSet.activeConfigId, view = ui.getSnapshot();
-      const disabled = fieldsDisabled(state) || roles.length >= MAX_ROLES;
-      const add = () => {
-        if (!disabled && ui.getSnapshot() === view && editor.matchesView(viewToken) && editor.addRole()) ui.openRole(editor.getSnapshot().draft.roles.at(-1).id, presetId);
-      };
-      const cell = (level, index) => {
-        const label = routeLabel(level, t) || t('chooseModelPlaceholder');
-        return h('span', { key: index, className: 'dr-role-cell', title: [level.criteria, label].filter(Boolean).join(' · ') },
-          h('span', { className: 'dr-hint' }, h('span', { className: 'dr-tag dr-tag-strong' }, 'L' + (index + 1)), ' ', level.name),
-          h('span', { className: targetComplete(level) ? undefined : 'dr-text-error' }, label));
-      };
-      return h('section', { className: 'dr-sec', 'aria-label': t('roles'), 'data-role-matrix': true },
-        h('div', { className: 'dr-sec-head' },
-          h('h3', { className: 'dr-sec-title' }, t('roles'), ' · ' + roles.length + '/' + MAX_ROLES),
-          h(Button, { label: t('addRole'), variant: 'sm', iconName: 'plus', disabled, onClick: add })),
-        h('p', { className: 'dr-hint' }, t(!roles.length ? 'rolesEmpty' : 'rolesHelp')),
-        roles.length ? h('div', { className: 'dr-list' }, roles.map(role =>
-          h('button', { key: role.id, type: 'button', className: 'dr-role-row', 'data-role-id': role.id, title: t('editRole'),
-            'aria-label': [t('editRole'), role.name || role.id, t('levels') + ': ' + role.levels.length].join(' · '),
-            onClick: () => { if (ui.getSnapshot() === view && editor.matchesView(viewToken, false)) ui.openRole(role.id, presetId); } },
-            h('span', { className: 'dr-role-content' },
-              h('span', { className: 'dr-role-title' }, h('strong', null, role.name || role.id), role.name ? h('span', { className: 'dr-row-meta' }, role.id) : null),
-              h('span', { className: 'dr-role-levels' }, role.levels.map(cell))),
-            icon('chevron', 'dr-row-chevron')))) : null);
-    }
-    function RolePage(props) {
-      const { editor, catalog, catalogState, ui, state, view, role, t } = props;
-      const viewToken = editor.viewToken(), selection = view.role;
-      const focusedLevel = React.useRef(null);
-      React.useEffect(() => {
-        focusedLevel.current?.focus?.({ preventScroll: true });
-        focusedLevel.current?.scrollIntoView?.({ block: 'center' });
-      }, [selection.focusIndex, role.id]);
-      const disabled = fieldsDisabled(state);
-      const writable = () => !disabled && ui.getSnapshot().role === selection && editor.matchesView(viewToken);
-      const currentRole = () => editor.getSnapshot().draft.roles?.find(item => item.id === role.id);
-      const edit = update => {
-        if (!writable() || currentRole()?.levels.length !== role.levels.length) return false;
-        return editor.edit(next => update(next.roles.find(item => item.id === role.id)));
-      };
-      // A level has no persisted ID. Invalidate old position-based handlers
-      // even if removing and adding a level restores the previous length.
-      const changeLevels = update => {
-        if (edit(row => update(row.levels))) ui.openRole(role.id, selection.presetId, undefined, selection.from);
-      };
-      const composing = value => () => { if (writable()) editor.setComposing(value); };
-      const patch = (field, index) => event => {
-        const value = event.target.value;
-        edit(row => {
-          if (value === '' && (field === 'description' || field === 'handoff')) {
-            const original = editor.configSet.configs.find(item => item.id === selection.presetId).roles?.find(item => item.id === row.id);
-            if (original?.[field] === undefined) { delete row[field]; return; }
-          }
-          (index === undefined ? row : row.levels[index])[field] = value;
-        });
-      };
-      const issue = state.roleIssue;
-      const invalid = (field, index) => {
-        if (issue?.field !== field) return false;
-        const affected = state.draft.roles[issue.roleIndex];
-        if (issue.key === 'duplicateRole') return index === undefined && affected.name.toLowerCase() === role.name.toLowerCase();
-        if (affected !== role) return false;
-        if (issue.key === 'duplicateLevel') return index !== undefined && role.levels[index].name.toLowerCase() === role.levels[issue.levelIndex].name.toLowerCase();
-        return issue.levelIndex === index;
-      };
-      const fieldLabel = (key, index) => (index === undefined ? '' : 'L' + (index + 1) + ' · ') + t(key);
-      const textField = (key, field, maxLength, index, hint) => {
-        const value = (index === undefined ? role : role.levels[index])[field] ?? '';
-        const errorId = invalid(field, index) ? 'dr-role-error-' + field + '-' + (index ?? 'role') : undefined;
-        return h('label', { className: 'dr-field' }, h('span', null, t(key)),
-          h(hint ? 'textarea' : 'input', { className: cx('dr-input', hint && 'dr-textarea'), rows: hint ? 2 : undefined,
-            'aria-label': fieldLabel(key, index), required: field === 'name' || field === 'criteria', 'aria-invalid': !!errorId, 'aria-describedby': errorId,
-            value, maxLength, disabled: textFieldsDisabled(state), readOnly: state.saving, placeholder: hint ? t(hint) : undefined,
-            onCompositionStart: composing(true), onCompositionEnd: composing(false), onChange: patch(field, index) }),
-          errorId ? h('small', { id: errorId, className: 'dr-hint dr-text-error' }, t(issue.key)) : null);
-      };
-      const preset = state.configSet.configs.find(item => item.id === selection.presetId);
-      const removeControl = index => {
-        const level = role.levels[index];
-        const key = level ? 'removeLevel' : 'removeRole';
-        const target = level ? 'L' + (index + 1) + (level.name ? ' · ' + level.name : '') : role.name || role.id;
-        // Confirmation applies only to the exact draft and ordinal that were
-        // shown. Editing, switching or receiving a host revision disarms it.
-        const fresh = () => writable() && currentRole() === role;
-        const remove = () => {
-          if (!fresh()) return;
-          if (level) changeLevels(items => items.splice(index, 1));
-          else if (editor.removeRole(role.id)) ui.go(selection.from);
-        };
-        const pending = selection.removal;
-        if (pending?.token === viewToken && pending.role === role && pending.index === index) {
-          return h('div', { className: 'dr-sec-actions' },
-            h('span', { className: 'dr-confirm-text', role: 'alert' }, target + ' · ' + t(level ? 'removeLevelWarning' : 'removeRoleWarning')),
-            h(Button, { label: t('confirmDeleteConfig'), ariaLabel: t('confirmDeleteConfig') + ' · ' + target, variant: 'danger', disabled, onClick: remove }),
-            h(Button, { label: t('cancelDeleteConfig'), variant: 'sm',
-              onClick: () => { if (ui.getSnapshot().role === selection) ui.openRole(role.id, selection.presetId, selection.focusIndex, selection.from); } }));
-        }
-        return h(Button, { label: t(key), ariaLabel: fieldLabel(key, index), iconName: level ? undefined : 'trash', variant: 'danger', disabled,
-          onClick: () => {
-            if (!fresh()) return;
-            if (level && isBlankLevel(level)) remove();
-            else ui.update({ role: { ...selection, removal: { token: viewToken, role, index } } });
-          } });
-      };
-      const back = () => {
-        if (ui.getSnapshot().role !== selection || !editor.matchesView(viewToken, false)) return;
-        if (writable()) editor.discardBlankRole(role);
-        ui.go(selection.from);
-      };
-      return h('div', { className: 'dr-page dr-role-editor', 'data-router-view': 'role' },
-        h(SubHead, { title: t('editRole'), desc: preset.name + ' · ' + t('roleId') + ': ' + role.id, t, onBack: back }),
-        h(SaveStatus, { editor, state, t }),
-        h('section', { className: 'dr-card' },
-          textField('roleName', 'name', 120),
-          h('div', { className: 'dr-grid-2' },
-            textField('roleDescription', 'description', 500, undefined, 'roleDescriptionHint'),
-            textField('roleHandoff', 'handoff', 500, undefined, 'roleHandoffHint'))),
-        h('section', { className: 'dr-card' },
-          h('h3', { className: 'dr-sec-title' }, t('levels'), ' · ' + role.levels.length + '/' + MAX_LEVELS),
-          h('p', { className: 'dr-hint' }, t('levelsHelp')),
-          h(CatalogPanel, { catalog, state: catalogState, blocked: disabled, t }),
-          role.levels.map((level, index) => {
-            const focus = selection.focusIndex === index;
-            return h('div', { key: index, className: 'dr-level', role: 'group', 'aria-label': 'L' + (index + 1),
-              ...(focus ? { ref: focusedLevel, tabIndex: -1, 'aria-current': true } : {}) },
-              h('div', { className: 'dr-sec-head' },
-                h('h4', { className: 'dr-tag dr-tag-strong' }, 'L' + (index + 1)),
-                role.levels.length > 1 ? removeControl(index) : null),
-              textField('levelName', 'name', 80, index),
-              textField('levelCriteria', 'criteria', 500, index, 'levelCriteriaHint'),
-              h(TargetPicker, { ...props, slot: { roleId: role.id, index }, prefix: 'L' + (index + 1) + ' · ', error: invalid('model', index) }));
-          }),
-          h('div', null, h(Button, { label: t('addLevel'), iconName: 'plus', variant: 'sm', disabled: disabled || role.levels.length >= MAX_LEVELS,
-            onClick: () => { if (role.levels.length < MAX_LEVELS) changeLevels(items => items.push(blankLevel())); } }))),
-        h('div', { className: 'dr-sec-actions' }, removeControl()));
-    }
     const poolKey = ({ editor, state }) => ({ token: editor.viewToken(), draft: state.draft });
     const samePage = ({ editor, ui, view, state }, token) => ui.getSnapshot() === view && editor.draft === state.draft && editor.matchesView(token);
     const modelLabel = row => row.provider + ' / ' + row.model;
@@ -2416,22 +1832,19 @@ window.__ModuleLoader__.load({
         h('span', null, label, children));
     }
     function PoolEntry(props) {
-      const { editor, state, ui, t, welcome } = props, { configSet } = state;
+      const { editor, state, ui, t } = props, { configSet } = state;
       const anchor = poolKey(props), full = configSet.configs.length >= 32;
       const open = () => {
         if (full || !state.canManageConfigs || !samePage(props, anchor.token) || !editor.canManageConfigs()) return;
         let name = t('poolName'), n = 2;
         while (!editor.availableConfigName(name)) name = t('poolName') + ' ' + n++;
         const ids = editor.checked.source?.ui ? [configSet.activeConfigId] : [];
-        ui.go('pool-create', { poolAction: { ...anchor, from: props.view.view === 'presets' ? 'presets' : 'main', ids, name, target: blankTarget(), additions: [], toggled: [] } });
+        ui.go('pool-create', { poolAction: { ...anchor, ids, name, target: blankTarget(), additions: [], toggled: [] } });
       };
       return h('section', { className: 'dr-card dr-pool-entry', 'data-pool-entry': true },
         h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, t('poolName')),
           h(Button, { label: t('poolCreate'), variant: 'primary', iconName: 'plus', disabled: full || !state.canManageConfigs, onClick: open })),
-        h('p', { className: 'dr-hint' }, t(full ? 'poolPresetLimit' : welcome ? 'poolWelcome' : 'poolCreateHint')),
-        welcome ? h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => {
-          if (samePage(props, anchor.token)) ui.update({ legacy: anchor.token });
-        } }, t('poolUseClassic'), icon('chevron'))) : null);
+        h('p', { className: 'dr-hint' }, t(full ? 'poolPresetLimit' : 'poolCreateHint')));
     }
     // Both creation and regular editing stage a complete catalog identity first.
     // No catalog refresh or stale picker callback can add a different effort.
@@ -2457,7 +1870,7 @@ window.__ModuleLoader__.load({
       const update = patch => { if (writable()) ui.update({ poolAction: { ...action, ...patch } }); };
       let pool;
       try { pool = configSchema.poolDraft(sets, ids); } catch { /* Show the limit, never truncate a merge. */ }
-      const current = configSchema.poolDraft(sets, [sets.activeConfigId]);
+      const current = state.draft.pool;
       const previous = new Map(current.targets.filter(isEnabled).map(row => [targetKey(row), row]));
       const copied = new Set(pool?.targets.map(targetKey));
       const extras = additions.filter(row => !copied.has(targetKey(row)));
@@ -2466,14 +1879,14 @@ window.__ModuleLoader__.load({
       const invalidAddition = extras.some(row => !catalog?.withEffort(row, effortKey(row.effort), t));
       const targets = pool?.targets ?? [], enabled = new Set(targets.filter(isEnabled).map(targetKey));
       const omitted = [...previous].filter(([key]) => !enabled.has(key));
-      const invalidName = !editor.availableConfigName(name), missing = sets.enabled && !enabled.size;
+      const invalidName = !editor.availableConfigName(name, editor.checked.source?.ui ? undefined : sets.activeConfigId), missing = sets.enabled && !enabled.size;
       const allowed = !!pool && !invalidName && !missing && !invalidAddition && targets.length <= MAX_CAPABILITIES && state.canManageConfigs;
       const create = async () => {
         if (!allowed || !writable() || extras.length && catalog?.getSnapshot() !== catalogState) return;
         if (await editor.createPool(name, pool, token) && ui.getSnapshot() === view) ui.go('main');
       };
       return h('div', { className: 'dr-page dr-pool', 'data-router-view': 'pool-create' },
-        h(SubHead, { title: t('poolCreate'), desc: t('poolPreviewHelp'), t, onBack: () => { if (ui.getSnapshot() === view) ui.go(action.from); } }),
+        h(SubHead, { title: t('poolCreate'), desc: t('poolPreviewHelp'), t, onBack: () => { if (ui.getSnapshot() === view) ui.go('presets'); } }),
         h(SaveStatus, props),
         h('section', { className: 'dr-card' },
           h('label', { className: 'dr-field' }, h('span', null, t('poolNewName')),
@@ -2485,7 +1898,7 @@ window.__ModuleLoader__.load({
             h('p', { className: 'dr-hint' }, t('poolSourcesHelp')),
             sets.configs.map(preset => h(Choice, { key: preset.id, label: preset.name, checked: ids.includes(preset.id), disabled: !state.canManageConfigs,
               onChange: () => update({ ids: toggleItem(ids, preset.id), toggled: [] }) },
-            ' · ', preset.id === sets.activeConfigId ? t('configActiveBadge') + ' · ' : '', modelUsage(preset).length + ' ' + t('modelsUnit')))) : null),
+            ' · ', preset.id === sets.activeConfigId ? t('configActiveBadge') + ' · ' : '', preset.pool.targets.length + ' ' + t('modelsUnit')))) : null),
         !pool || targets.length > MAX_CAPABILITIES ? h('p', { className: 'dr-banner dr-text-error', role: 'alert' }, t('poolTooMany')) :
           h('section', { className: 'dr-card', 'data-pool-preview': true },
             h('h3', { className: 'dr-sec-title' }, t('poolPreview'), ' · ', enabled.size + '/' + targets.length + ' ' + t('poolEnabled')),
@@ -2495,14 +1908,14 @@ window.__ModuleLoader__.load({
             ids.length && targets.length ? h('p', { className: 'dr-hint dr-review' }, t('poolReviewScope')) : null,
             targets.map(row => {
               const key = targetKey(row), extra = !copied.has(key);
-              return h('div', { key, className: 'dr-level', 'data-pool-preview-target': key },
+              return h('div', { key, className: 'dr-pool-row', 'data-pool-preview-target': key },
                 h('div', { className: 'dr-sec-head' },
                   h(Choice, { label: routeLabel(row, t), checked: isEnabled(row), disabled: !state.canManageConfigs,
                     onChange: () => update({ toggled: toggleItem(toggled, key) }) }),
                   h('span', { className: cx('dr-tag', isEnabled(row) && !previous.has(key) && 'dr-tag-strong') },
                     t(!isEnabled(row) ? 'poolExcluded' : previous.has(key) ? 'poolRetained' : 'poolNewTarget'))),
                 h(TargetHealth, { row, id: key, snapshot: catalogState, t }),
-                extra ? h('div', null, h(Button, { label: t('poolRemove'), variant: 'sm', disabled: !state.canManageConfigs,
+                extra ? h('div', null, h(Button, { label: t('poolRemove'), ariaLabel: t('poolRemove') + ' · ' + routeLabel(row, t), variant: 'sm', disabled: !state.canManageConfigs,
                   onClick: () => update({ additions: additions.filter(item => targetKey(item) !== key), toggled: toggled.filter(id => id !== key) }) })) : null);
             }),
             omitted.length ? h('p', { className: 'dr-hint' }, t('poolOmitted') + ': ' + omitted.map(([, row]) => routeLabel(row, t)).join(' · ')) : null,
@@ -2569,7 +1982,7 @@ window.__ModuleLoader__.load({
         if (last || !current() || !confirm) return;
         if (editor.edit(next => { next.pool.targets = next.pool.targets.filter(item => targetKey(item) !== key); })) ui.update({ action: undefined, poolDetail: undefined });
       };
-      return h('div', { className: 'dr-level', 'data-pool-target': key },
+      return h('div', { className: 'dr-pool-row', 'data-pool-target': key },
         h('div', { className: 'dr-head-top' },
           h('span', { className: 'dr-switch-row' }, h(Switch, { checked: isEnabled(row), label: t('poolEnableTarget') + ' · ' + label, disabled: disabled || last,
             onClick: () => { if (!last) change(item => { item.enabled = !isEnabled(item); }); } }),
@@ -2617,7 +2030,7 @@ window.__ModuleLoader__.load({
           h(PoolSelect, { label: 'poolPreference', options: poolPreferences, prefix: 'preference_', value: pool.preference, disabled, t, onChange: value => patch('preference', value) }),
           h(PoolInput, { editor, state, t, ui, view, label: 'poolInstruction', value: pool.instruction, maxLength: 500, placeholder: t('poolInstructionHint'),
             invalid: pool.instruction && !validText(pool.instruction, 500), onChange: value => patch('instruction', value) }),
-          h('div', { className: 'dr-level' },
+          h('div', { className: 'dr-pool-row' },
             h('div', { className: 'dr-head-top' },
               h('span', { className: 'dr-switch-row' }, t('poolExperience'), h(Switch, { checked: pool.experience, label: t('poolExperience'), disabled,
                 onClick: () => patch('experience', !pool.experience) })),
@@ -2647,7 +2060,6 @@ window.__ModuleLoader__.load({
             details.length ? h('p', { className: 'dr-hint' }, details.join(' · ')) : null,
             note?.description ? h('p', { className: 'dr-hint' }, note.description) : null,
             note?.generated ? h('p', { className: 'dr-hint' }, t('poolGenerated') + ': ' + note.generated) : null,
-            note && needsReview(note) ? h('p', { className: 'dr-hint dr-review' }, t('differentNotes')) : null,
             rows.map(row => h(PoolEffort, { ...props, key: targetKey(row), row, enabledCount })));
         }));
     }
@@ -2788,7 +2200,7 @@ window.__ModuleLoader__.load({
         result ? h('section', { className: 'dr-card', 'data-pool-suggestions': true },
           h('h3', { className: 'dr-sec-title' }, t('poolSuggestions')),
           h('p', { className: 'dr-hint' }, t('poolSuggestionsHelp')),
-          result.suggestions.length ? result.suggestions.map((item, index) => h('div', { className: 'dr-level', key: index },
+          result.suggestions.length ? result.suggestions.map((item, index) => h('div', { className: 'dr-pool-row', key: index },
             h('strong', null, routeLabel(item, t)), h('p', { className: 'dr-hint' }, t('suggest_' + item.kind),
               item.count === undefined ? '' : ' · ' + t('poolSamples') + ': ' + item.count))) : h('p', { className: 'dr-hint' }, t('poolNoSuggestions'))) : null,
         !result ? null : result.experienceUnavailable ? h('p', { className: 'dr-banner', role: 'alert' }, t('poolSummaryFailed')) :
@@ -2801,7 +2213,7 @@ window.__ModuleLoader__.load({
               return h('div', { className: 'dr-card', key: row.id, 'data-pool-record': row.id },
                 h('div', { className: 'dr-head-top' }, h('strong', null, routeLabel(row, t)), h('span', { className: 'dr-tag' }, t('outcome_' + row.outcome))),
                 h('p', { className: 'dr-hint' }, [recordInfo(row), ...row.tags].join(' · ')),
-                row.lesson ? h('p', { className: 'dr-source' }, row.lesson) : null,
+                row.lesson ? h('p', { className: 'dr-note' }, row.lesson) : null,
                 h('p', { className: 'dr-hint' }, [row.usage?.partial && t('poolUsagePartial'), ...usage.map(field => t(field) + ': ' + row.usage[field]),
                   row.estimatedCost ? t('poolEstimate') + ': ' + row.estimatedCost.amount + ' ' + row.estimatedCost.currency : t('poolNoEstimate')].filter(Boolean).join(' · ')),
                 row.correctedByOwner ? h('p', { className: 'dr-hint' }, t('poolCorrected')) : null,
@@ -2825,15 +2237,8 @@ window.__ModuleLoader__.load({
         Promise.resolve(editor.switchConfig(id)).then(done => { if (done && ui.getSnapshot() === view) ui.go('main'); });
       };
       const pool = state.draft.pool;
-      const welcome = !pool && view.legacy !== viewToken && configSet.configs.length === 1 && !state.dirty && !state.draft.defaultModel && !state.draft.manualModels?.length && !state.draft.roles?.length;
-      const classic = !state.invalidSource && !pool;
-      const toggleDisabled = disabled || welcome || !!pool && !state.draft.enabled && !pool.targets.some(isEnabled);
+      const toggleDisabled = disabled || !state.draft.enabled && !pool.targets.some(isEnabled);
       const toggle = () => { if (!toggleDisabled && current() && editor.draft === state.draft) editor.edit(next => { next.enabled = !next.enabled; }); };
-      const clearDefault = () => {
-        if (current() && editor.draft === state.draft && !editor.draft.enabled) editor.edit(next => { delete next.defaultModel; });
-      };
-      const conflicts = (state.draft.capabilities ?? []).filter(needsReview).length;
-      const invalidNote = (state.draft.capabilities ?? []).find(row => !validDescription(row.description));
       return h('div', { className: 'dr-page', 'data-router-view': 'main' },
         h('header', { className: 'dr-head' },
           h('div', { className: 'dr-head-top' },
@@ -2841,10 +2246,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dr-switch-row' }, t('enabled'), h(Switch, { checked: !!state.draft.enabled, label: t('enabled'), disabled: toggleDisabled, onClick: toggle }))),
           h('p', { className: 'dr-desc' }, t('workspaceIntro'))),
         h(SaveStatus, { editor, state, t }),
-        !state.invalidSource && welcome ? h(PoolEntry, { ...props, welcome }) : null,
         h(HealthPanel, { catalog, snapshot: catalogState, state, t }),
         state.status === 'ready' && !state.invalidSource && !state.dirty && !state.receiptUnverified && !state.connectionReset && !state.draft.enabled && catalogState.health?.enabled === false ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
-        state.invalidSource || welcome && !editor.checked.source?.ui ? null : h('section', { className: 'dr-sec' },
+        state.invalidSource ? null : h('section', { className: 'dr-sec' },
           h('div', { className: 'dr-preset-select' },
             h('h3', { className: 'dr-sec-title' }, t('activeConfig')),
             h('div', { className: 'dr-chips' }, configSet.configs.map(row => h('button', { key: row.id, type: 'button', className: cx('dr-chip', row.id === configSet.activeConfigId && 'on'), 'aria-pressed': row.id === configSet.activeConfigId,
@@ -2852,96 +2256,13 @@ window.__ModuleLoader__.load({
               onClick: () => { if (row.id !== configSet.activeConfigId) switchTo(row.id); } }, row.name))),
             h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('presets') }, t('managePresetOps'))),
           h('p', { className: 'dr-hint' }, t('configSwitchHelp'))),
-        classic && !welcome ? h(PoolEntry, props) : null,
-        pool && !state.invalidSource ? h(PoolHome, props) : null,
-        !classic ? null : h('div', { className: 'dr-page', hidden: welcome, 'data-classic-editor': true },
-        h('section', { className: 'dr-card', 'data-default-model': true },
-          h('div', { className: 'dr-sec-head' },
-            h('h3', { className: 'dr-sec-title' }, t('defaultModel')),
-            !state.draft.enabled && state.draft.defaultModel ? h(Button, { label: t('clearDefault'), variant: 'sm', disabled, onClick: clearDefault }) : null),
-          h('p', { className: 'dr-hint' }, t('defaultHelp')),
-          h(TargetPicker, { ...props, slot: 'defaultModel', error: state.draft.enabled && !targetComplete(state.draft.defaultModel) }),
-          h(CatalogPanel, { catalog, state: catalogState, blocked: disabled, t })),
-        h(RoleMatrix, { editor, ui, state, t }),
-        h('div', { className: 'dr-grid-2' },
-          h('section', { className: 'dr-card' }, h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('usage') }, t('modelUsage'), icon('chevron'))),
-            h('p', { className: 'dr-hint' }, t('usageIntro'))),
-          h('section', { className: 'dr-card' }, h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => {
-            ui.go('capabilities'); if (invalidNote) ui.update({ capability: modelKey(invalidNote) });
-          } }, t('capabilities'), icon('chevron'))),
-            h('p', { className: 'dr-hint' }, t('capabilitiesIntro')),
-            invalidNote ? h('p', { className: 'dr-hint dr-text-error' }, invalidNote.provider + ' / ' + invalidNote.model + ' · ' + t('descriptionInvalid')) : null,
-            conflicts ? h('p', { className: 'dr-hint dr-review' }, t('needsReview') + ': ' + conflicts) : null))),
+        !state.invalidSource ? h(PoolHome, props) : null,
         h('footer', { className: 'dr-footer' },
-          h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('advanced') }, t('advancedLink'), icon('chevron'))),
+          state.invalidSource ? null : h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('advanced') }, t('advancedLink'), icon('chevron'))),
           h('p', { className: 'dr-hint' }, t('routingScope')),
-          !pool ? h('p', { className: 'dr-hint' }, t('sessionToolHint')) : null,
+          state.invalidSource ? null : h('p', { className: 'dr-hint' }, t('sessionToolHint')),
           h('p', { className: 'dr-hint' }, t('authority')),
           h('p', { className: 'dr-hint' }, t('executionEvidence'))));
-    }
-    function UsagePage(props) {
-      const { editor, catalog, catalogState, ui, state, view, t } = props;
-      // Don't open another staged operation just before an outstanding save
-      // adopts its receipt and invalidates the draft underlying the prompt.
-      const draft = state.draft, token = editor.viewToken(), disabled = fieldsDisabled(state) || state.autosaveQueued;
-      const rows = modelUsage(draft), manual = draft.manualModels ?? [];
-      const preset = state.configSet.configs.find(row => row.id === state.configSet.activeConfigId);
-      const action = view.action?.token === token && view.action.draft === draft ? view.action : undefined;
-      const fresh = () => !disabled && !editor.getSnapshot().autosaveQueued && ui.getSnapshot() === view && editor.matchesView(token) && editor.draft === draft;
-      const begin = (kind, key) => {
-        if (fresh() && !(kind === 'add' && manual.length >= MAX_MANUAL)) ui.update({ action: { kind, key, token, draft, target: blankTarget() } });
-      };
-      const cancel = () => { if (ui.getSnapshot() === view) ui.update({ action: undefined }); };
-      const panel = () => {
-        const { target, kind, key } = action;
-        const duplicate = manual.some(item => targetKey(item) === targetKey(target));
-        const allowed = kind === 'remove' || targetComplete(target) && targetKey(target) !== key &&
-          catalog?.withEffort(target, effortKey(target.effort), t) && (kind !== 'add' || !duplicate && manual.length < MAX_MANUAL);
-        const confirm = () => {
-          if (!allowed || !fresh()) return;
-          if (kind !== 'remove' && (catalog.getSnapshot() !== catalogState || !catalog.withEffort(target, effortKey(target.effort), t))) return;
-          const changed = kind === 'add' ? editor.addManual(target) : editor.edit(next => {
-            if (kind === 'remove') next.manualModels = next.manualModels.filter(row => targetKey(row) !== key);
-            else replaceTarget(next, key, target);
-          });
-          if (changed) cancel();
-        };
-        return h('div', { className: 'dr-level', 'data-usage-action': kind },
-          h('p', { className: 'dr-hint' }, t(kind === 'replace' ? 'replaceHelp' : kind === 'remove' ? 'removeHelp' : 'manualHelp')),
-          kind === 'remove' ? null : h(TargetPicker, { ...props, staged: target, onStage: value => {
-            if (value && fresh()) ui.update({ action: { ...action, target: value } });
-          } }),
-          kind === 'add' && duplicate ? h('p', { className: 'dr-hint dr-text-error', role: 'alert' }, t('alreadyManual')) : null,
-          kind === 'replace' && duplicate && manual.some(row => targetKey(row) === key) ? h('p', { className: 'dr-hint' }, t('manualMerge')) : null,
-          h('div', { className: 'dr-sec-actions' },
-            h(Button, { label: t(kind === 'add' ? 'confirmAdd' : kind === 'replace' ? 'confirmReplace' : 'confirmDeleteConfig'),
-              variant: kind === 'remove' ? 'danger' : 'primary', disabled: disabled || !allowed, onClick: confirm }),
-            h(Button, { label: t('cancelDeleteConfig'), variant: 'sm', onClick: cancel })));
-      };
-      return h('div', { className: 'dr-page', 'data-router-view': 'usage' },
-        h(SubHead, { title: t('modelUsage'), desc: preset.name + ' · ' + t('usageIntro'), t, onBack: () => ui.go('main') }),
-        h(SaveStatus, { editor, state, t }),
-        h('section', { className: 'dr-card' },
-          h('div', { className: 'dr-sec-head' }, h('h3', { className: 'dr-sec-title' }, t('manual'), ' · ' + manual.length + '/' + MAX_MANUAL),
-            h(Button, { label: t('addManual'), iconName: 'plus', variant: 'sm', disabled: disabled || !!action || manual.length >= MAX_MANUAL,
-              onClick: () => { if (!action) begin('add'); } })),
-          h(CatalogPanel, { catalog, state: catalogState, blocked: disabled, t }),
-          action?.kind === 'add' ? panel() : h('p', { className: 'dr-hint' }, t('manualHelp'))),
-        !rows.length ? h('p', { className: 'dr-hint' }, t('usageEmpty')) : null,
-        rows.map(({ key, target, references, isDefault, manual }) => h('section', { key, className: 'dr-card', 'data-usage-target': key },
-          h('div', { className: 'dr-sec-head' }, h('h3', { className: 'dr-sec-title' }, routeLabel(target, t)),
-            h('div', { className: 'dr-sec-actions' }, isDefault ? h('span', { className: 'dr-tag dr-tag-strong' }, t('defaultBadge')) : null,
-              manual ? h('span', { className: 'dr-tag' }, t('manual')) : null)),
-          h(TargetHealth, { row: target, id: key, snapshot: catalogState, t }),
-          references.length ? h('ul', { className: 'dr-list-plain' }, references.map(({ role, index }) =>
-            h('li', { key: role.id + ':' + index }, h('button', { type: 'button', className: 'dr-link',
-              onClick: () => { if (ui.getSnapshot() === view && editor.matchesView(token, false) && editor.draft === draft) ui.openRole(role.id, preset.id, index, 'usage'); } },
-              [role.name || role.id, 'L' + (index + 1), role.levels[index].name].filter(Boolean).join(' · '), icon('chevron'))))) : null,
-          action?.key === key ? panel() : h('div', { className: 'dr-sec-actions' },
-            h(Button, { label: t('replace'), ariaLabel: t('replace') + ' · ' + routeLabel(target, t), variant: 'sm', disabled: disabled || !!action,
-              onClick: () => { if (!action) begin('replace', key); } }),
-            manual ? h(Button, { label: t('remove'), ariaLabel: t('remove') + ' · ' + routeLabel(target, t), variant: 'danger', disabled: disabled || !!action,
-              onClick: () => { if (!action) begin('remove', key); } }) : null))));
     }
     function CapabilitiesPage(props) {
       const { editor, catalog, catalogState, ui, state, view, t } = props;
@@ -2952,8 +2273,8 @@ window.__ModuleLoader__.load({
         if (!models.has(key)) models.set(key, { provider: row.provider, model: row.model });
         return key;
       };
-      for (const { target } of modelUsage(draft)) add(target);
-      for (const preset of state.configSet.configs) for (const { target } of modelUsage(preset)) {
+      for (const target of draft.pool.targets) add(target);
+      for (const preset of state.configSet.configs) for (const target of preset.pool.targets) {
         const key = add(target);
         if (!usage.has(key)) usage.set(key, new Set());
         usage.get(key).add(preset.name);
@@ -2967,7 +2288,6 @@ window.__ModuleLoader__.load({
       const target = models.get(key), existing = library.find(row => modelKey(row) === key);
       const atLimit = !existing && library.length >= MAX_CAPABILITIES;
       const description = existing?.description ?? '', invalid = !validDescription(description);
-      const unresolved = library.filter(needsReview);
       const invalidNotes = library.filter(row => !validDescription(row.description));
       const current = () => ui.getSnapshot() === view && editor.matchesView(token, false);
       const writable = () => !atLimit && current() && !fieldsDisabled(state) && editor.matchesView(token);
@@ -2980,8 +2300,8 @@ window.__ModuleLoader__.load({
           const index = rows.findIndex(row => modelKey(row) === key);
           if (index < 0) {
             if (text && rows.length < MAX_CAPABILITIES) rows.push({ ...target, description: text });
-          } else if (text === '' && rows[index].sources === undefined && !rows[index].generated && !editor.configSet.capabilities?.some(row => modelKey(row) === key)) {
-            // Undo a draft-only note without deleting a saved or archived row.
+          } else if (text === '' && !rows[index].generated && !editor.configSet.capabilities?.some(row => modelKey(row) === key)) {
+            // Undo a draft-only note without deleting a saved row.
             rows.splice(index, 1);
           } else rows[index].description = text;
         });
@@ -2989,14 +2309,11 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dr-page', 'data-router-view': 'capabilities' },
         h(SubHead, { title: t('capabilities'), desc: t('capabilitiesIntro'), t, onBack: () => ui.go('main') }),
         h(SaveStatus, { editor, state, t }),
-        draft.pool?.targets.some(row => isEnabled(row) && modelKey(row) === key) ? h('div', { className: 'dr-sec-actions' },
+        draft.pool.targets.some(row => isEnabled(row) && modelKey(row) === key) ? h('div', { className: 'dr-sec-actions' },
           h(Button, { label: t('poolDraft'), variant: 'sm', disabled: !state.canManageConfigs, onClick: () => openDrafts(props, key) })) : null,
         invalidNotes.length ? h('div', { role: 'alert', className: 'dr-banner', 'data-invalid-notes': true },
           h('p', { className: 'dr-hint dr-text-error' }, t('fixNote')),
           h('div', { className: 'dr-sec-actions' }, invalidNotes.map(row => h('button', { key: modelKey(row), type: 'button', className: 'dr-link',
-            onClick: () => select(modelKey(row)) }, label(row))))) : null,
-        unresolved.length ? h('div', { className: 'dr-banner' }, h('p', { className: 'dr-hint' }, t('sourceConflict')),
-          h('div', { className: 'dr-sec-actions' }, unresolved.map(row => h('button', { key: modelKey(row), type: 'button', className: 'dr-link',
             onClick: () => select(modelKey(row)) }, label(row))))) : null,
         h('section', { className: 'dr-card' },
           h('label', { className: 'dr-field' }, h('span', null, t('chooseModel')),
@@ -3020,15 +2337,8 @@ window.__ModuleLoader__.load({
                 delete row.generated; delete row.basis;
               });
             } })),
-          h('p', { className: 'dr-source' }, existing.generated),
-          existing.basis ? h('p', { className: 'dr-hint' }, t('poolBasis') + ': ' + existing.basis) : null) : null,
-        existing?.sources?.length ? h('section', { className: 'dr-card', 'data-archived-sources': true },
-          h('h3', { className: 'dr-sec-title' }, t('archivedNotes')),
-          h('p', { className: 'dr-hint' }, t('archiveHelp')),
-          differentNotes(existing) ? h('p', { className: 'dr-hint dr-review' }, t('differentNotes')) : null,
-          existing.sources.map(source => h('div', { className: 'dr-level', key: JSON.stringify([source.presetId, source.id]) },
-            h('p', { className: 'dr-row-meta' }, [source.presetName + ' (' + source.presetId + ')', source.name + ' (' + source.id + ')', source.effort ?? t('noEffortLabel')].join(' · ')),
-            h('p', { className: 'dr-source' }, source.description || t('emptyNote'))))) : null);
+          h('p', { className: 'dr-note' }, existing.generated),
+          existing.basis ? h('p', { className: 'dr-hint' }, t('poolBasis') + ': ' + existing.basis) : null) : null);
     }
     function PresetsPage(props) {
       const { editor, ui, t, state, view } = props;
@@ -3038,13 +2348,13 @@ window.__ModuleLoader__.load({
       const name = view.newName;
       const createReady = canManage && configSet.configs.length < 32 && editor.availableConfigName(name);
       const act = done => { if (done && ui.getSnapshot() === view) ui.update({ newName: '', renameId: undefined, renameName: '', deletion: undefined }); };
-      const create = copyCurrent => () => { if (createReady && editor.matchesView(viewToken)) Promise.resolve(editor.createConfig(name, copyCurrent)).then(act); };
+      const copy = () => { if (createReady && fresh()) Promise.resolve(editor.createConfig(name, true)).then(act); };
       const rename = (value, id) => {
         if (!editor.matchesView(viewToken) || ui.getSnapshot().renameId !== id) return;
         ui.update({ renameName: value });
         editor.scheduleRename(value, id);
       };
-      // A preset id may be reused. Bind the prompt and the eventual click to
+      // A pool id may be reused. Bind the prompt and the eventual click to
       // both named rows and to the originating connection and host revision.
       const activeRow = configSet.configs.find(row => row.id === configSet.activeConfigId);
       const identity = row => stable([viewToken, activeRow, row]);
@@ -3056,7 +2366,6 @@ window.__ModuleLoader__.load({
       const beginRename = row => () => { if (fresh()) ui.update({ renameId: row.id, renameName: row.name, deletion: undefined }); };
       const rows = configSet.configs.map(row => {
         const active = row.id === configSet.activeConfigId;
-        const defaultName = row.defaultModel && routeLabel(row.defaultModel, t);
         let actions;
         if (active && view.renameId === row.id) {
           actions = h('div', { className: 'dr-rename' },
@@ -3080,7 +2389,7 @@ window.__ModuleLoader__.load({
             h(Button, { label: t('cancelDeleteConfig'), variant: 'sm', onClick: () => { if (ui.getSnapshot() === view) ui.update({ deletion: undefined }); } }));
         } else {
           actions = h('div', { className: 'dr-preset-actions' },
-            active ? null : h(Button, { label: t('switchConfig'), variant: 'sm', disabled: !canManage, onClick: switchTo(row.id) }),
+            active ? null : h(Button, { label: t('switchConfig'), ariaLabel: t('switchConfig') + ' ' + row.name, variant: 'sm', disabled: !canManage, onClick: switchTo(row.id) }),
             active ? h(Button, { label: t('renameConfig'), variant: 'sm', disabled: !canManage, onClick: beginRename(row) }) : null,
             active || configSet.configs.length <= 1 ? null : h(Button, { label: t('deleteConfig'), ariaLabel: t('deleteConfig') + ' ' + row.name, variant: 'sm', disabled: !canManage,
               onClick: () => { if (fresh()) ui.update({ deletion: identity(row), renameId: undefined }); } }));
@@ -3088,7 +2397,7 @@ window.__ModuleLoader__.load({
         return h('div', { key: row.id, className: 'dr-preset-row', 'data-preset-row': row.id },
           h('div', { className: 'dr-preset-info' },
             h('span', { className: 'dr-preset-name' }, row.name, active ? h('span', { className: 'dr-tag dr-tag-strong' }, t('configActiveBadge')) : null),
-            h('span', { className: 'dr-preset-meta' }, modelUsage(row).length + ' ' + t('modelsUnit') + ' · ' + (row.pool ? t('poolName') : defaultName ? t('defaultBadge') + ' ' + defaultName : t('noDefault')))),
+            h('span', { className: 'dr-preset-meta' }, row.pool.targets.length + ' ' + t('modelsUnit') + ' · ' + t('preference_' + row.pool.preference))),
           actions);
       });
       return h('div', { className: 'dr-page', 'data-router-view': 'presets', 'data-config-sets': true },
@@ -3096,16 +2405,15 @@ window.__ModuleLoader__.load({
         h(SaveStatus, { editor, state, t }),
         canManage ? null : h('p', { role: 'status', className: 'dr-banner' }, t('configSetProtected')),
         h(PoolEntry, props),
-        h('section', { className: 'dr-card' },
+        editor.checked.source?.ui ? h('section', { className: 'dr-card' },
           h('h3', { className: 'dr-sec-title' }, t('configName')),
           h('div', { className: 'dr-create' },
             h('input', { className: 'dr-input', 'aria-label': t('configName'), placeholder: t('configNameHint'), value: name, maxLength: 120, disabled: !canManage,
               onCompositionStart: () => { if (editor.matchesView(viewToken)) editor.setComposing(true); }, onCompositionEnd: () => { if (editor.matchesView(viewToken)) editor.setComposing(false); },
               onChange: event => ui.update({ newName: event.target.value }) }),
-            h(Button, { label: t(activeRow.pool ? 'poolNewClassic' : 'newConfig'), disabled: !createReady || !!activeRow.pool && configSet.enabled, onClick: create(false) }),
-            h(Button, { label: t('copyConfig'), disabled: !createReady, onClick: create(true) })),
-          h('p', { className: 'dr-hint' }, t(activeRow.pool ? 'poolCopyHelp' : 'configSetLimit')),
-          name && !editor.availableConfigName(name) ? h('p', { role: 'status', className: 'dr-hint' }, t('invalidConfigName')) : null),
+            h(Button, { label: t('copyConfig'), disabled: !createReady, onClick: copy })),
+          h('p', { className: 'dr-hint' }, t('poolCopyHelp')),
+          name && !editor.availableConfigName(name) ? h('p', { role: 'status', className: 'dr-hint' }, t('invalidConfigName')) : null) : null,
         h('div', { className: 'dr-list' }, rows));
     }
     function AdvancedPage({ editor, ui, t, state }) {
@@ -3128,18 +2436,14 @@ window.__ModuleLoader__.load({
       const view = React.useSyncExternalStore(ui.subscribe, ui.getSnapshot, ui.getSnapshot);
       const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
       const root = React.useRef(null);
-      React.useEffect(() => { if (view.role?.focusIndex === undefined) root.current?.scrollIntoView?.({ block: 'start' }); }, [view.view]);
+      React.useEffect(() => { root.current?.scrollIntoView?.({ block: 'start' }); }, [view.view]);
       React.useEffect(() => () => { if (ui.getSnapshot().poolAction) ui.go('main'); }, [ui]);
       const shared = { editor, catalog, catalogState, ui, t, state, view };
       const activeStage = view.poolAction?.token === editor.viewToken() && view.poolAction.draft === state.draft && !state.connectionReset;
-      const role = view.view === 'role' && !state.invalidSource && view.role?.presetId === state.configSet.activeConfigId &&
-        state.draft.roles?.find(item => item.id === view.role.id);
       const page = state.invalidSource ? h(MainPage, shared)
-        : role ? h(RolePage, { ...shared, role })
         : activeStage && view.view === 'pool-create' ? h(PoolCreatePage, shared)
         : activeStage && view.view === 'pool-drafts' ? h(DraftsPage, shared)
         : activeStage && view.view === 'pool-history' ? h(PoolHistory, shared)
-        : view.view === 'usage' && !state.draft.pool ? h(UsagePage, shared)
         : view.view === 'capabilities' ? h(CapabilitiesPage, shared)
         : view.view === 'presets' ? h(PresetsPage, shared)
         : view.view === 'advanced' ? h(AdvancedPage, shared)
@@ -3177,10 +2481,21 @@ window.__ModuleLoader__.load({
       return h('span', { role: 'timer', className: 'dr-hint' }, t('chatRemaining') + ' ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'));
     }
     function ReviewDiff({ preview, t }) {
-      const { changes, target, migration } = preview, { routing, createPool } = changes;
-      const summary = item => reviewText(item.name) + ' (' + item.id + ') · ' + t(item.enabled ? 'chatOn' : 'chatOff');
-      const pool = createPool?.preset.pool ?? (routing?.after.mode === 'pool' ? routing.after : null);
-      const targets = (pool?.targets ?? routing?.after.targets ?? []).filter(row => row.enabled !== false);
+      const { changes, target } = preview, { routing, createPool } = changes;
+      const label = item => reviewText(item.name) + ' (' + item.id + ')';
+      const summary = item => label(item) + ' · ' + t(item.enabled ? 'chatOn' : 'chatOff');
+      // An inactive pool can be created or edited together with a switch on another pool.
+      const separate = routing && routing.after.id !== target.id;
+      const poolInfo = pool => {
+        const targets = pool.targets.filter(isEnabled);
+        return h(React.Fragment, null,
+          h('p', null, [t('chatEnabled') + ': ' + targets.length, t('preference_' + pool.preference),
+            t(pool.experience ? 'poolExperienceOn' : 'poolExperienceOff'),
+            ...(pool.experience ? [t('poolDays') + ': ' + pool.retentionDays] : [])].join(' · ')),
+          pool.instruction ? h('p', null, t('poolInstruction') + ': ', reviewText(pool.instruction)) : null,
+          targets.length ? h('ul', null, targets.map(row => h('li', { key: targetKey(row) },
+            h('bdi', null, reviewText(row.provider + ' / ' + row.model + ' · ' + (row.effort ?? t('noEffortLabel'))))))) : null);
+      };
       const extra = Object.keys(changes).filter(key => key !== 'createPool' && key !== 'routing');
       const grants = (preview.grants ?? []).map(item => {
         // Creation and routing are shown in the title and before/after row.
@@ -3189,19 +2504,18 @@ window.__ModuleLoader__.load({
         if (item.kind === 'retention') return t('chatExtend') + ': ' + item.before + ' → ' + item.after;
       }).filter(Boolean);
       return h('div', { className: 'dr-chat-body', tabIndex: 0, role: 'region', 'aria-label': t('chatDetails') },
-        h('strong', null, routing ? summary(routing.before) + ' → ' + summary(routing.after) : reviewText(target.name) + ' (' + target.id + ')'),
-        grants.length ? h('p', null, grants.join(' · ')) : null,
-        createPool ? h('p', { className: 'dr-hint' }, createPool.sourceIds.length ? t('chatKeep') + ': ' + createPool.sourceIds.join(', ') : t('chatBlank')) : null,
-        migration ? h('p', { className: 'dr-hint' }, t('chatMigrate') + ' · v' + migration.toSchemaVersion) : null,
-        pool || routing ? h('p', null, [t('chatEnabled') + ': ' + targets.length,
-          ...(pool ? [t('preference_' + pool.preference), t(pool.experience ? 'poolExperienceOn' : 'poolExperienceOff'),
-            ...(pool.experience ? [t('poolDays') + ': ' + pool.retentionDays] : [])] : [])].join(' · ')) : null,
-        pool?.instruction ? h('p', null, t('poolInstruction') + ': ', reviewText(pool.instruction)) : null,
+        routing ? h('strong', null, summary(routing.before) + ' → ' + summary(routing.after)) : null,
+        h('div', { 'data-review-target': target.id },
+          !routing || separate ? h('strong', null, t(createPool ? 'chatNewPool' : 'chatEditedPool') + ': ' + label(target)) : null,
+          grants.length ? h('p', null, grants.join(' · ')) : null,
+          createPool ? h('p', { className: 'dr-hint' }, createPool.sourceIds.length ? t('chatKeep') + ': ' + createPool.sourceIds.join(', ') : t('chatBlank')) : null,
+          createPool && (!routing || separate) ? poolInfo(createPool.preset.pool) : null),
+        routing ? h('div', { 'data-review-routing': routing.after.id },
+          separate ? h('strong', null, t('chatRoutingPool') + ': ' + label(routing.after)) : null,
+          poolInfo(routing.after)) : null,
         extra.length ? h('p', null, t('chatMore') + ': ' + extra.join(', ')) : null,
         h('details', { open: extra.length > 0 }, h('summary', null, t('chatDetails')),
-          h('pre', null, reviewText(JSON.stringify({ ...changes, ...(migration ? { migration } : {}) }, null, 2)))),
-        targets.length ? h('ul', null, targets.map(row => h('li', { key: targetKey(row) },
-          h('bdi', null, reviewText(row.provider + ' / ' + row.model + ' · ' + (row.effort ?? t('noEffortLabel'))))))) : null);
+          h('pre', null, reviewText(JSON.stringify(changes, null, 2)))));
     }
 
     // A projection merely wakes the current session. Fetch the immutable
@@ -3278,8 +2592,8 @@ window.__ModuleLoader__.load({
       if (!current && !note) return null;
       const preview = current ? view.data?.preview : undefined;
       const creating = preview?.changes.createPool, routing = preview?.changes.routing;
-      const activate = routing && routing.before.id !== routing.after.id;
-      const title = creating ? t(activate ? 'chatCreate' : 'chatCopy') : t('chatTitle');
+      const activate = routing && (creating ? routing.after.id === creating.preset.id : routing.before.id !== routing.after.id);
+      const title = creating && activate ? t('chatCreate') : creating && !routing ? t('chatCopy') : t('chatTitle');
       return h('div', { className: 'dr-root dr-pool' }, h('style', null, STYLE),
         h('section', { className: 'dr-card dr-chat-card dr-pool-entry', 'aria-label': t('chatTitle') },
           note ? h('div', { className: 'dr-head-top' }, h('span', { role: 'status' }, t(note)),
@@ -3353,7 +2667,7 @@ window.__ModuleLoader__.load({
       }, props => typeof props.useProjection === 'function' ? h(ReviewDock, { ...props, ctx, t, key: props.sessionId }) : null)), 'delegation-router: owner settings review');
     }
     return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote:settings', 'remote:models'], apply,
-      catalogRemoteDescriptors, reviewMessage, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, effortKey,
+      catalogRemoteDescriptors, reviewMessage, ReviewDiff, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, effortKey,
       emptyDraft, projectConfigSet, configSetFrom,
       normalizeAckUi, validDraft, RouterView, RouterSettings, RouterIcon, dictionaries: { zh, en } };
   }

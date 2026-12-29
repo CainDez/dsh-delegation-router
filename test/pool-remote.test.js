@@ -16,11 +16,10 @@ class RpcError extends Error {
 
 function harness() {
   const counters = {lists:0, resolved:[], prepared:0, streamed:0, managed:[], settings:0};
-  const source = (id, description) => ({presetId:'old', presetName:'Old', id, name:'A', effort:'high', description});
   const ui = {schemaVersion:8, activeConfigId:'work', enabled:true, configs:[
     {id:'work',name:'Work',pool:{preference:'balanced',experience:true,targets:[{...low,note:'PRIVATE',cost:'low'},high,{...disabled,enabled:false},generator]}},
-    {id:'old',name:'Old',defaultModel:low}
-  ],capabilities:[{provider:low.provider,model:low.model,description:'',sources:[source('a','Old text'),source('b','Other text')]}]};
+    {id:'old',name:'Other',pool:{preference:'balanced',targets:[low]}}
+  ],capabilities:[{provider:low.provider,model:low.model,description:'PRIVATE',generated:'PRIVATE'}]};
   const form = {ns:'router', revision:7, applies:'live', value:{ui},user:{ui}};
   const state = {principal:'owner', live:ui, listed:[low.model,generator.model], allowed:[{provider:generator.provider,model:generator.model}], records:[]};
   const services = {
@@ -41,7 +40,7 @@ function harness() {
       await state.onPrepare?.();
       return {config, stream:async function* (options) {
         counters.streamed++;
-        assert.doesNotMatch(JSON.stringify(options.messages),/PRIVATE|private-|Old text|Other text/);
+        assert.doesNotMatch(JSON.stringify(options.messages),/PRIVATE|private-/);
         assert.ok(!signal.aborted);
         yield {type:'block-end',index:0,block:{type:'text',text:'[["m1","extract"]]'}};
         yield {type:'finish',reason:{kind:'stop'}};
@@ -89,7 +88,7 @@ test('owner-only suggestions are read-only, separate by effort, exclude non-evid
   state.records = [low,low,high,disabled].map(row => ({...row,outcome:'partial'}));
   state.records.push({...low,outcome:'insufficient',disabled:true},{...low,outcome:'environment'},{...low,outcome:'unknown'});
   const result = await run({action:'summary'});
-  assert.deepEqual(result.suggestions,[{kind:'conflict',...low},{kind:'cost',...high},{kind:'missing',...generator},{kind:'cost',...generator}]);
+  assert.deepEqual(result.suggestions,[{kind:'cost',...high},{kind:'missing',...generator},{kind:'cost',...generator}]);
   state.records.push({...low,outcome:'insufficient'});
   assert.deepEqual((await run({action:'summary'})).suggestions.filter(item => item.kind==='review'),[{kind:'review',...low,count:3}]);
   host.poolTools.store = () => { throw Error('PRIVATE'); };

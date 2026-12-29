@@ -22,17 +22,16 @@ for (const name of ['tools','subagent','typert-protocol']) {
 }
 for (const path of Object.values(pkg.exports).filter(path => !path.includes('*'))) assert.ok(existsSync(resolve(root, path)), 'Missing export: ' + path);
 for (const name of ['zh', 'zh-CN', 'en', 'en-US']) JSON.parse(read('locale/' + name + '.json'));
-const sample = JSON.parse(read('examples/candidates.json'));
-assert.equal(sample.ui.schemaVersion, 7, 'Example must use direct role targets');
-compilePluginConfig(sample);
-compilePluginConfig({ ui: { ...sample.ui, enabled: true } });
-assert.equal(sample.ui.enabled, false, 'Example must stay opt-in');
+const empty = compilePluginConfig({}).policy;
+assert.equal(empty.enabled, false);
+assert.deepEqual(empty.pool.targets, []);
 const pool = JSON.parse(read('examples/pool.json'));
 assert.equal(pool.ui.schemaVersion, 8);
 assert.equal(compilePluginConfig(pool).policy.enabled, false);
+assert.equal(pool.ui.enabled, false, 'The example must stay opt-in');
 const active = compilePluginConfig({ui:{...pool.ui,enabled:true}}).policy;
 assert.equal(active.pool.experience, false);
-assert.equal(active.defaultModel, undefined);
+assert.ok(!('defaultModel' in active) && !('roles' in active) && !('manualModels' in active));
 assert.deepEqual(active.pool.targets.filter(row=>row.enabled).map(row=>row.effort),['low','high']);
 assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-remotes'));
 const client = read('client.js');
@@ -41,4 +40,4 @@ assert.ok(client.includes('this.ctx.remote.models.catalog()'));
 assert.ok(!client.includes('remote.session.modelCatalog'));
 assert.ok(client.includes('window.__ModuleLoader__.load'));
 assert.ok(client.includes("'dsh-delegation-router#delegation-router'"));
-console.log('Syntax, exports, locales, classic and pool samples, and native client bindings verified.');
+console.log('Syntax, exports, locales, model pool sample, and native client bindings verified.');

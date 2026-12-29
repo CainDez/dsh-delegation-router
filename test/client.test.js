@@ -1,5 +1,4 @@
-import { role, singlePreset, target } from './direct-fixture.js';
-import { singlePreset as legacyPreset } from './preset-fixture.js';
+import { singlePool, target } from './pool-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -20,12 +19,12 @@ assert.equal(definition.id, 'dsh-delegation-router');
 const plugin = definition.factory(name => { assert.equal(name, 'react'); return React; });
 const copy = value => JSON.parse(JSON.stringify(value));
 const t = key => plugin.dictionaries.zh[key] ?? key;
-const stored = extra => ({ ...copy(plugin.emptyDraft()), defaultModel: target('m', 'low'),
-  manualModels: [target('m', 'high'), target('extra')], roles: [role('Review', target('m', 'low'))],
+const stored = extra => ({ ...copy(plugin.emptyDraft()),
+  pool: { preference: 'balanced', instruction: 'Detailed', targets: [target('m', 'low'), target('m', 'high'), target('extra')] },
   capabilities: [{ provider: 'p', model: 'm', description: 'Detailed analysis' }], ...extra });
-const currentDraft = () => stored({ roles: [role('Fast', target('m', 'low'))] });
+const currentDraft = (instruction = 'Fast') => { const draft = stored(); draft.pool.instruction = instruction; return draft; };
 const seed = editor => editor.edit(next => Object.assign(next, copy(stored())));
-const wire = draft => singlePreset(draft, t('initialConfig'));
+const wire = draft => singlePool(draft, t('initialConfig'));
 function host(options = {}) {
   let snapshot = { status: 'ready', writable: true, revision: 2, value: { ui: wire(currentDraft()) }, user: {}, ...options };
   const subscribers = new Set(); const events = new Map(); const mutations = []; const disposers = [], registrations = [], dictionaries = [];
@@ -100,12 +99,11 @@ test('actual module registers the settings section, its icon and both exact conf
   h.dispose(); assert.equal(h.subscribers.size, 0); assert.equal(h.registrations.length, 0); assert.equal(h.dictionaries.length, 0); assert.equal(h.events.size, 0);
 });
 
-test('direct model editing changes only the detached draft and never enables routing', () => {
+test('pool target editing changes only the detached draft and never enables routing', () => {
   const h = host(), before = copy(h.current().value); seed(h.editor);
   const draft = h.editor.getSnapshot().draft;
-  assert.equal(draft.enabled, false); assert.equal(Object.hasOwn(draft, 'teams'), false);
-  assert.equal(draft.defaultModel.effort, 'low');
-  assert.deepEqual(Array.from(draft.manualModels, item => item.effort), ['high', null]);
+  assert.equal(draft.enabled, false); assert.equal(draft.pool.preference, 'balanced');
+  assert.deepEqual(Array.from(draft.pool.targets, item => item.effort), ['low', 'high', null]);
   assert.deepEqual(copy(h.current().value), before); assert.equal(h.mutations.length, 0); assert.equal(h.editor.getSnapshot().dirty, true); h.dispose();
 });
 
@@ -119,22 +117,22 @@ test('save sends one set-ui transaction and fixed revision, then waits for mirro
 });
 
 test('local and server revision conflicts adopt host settings without resubmitting edits', async () => {
-  const h = host(); h.editor.edit(draft => { draft.roles[0].name = 'Local edit'; });
+  const h = host(); h.editor.edit(draft => { draft.pool.instruction = 'Local edit'; });
   h.change({ revision: 3 }); assert.equal(await h.editor.save(), false); assert.equal(h.mutations.length, 0);
   let state = h.editor.getSnapshot();
   assert.equal(state.error, t('conflict')); assert.equal(state.conflicted, false); assert.equal(state.dirty, false);
-  assert.equal(state.draft.roles[0].name, 'Fast');
-  h.editor.edit(draft => { draft.roles[0].name = 'Second local edit'; });
+  assert.equal(state.draft.pool.instruction, 'Fast');
+  h.editor.edit(draft => { draft.pool.instruction = 'Second local edit'; });
   let attempts = 0;
   h.ctx.remote.settings.mutate = async () => {
     attempts++;
-    const latest = stored({ roles: [role('Other page', target('m', 'low'))] });
+    const latest = currentDraft('Other page');
     h.queue({ revision: 4, status: 'ready', writable: true, value: { ui: wire(latest) }, user: { ui: wire(latest) } });
     return { ok: false, error: { code: 'settings/conflict', message: 'expected revision 3, found 4' } };
   };
   assert.equal(await h.editor.save(), false); state = h.editor.getSnapshot();
   assert.equal(state.error, t('conflict')); assert.equal(state.dirty, false); assert.equal(state.conflicted, false);
-  assert.equal(state.draft.roles[0].name, 'Other page'); assert.equal(attempts, 1); h.dispose();
+  assert.equal(state.draft.pool.instruction, 'Other page'); assert.equal(attempts, 1); h.dispose();
 });
 
 test('host schema and busy refusal original messages survive with all edits intact', async () => {
@@ -150,10 +148,10 @@ test('host schema and busy refusal original messages survive with all edits inta
 test('after a refused edit, restoring the effective value clears pending work without a write', async () => {
   const h = host(); let attempts = 0;
   h.ctx.remote.settings.mutate = async () => { attempts++; return { ok: false, error: { code: 'settings/rejected', message: 'Busy' } }; };
-  h.editor.edit(next => { next.roles[0].name = 'Not saved'; });
+  h.editor.edit(next => { next.pool.instruction = 'Not saved'; });
   assert.equal(await h.editor.save(), false); assert.equal(attempts, 1);
   assert.equal(h.editor.getSnapshot().dirty, true);
-  h.editor.edit(next => { next.roles[0].name = 'Fast'; });
+  h.editor.edit(next => { next.pool.instruction = 'Fast'; });
   assert.equal(h.editor.getSnapshot().dirty, false);
   assert.equal(h.editor.getSnapshot().error, ''); assert.equal(h.editor.getSnapshot().canManageConfigs, true);
   assert.equal(await h.editor.save(), false); assert.equal(attempts, 1); h.dispose();
@@ -174,7 +172,7 @@ test('invalid sources stay read-only without overwriting', async () => {
     { ui: { ...wire(stored()), teams: { enabled: false } } },
     { ui: { ...wire(stored()), defaultPreset: 'fast' } },
     { ui: { ...wire(stored()), limits: { maxPendingStarts: 1, unknown: 2 } } },
-    { ui: wire(stored({ defaultModel: { ...target('m', 'low'), retained: 'unknown key' } })) },
+    { ui: wire(stored({ pool: { preference: 'balanced', targets: [{ ...target('m', 'low'), retained: 'unknown key' }] } })) },
     { ui: {} },
     { ui: null },
     { policy: stored() },
@@ -214,7 +212,7 @@ test('late save settlement after dispose cannot publish or mutate another profil
 test('schema-default-filled effective settings acknowledge the exact raw user write', async () => {
   const raw = wire(currentDraft()); delete raw.capabilities;
   const h = host({ value: { ui: raw } });
-  h.editor.edit(draft => { draft.roles[0].name = 'Changed'; delete draft.limits; });
+  h.editor.edit(draft => { draft.pool.instruction = 'Changed'; delete draft.limits; });
   const desired = wire({ ...copy(h.editor.getSnapshot().draft), capabilities: undefined });
   h.ctx.remote.settings.mutate = async (_ns, ops) => {
     assert.deepEqual(copy(ops[0].value), desired);
@@ -232,9 +230,9 @@ test('higher-layer effective overrides are saved but not live and cannot overwri
   for (const [validEffective, override] of [
     [true, value => { value.ui.enabled = true; }],
     [false, value => { value.ui.schemaVersion = 2; }],
-    [true, value => { value.ui.configs[0].manualModels.push(target('higher-model')); }],
-    [true, value => { value.ui.configs[0].defaultModel.effort = 'high'; }],
-    [false, value => { value.ui.configs[0].defaultModel.extra = []; }],
+    [true, value => { value.ui.configs[0].pool.targets.push(target('higher-model')); }],
+    [true, value => { value.ui.configs[0].pool.targets[0].effort = 'medium'; }],
+    [false, value => { value.ui.configs[0].pool.targets[0].extra = []; }],
     [false, value => { value.ui.extra = false; }]
   ]) {
     const h = host(); seed(h.editor); const desired = copy(h.editor.getSnapshot().draft);
@@ -249,7 +247,7 @@ test('higher-layer effective overrides are saved but not live and cannot overwri
     else assert.deepEqual(copy(state.draft), desired); // an invalid effective source is not projected into draft fields
     assert.equal(state.dirty, false);
     assert.equal(state.invalidSource, true);
-    assert.equal(h.editor.edit(next => { next.roles[0].name = 'Overwriting edit'; }), false);
+    assert.equal(h.editor.edit(next => { next.pool.instruction = 'Overwriting edit'; }), false);
     assert.ok(settings(h).includes(t('savedButNotLive')));
     h.dispose();
   }
@@ -272,8 +270,8 @@ test('failed reload retains draft and uncertain write fence until raw and effect
 });
 
 test('raw invalid user sources cannot be silently overwritten through a valid effective layer', async () => {
-  const legacyBroken = legacyPreset({ candidates: [{ id: 'one', name: 'Legacy example', ...target('m') }], defaultCandidateId: 'missing' });
-  for (const user of [{ ui: { schemaVersion: 0 } }, { ui: legacyBroken }, { policy: stored() }, { ui: wire(stored()), policy: {} }]) {
+  const missingPool = wire(stored()); delete missingPool.configs[0].pool;
+  for (const user of [{ ui: { schemaVersion: 0 } }, { ui: missingPool }, { policy: stored() }, { ui: wire(stored()), policy: {} }]) {
     const h = host({ user, value: { ui: wire(stored()) } });
     assert.equal(h.editor.getSnapshot().invalidSource, true);
     assert.equal(h.editor.edit(next => { next.enabled = true; }), false);
@@ -343,7 +341,7 @@ test('host refusal diagnostic survives a subsequent refresh failure', async () =
 
 test('connection reset fences late acknowledgments even when the new host revision collides', async () => {
   const h = host(), editor = h.editor;
-  editor.edit(next => { next.roles[0].name = 'Old connection'; });
+  editor.edit(next => { next.pool.instruction = 'Old connection'; });
   const draft = copy(editor.getSnapshot().draft); let releaseWrite, releaseRead;
   const held = { status: 'ready', view: {} }; let mirror = held;
   editor.mirror.getSnapshot = () => mirror;
@@ -361,7 +359,7 @@ test('connection reset fences late acknowledgments even when the new host revisi
   h.change({ revision: 2, user: {}, value: { ui: wire(currentDraft()) } });
   const ready = editor.getSnapshot();
   assert.equal(ready.connectionReset, false); assert.equal(ready.dirty, false); assert.equal(ready.saved, false);
-  assert.equal(ready.error, t('connectionChangesNotConfirmed')); assert.equal(ready.draft.roles[0].name, 'Fast');
+  assert.equal(ready.error, t('connectionChangesNotConfirmed')); assert.equal(ready.draft.pool.instruction, 'Fast');
   h.dispose();
 });
 
@@ -378,27 +376,26 @@ test('a background read from before a connection reset cannot verify the new edi
   assert.equal(h.editor.getSnapshot().saved, false); assert.equal(h.editor.getSnapshot().connectionReset, false); h.dispose();
 });
 
-test('an unfinished manual choice does not reach autosave or silently choose a default', async () => {
+test('a staged target cannot affect autosave until its effort is chosen and the addition is confirmed', async () => {
   const h = host({ value: { ui: wire(plugin.emptyDraft()) } }), ui = new plugin.RouterView(), catalog = new plugin.ModelCatalog(h.ctx);
   const nodes = () => flatten(plugin.RouterSettings({ editor: h.editor, catalog, ui, t }));
   const button = key => nodes().find(node => node?.type === 'button' && node.props.children.includes(t(key)));
   const field = key => nodes().find(node => node?.type === 'select' && node.props['aria-label'] === t(key));
   catalog.publish({ status: 'ready', groups: [{ id: 'p', name: 'P', models: [{ id: 'm', reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }], failures: [] });
-  ui.go('usage'); button('addManual').props.onClick();
   assert.equal(field('chooseModel').props.value, '');
-  assert.equal(button('confirmAdd').props.disabled, true);
+  assert.equal(button('poolAdd').props.disabled, true);
   field('chooseModel').props.onChange({ target: { value: plugin.modelKey(target('m')) } });
   assert.equal(field('effort').props.value, '');
-  assert.equal(button('confirmAdd').props.disabled, true);
-  assert.deepEqual(copy(h.editor.getSnapshot().draft.manualModels), []);
-  assert.equal(h.editor.getSnapshot().draft.defaultModel, undefined);
+  assert.equal(button('poolAdd').props.disabled, true);
+  assert.deepEqual(copy(h.editor.getSnapshot().draft.pool.targets), []);
+  assert.equal(h.editor.getSnapshot().draft.enabled, false);
   assert.equal(h.editor.getSnapshot().dirty, false); assert.equal(h.mutations.length, 0);
   field('effort').props.onChange({ target: { value: plugin.effortKey('high') } });
-  button('confirmAdd').props.onClick();
-  assert.deepEqual(copy(h.editor.getSnapshot().draft.manualModels), [target('m', 'high')]);
-  assert.equal(h.editor.getSnapshot().draft.defaultModel, undefined);
+  button('poolAdd').props.onClick();
+  assert.deepEqual(copy(h.editor.getSnapshot().draft.pool.targets), [target('m', 'high')]);
+  assert.equal(h.editor.getSnapshot().draft.enabled, false);
   assert.equal(await h.editor.save(), true);
-  assert.deepEqual(h.current().user.ui.configs[0].manualModels, [target('m', 'high')]);
+  assert.deepEqual(h.current().user.ui.configs[0].pool.targets, [target('m', 'high')]);
   assert.equal(h.mutations.length, 1); catalog.dispose(); h.dispose();
 });
 
@@ -419,29 +416,28 @@ test('all four metadata locales identify ui as the single configuration entry', 
   assert.deepEqual(locales.zh, locales['zh-CN']); assert.deepEqual(locales.en, locales['en-US']);
 });
 
-test('overview exposes direct default, native role fields and separate shared capabilities', async () => {
+test('pool overview edits the pool instruction and shared capabilities independently', async () => {
   const h = host(), ui = new plugin.RouterView(), list = settings(h, ui);
-  for (const key of ['activeConfig', 'defaultModel', 'advancedLink', 'modelUsage', 'capabilities', 'executionEvidence']) assert.ok(list.includes(t(key)), key);
-  assert.equal(list.some(node => node?.props?.['data-candidate']), false);
+  for (const key of ['activeConfig', 'poolName', 'advancedLink', 'poolModels', 'capabilities', 'executionEvidence']) assert.ok(list.includes(t(key)), key);
+  assert.equal(list.filter(node => node?.props?.['data-pool-model']).length, 2);
+  assert.equal(list.filter(node => node?.props?.['data-pool-target']).length, 3);
+  assert.equal(list.some(node => node?.props?.['data-classic-editor'] || node?.props?.['data-role-id'] || node?.props?.['data-default-model']), false);
   const picker = list.find(node => node?.type === 'select' && node.props['aria-label'] === t('chooseModel'));
-  assert.equal(picker.props.value, plugin.modelKey(target('m')));
-  assert.equal(picker.props.disabled, true);
+  assert.equal(picker.props.value, ''); assert.equal(picker.props.disabled, true);
   const effort = list.find(node => node?.type === 'select' && node.props['aria-label'] === t('effort'));
   assert.equal(effort.props.disabled, true);
-  list.find(node => node?.props?.['data-role-id'] === 'review').props.onClick();
-  const nodes = settings(h, ui);
-  assert.equal(nodes.some(node => node?.props?.['data-lane'] || node?.type === 'fieldset' || node?.props?.style !== undefined), false);
-  const name = nodes.find(node => node?.type === 'input' && node.props['aria-label'] === t('roleName'));
-  assert.equal(name.props.maxLength, 120);
-  name.props.onChange({ target: { value: 'Edited name' } }); assert.equal(h.editor.getSnapshot().draft.roles[0].name, 'Edited name');
-  ui.go('capabilities');
+  const instruction = list.find(node => node?.type === 'input' && node.props['aria-label'] === t('poolInstruction'));
+  assert.equal(instruction.props.maxLength, 500);
+  instruction.props.onChange({ target: { value: 'Edited instruction' } });
+  assert.equal(h.editor.getSnapshot().draft.pool.instruction, 'Edited instruction');
+  settings(h, ui).find(node => node?.type === 'button' && node.props['aria-label'] === t('description') + ' · p / m').props.onClick();
   const description = settings(h, ui).find(node => node?.type === 'textarea' && node.props['aria-label'] === t('description') + ' · p / m');
   assert.equal(description.props.maxLength, 1000);
   description.props.onChange({ target: { value: 'Edited description' } });
   assert.equal(h.editor.getSnapshot().draft.capabilities[0].description, 'Edited description');
   assert.equal(await h.editor.save(), true);
   assert.equal(h.current().user.ui.capabilities[0].description, 'Edited description');
-  assert.deepEqual(h.current().user.ui.configs[0].defaultModel, target('m', 'low')); h.dispose();
+  assert.deepEqual(h.current().user.ui.configs[0].pool, currentDraft('Edited instruction').pool); h.dispose();
 });
 
 test('brief evidence warning leaves quotas audit and ordinary save behavior intact', async () => {
@@ -472,23 +468,22 @@ test('fresh profiles start from an explicitly empty draft', () => {
   for (const value of [undefined, {}, { ui: wire(plugin.emptyDraft()) }]) {
     const h = host(value === undefined ? { value: undefined } : { value }), state = h.editor.getSnapshot();
     assert.deepEqual(copy(state.draft), copy(plugin.emptyDraft()));
-    assert.equal(state.draft.enabled, false); assert.equal(state.draft.defaultModel, undefined);
+    assert.equal(state.draft.enabled, false); assert.deepEqual(copy(state.draft.pool), { targets: [], preference: 'balanced' });
     assert.equal(state.invalidSource, false); assert.equal(state.dirty, false); assert.equal(h.mutations.length, 0); h.dispose();
   }
 });
 
-test('explicit empty and fixed manual targets and default selections are preserved', () => {
+test('empty, enabled and excluded pool combinations are preserved without filling in raw defaults', () => {
   const fixed = target('fixed', 'custom');
   for (const raw of [
-    { enabled: false, manualModels: [] },
-    { enabled: false, manualModels: [fixed] },
-    { enabled: true, manualModels: [target('extra')], defaultModel: fixed }
+    { enabled: false, pool: { targets: [], preference: 'balanced' } },
+    { enabled: false, pool: { targets: [{ ...fixed, enabled: false }], preference: 'economy' } },
+    { enabled: true, pool: { targets: [target('extra'), fixed], preference: 'quality' } }
   ]) {
     const h = host({ value: { ui: wire(raw) } }), draft = h.editor.getSnapshot().draft;
-    assert.deepEqual(copy(draft.manualModels), raw.manualModels);
-    assert.deepEqual(draft.defaultModel && copy(draft.defaultModel), raw.defaultModel);
+    assert.deepEqual(copy(draft.pool), raw.pool); assert.equal(draft.enabled, raw.enabled);
     assert.equal(h.editor.getSnapshot().dirty, false);
-    assert.equal(Object.hasOwn(h.editor.getSnapshot().configSet, 'candidates'), false);
+    assert.deepEqual(Object.keys(h.editor.getSnapshot().configSet.configs[0]).sort(), ['id', 'name', 'pool']);
     assert.equal(h.mutations.length, 0); h.dispose();
   }
 });
@@ -501,76 +496,46 @@ test('invalid sources never become editable drafts', () => {
   }
 });
 
-test('normalizeAckUi preserves invalid sources and does not treat legacy sources as v7 receipts', () => {
+test('normalizeAckUi preserves invalid documents instead of turning them into pool receipts', () => {
   assert.deepEqual(copy(plugin.normalizeAckUi({})), {});
   assert.deepEqual(copy(plugin.normalizeAckUi({ schemaVersion: 0 })), { schemaVersion: 0 });
   assert.deepEqual(copy(plugin.normalizeAckUi({ schemaVersion: 3, candidates: [], extra: true })), { schemaVersion: 3, candidates: [], extra: true });
   assert.equal(plugin.normalizeAckUi(null), null);
-  const legitimate = legacyPreset({ candidates: [{ id: 'fast', name: 'Fast', ...target('m', 'low') }], defaultCandidateId: 'fast' });
-  assert.equal(plugin.normalizeAckUi(legitimate).schemaVersion, 6);
-  const malformedV7 = { ...wire(stored()), configs: [{ id: 'config-1', name: t('initialConfig'), overrides: [] }] };
-  assert.deepEqual(copy(plugin.normalizeAckUi(malformedV7)), malformedV7);
+  const malformed = wire(stored()); delete malformed.configs[0].pool.preference;
+  assert.deepEqual(copy(plugin.normalizeAckUi(malformed)), malformed);
 });
 
-test('v6 is read without writes; first actual edit persists complete v7 bindings and archived descriptions', async () => {
-  const legacy = legacyPreset({ enabled: true, candidates: [
-    { id: 'fast', name: 'Formatting', ...target('m', 'low'), description: 'Short changes' },
-    { id: 'deep', name: 'Review thoroughly', ...target('m', 'high'), description: 'Long reviews' },
-    { id: 'extra', name: 'Extra model', ...target('extra') }
-  ], defaultCandidateId: 'fast' }, 'Work');
-  legacy.configs[0].roles = [{ id: 'review', name: 'Review', levels: [{ name: 'Hard', criteria: 'Cross-module', candidateId: 'deep' }] }];
-  legacy.configs.push({ id: 'alternate', name: 'Alternate', candidates: [
-    { id: 'same', name: 'Alternate formatting', ...target('m', 'high'), description: 'Short changes' }
-  ], defaultCandidateId: 'same' });
-  const expected = { schemaVersion: 7, enabled: true, activeConfigId: 'config-1', limits: copy(plugin.emptyDraft().limits), configs: [
-    { id: 'config-1', name: 'Work', defaultModel: target('m', 'low'),
-      roles: [{ id: 'review', name: 'Review', levels: [{ name: 'Hard', criteria: 'Cross-module', ...target('m', 'high') }] }], manualModels: [target('extra')] },
-    { id: 'alternate', name: 'Alternate', defaultModel: target('m', 'high') }
-  ], capabilities: [
-    { provider: 'p', model: 'm', description: '', sources: [
-      { presetId: 'config-1', presetName: 'Work', id: 'fast', name: 'Formatting', effort: 'low', description: 'Short changes' },
-      { presetId: 'config-1', presetName: 'Work', id: 'deep', name: 'Review thoroughly', effort: 'high', description: 'Long reviews' },
-      { presetId: 'alternate', presetName: 'Alternate', id: 'same', name: 'Alternate formatting', effort: 'high', description: 'Short changes' }
-    ] },
-    { provider: 'p', model: 'extra', description: '', sources: [{ presetId: 'config-1', presetName: 'Work', id: 'extra', name: 'Extra model', effort: null }] }
-  ] };
-  const document = { ui: legacy }, h = host({ user: copy(document), value: copy(document) }), view = new plugin.RouterView();
-  assert.equal(h.editor.getSnapshot().migrationPending, true);
-  assert.deepEqual(copy(h.editor.getSnapshot().configSet), expected);
-  await h.editor.reload();
-  assert.equal(h.editor.edit(next => { next.roles[0].name = 'Review'; }), false);
-  assert.equal(await h.editor.save(), false);
-  assert.deepEqual(h.current().user, document); assert.equal(h.mutations.length, 0);
-  view.go('capabilities');
-  const capability = () => settings(h, view).find(node => node?.type === 'textarea' && node.props['aria-label'] === t('description') + ' · p / m');
-  const archived = flatten(settings(h, view).find(node => node?.props?.['data-archived-sources']));
-  assert.ok(archived.some(node => typeof node === 'string' && node.includes('Alternate formatting')));
-  assert.ok(archived.includes('Long reviews'));
-  assert.equal(archived.some(node => node?.type === 'input' || node?.type === 'textarea'), false);
-  assert.equal(capability().props.value, '', 'conflicting legacy notes are not assigned globally');
-  h.editor.edit(next => { next.capabilities[0].sources[0].description = 'Alter archive'; });
-  assert.equal(await h.editor.save(), false);
-  assert.deepEqual(h.current().user, document); assert.equal(h.mutations.length, 0);
-  h.editor.edit(next => { next.capabilities[0].sources[0].description = 'Short changes'; });
-  capability().props.onChange({ target: { value: 'Agree on shared guidance' } });
-  expected.capabilities[0].description = 'Agree on shared guidance';
-  assert.equal(await h.editor.save(), true);
-  assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].revision, 2);
-  assert.deepEqual(h.mutations[0].ops, [{ op: 'set', path: ['ui'], value: expected }]);
-  assert.equal(h.editor.getSnapshot().migrationPending, false);
-  assert.equal(h.editor.getSnapshot().saved, true);
-  assert.equal(await h.editor.switchConfig('alternate'), true);
-  view.go('capabilities');
-  assert.equal(h.editor.getSnapshot().draft.defaultModel.effort, 'high');
-  assert.equal(capability().props.value, 'Agree on shared guidance');
-  assert.deepEqual(h.current().user.ui.capabilities, expected.capabilities);
-  assert.equal(h.mutations.length, 2); h.dispose();
+test('older documents, mixed collections and archived sources stay read-only without migration or data loss', async () => {
+  const old = { id: 'other', name: 'Other', defaultModel: target('m', 'low') };
+  const mixed = wire(stored()); mixed.configs.push(old);
+  const archived = wire(stored()); archived.capabilities[0].sources = [];
+  const combined = wire(stored()); combined.configs[0].roles = [];
+  const manual = wire(stored()); manual.configs[0].manualModels = [];
+  const documents = [
+    { schemaVersion: 6, activeConfigId: 'other', configs: [{ id: 'other', name: 'Other', candidates: [] }] },
+    { schemaVersion: 7, activeConfigId: 'other', configs: [old] },
+    { ...wire(stored()), schemaVersion: 7 }, mixed, archived, combined, manual
+  ];
+  for (const ui of documents) {
+    assert.deepEqual(copy(plugin.normalizeAckUi(ui)), ui);
+    for (const value of [{ ui }, { ui: wire(stored()) }]) {
+      const h = host({ user: { ui: copy(ui) }, value: copy(value) });
+      await h.editor.reload();
+      const state = h.editor.getSnapshot();
+      assert.equal(state.invalidSource, true); assert.equal(state.canManageConfigs, false);
+      assert.equal(state.invalidVersion, ui.schemaVersion);
+      assert.equal(h.editor.edit(next => { next.enabled = true; }), false);
+      assert.equal(await h.editor.createPool('Replacement', stored().pool, h.editor.viewToken()), false);
+      assert.equal(await h.editor.save(), false);
+      assert.deepEqual(h.current().user.ui, ui); assert.equal(h.mutations.length, 0); h.dispose();
+    }
+  }
 });
 
-test('an empty effective ui:{} never acknowledges an empty v7 write as live', async () => {
+test('an empty effective ui:{} never acknowledges an empty pool write as live', async () => {
   const h = host({ value: {} });
   h.editor.edit(next => { next.limits.maxActivePerModel = 16; });
-  const desired = wire({ ...copy(h.editor.getSnapshot().draft), manualModels: undefined });
+  const desired = wire(h.editor.getSnapshot().draft);
   h.ctx.remote.settings.mutate = async (ns, ops, revision) => {
     h.mutations.push({ ns, ops: copy(ops), revision });
     h.queue({ status: 'ready', writable: true, revision: 3, user: { ui: desired }, value: { ui: {} } });
@@ -583,46 +548,50 @@ test('an empty effective ui:{} never acknowledges an empty v7 write as live', as
   assert.deepEqual(h.mutations[0].ops[0].value, desired); h.dispose();
 });
 
-test('draft validation enforces exact fixed targets without inherited sources', () => {
+test('draft validation enforces exact pool targets, required preference and shared capability limits', () => {
   const valid = stored(); assert.equal(plugin.validDraft(valid), true);
-  valid.defaultModel.effort = 'saved-custom'; assert.equal(plugin.validDraft(valid), true);
-  valid.defaultModel.effort = null; assert.equal(plugin.validDraft(valid), true);
+  valid.pool.targets[0].effort = 'saved-custom'; assert.equal(plugin.validDraft(valid), true);
+  valid.pool.targets[0].effort = null; assert.equal(plugin.validDraft(valid), true);
   for (const change of [
-    candidate => { candidate.provider = ''; }, candidate => { candidate.model = ''; },
-    candidate => { candidate.provider = undefined; }, candidate => { candidate.unexpected = true; },
-    candidate => { candidate.effort = 'default'; }, candidate => { candidate.effort = ''; },
-    candidate => { candidate.effort = undefined; }, candidate => { candidate.name = ''; }
+    row => { row.provider = ''; }, row => { row.model = ''; },
+    row => { row.provider = undefined; }, row => { row.unexpected = true; },
+    row => { row.effort = 'default'; }, row => { row.effort = ''; },
+    row => { row.effort = undefined; }, row => { row.name = ''; }
   ]) {
-    const invalid = stored(); change(invalid.defaultModel); assert.equal(plugin.validDraft(invalid), false);
+    const invalid = stored(); change(invalid.pool.targets[0]); assert.equal(plugin.validDraft(invalid), false);
   }
   for (const change of [
-    ui => { ui.manualModels[1] = { ...ui.manualModels[0] }; },
-    ui => { ui.enabled = true; delete ui.defaultModel; },
-    ui => { ui.defaultModel = 'missing'; },
+    ui => { ui.pool.targets[1] = { ...ui.pool.targets[0] }; },
+    ui => { ui.enabled = true; ui.pool.targets = []; },
+    ui => { ui.enabled = true; for (const row of ui.pool.targets) row.enabled = false; },
+    ui => { delete ui.pool; },
+    ui => { delete ui.pool.preference; },
+    ui => { ui.pool.preference = 'unknown'; },
+    ui => { ui.defaultModel = target('m'); },
     ui => { ui.enabled = 'true'; }, ui => { ui.schemaVersion = 2; },
     ui => { ui.limits.maxActivePerModel = 0; },
     ui => { ui.limits.maxPendingStarts = 1; },
     ui => { ui.limits.maxCreationsPerParent = 1; },
     ui => { ui.extra = true; },
-    ui => { ui.manualModels[0].extra = []; },
+    ui => { ui.pool.targets[0].extra = []; },
     ui => { ui.limits.unknown = 5; },
     ui => { ui.unexpected = []; },
-    ui => { ui.manualModels = Array.from({ length: 129 }, (_, i) => target('m-' + i)); },
+    ui => { ui.pool.targets = Array.from({ length: 4097 }, (_, i) => target('m-' + i)); },
     ui => { ui.capabilities.push({ ...ui.capabilities[0] }); },
     ui => { ui.capabilities[0].description = 'x'.repeat(1001); },
-    ui => { ui.roles[0].levels[0].candidateId = 'legacy'; }
+    ui => { ui.capabilities[0].sources = []; }
   ]) {
     const invalid = stored(); change(invalid); assert.equal(plugin.validDraft(invalid), false);
   }
 });
 
-test('direct target drafts persist exactly across CAS and effective-route verification', async () => {
+test('pool target drafts persist exactly across CAS and effective-route verification', async () => {
   for (const changed of [false, true]) {
     const h = host({ value: {} }); seed(h.editor);
     const desired = wire(h.editor.getSnapshot().draft);
     h.ctx.remote.settings.mutate = async (ns, ops, revision) => {
       h.mutations.push({ ns, ops: copy(ops), revision }); const effective = copy(desired);
-      if (changed) effective.configs[0].defaultModel.effort = 'higher-layer';
+      if (changed) effective.configs[0].pool.targets[0].effort = 'higher-layer';
       h.queue({ status: 'ready', writable: true, revision: 3, user: { ui: desired }, value: { ui: effective } });
       return { ok: true };
     };
@@ -630,7 +599,7 @@ test('direct target drafts persist exactly across CAS and effective-route verifi
     assert.deepEqual(h.mutations[0].ops[0].value, desired);
     assert.equal(h.editor.getSnapshot().savedButNotLive, changed);
     const [preset] = h.mutations[0].ops[0].value.configs;
-    assert.ok([preset.defaultModel, ...preset.manualModels].every(item => typeof item.provider === 'string' && typeof item.model === 'string'));
+    assert.deepEqual(preset.pool.targets, [target('m', 'low'), target('m', 'high'), target('extra')]);
     h.dispose();
   }
 });

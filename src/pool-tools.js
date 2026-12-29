@@ -76,7 +76,7 @@ export class PoolTools {
     this.#starts.add(start);
     try {
       const { config, revision } = this.service.manager.snapshot();
-      if (!config.policy.enabled || !config.policy.pool?.experience) return;
+      if (!config.policy.enabled || !config.policy.pool.experience) return;
       const project = this.project(agent);
       if (!project) return;
       start.then(({decisionId, childId, selected}) => {
@@ -98,7 +98,7 @@ export class PoolTools {
       fail('POOL_UNAVAILABLE', 'This pool tool is not admitted in the current step.');
     }
     const {config:{policy}, revision} = service.manager.snapshot();
-    if (!policy.enabled || !policy.pool || (name === 'delegation_feedback' && !policy.pool.experience)) {
+    if (!policy.enabled || (name === 'delegation_feedback' && !policy.pool.experience)) {
       fail('POOL_UNAVAILABLE', 'The selected pool feature is not enabled.');
     }
     return { ...authorizedChoices(policy, this.readAuthorization(exec.agent)), revision };

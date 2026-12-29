@@ -43,7 +43,9 @@ test('plugin manifest accepts every DSH 0.x update and gates only 1.0.0 and late
 
 test('README documents local installation and verification for the baseline host and example', async () => {
   const text = await read('README.md');
-  const sample = JSON.parse(await read('examples/candidates.json'));
+  const sample = JSON.parse(await read('examples/pool.json'));
+  assert.ok(text.includes(manifest.version));
+  assert.ok(sample.ui.configs.every(entry => entry.pool));
   assert.ok(text.includes('插件 → 添加插件'));
   assert.ok(text.includes(`ui.schemaVersion: ${sample.ui.schemaVersion}`));
   assert.ok(text.includes('node scripts/verify-host-matrix.js /path/to/dsh/package.json 0.3.0-rc.2'));

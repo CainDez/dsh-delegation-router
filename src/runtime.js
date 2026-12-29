@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { normalizeModelTarget, normalizePolicy, isConfigId, isLevel, MAX_LEVELS } from './config.js';
+import { normalizeModelTarget, normalizePolicy } from './config.js';
 import { authorized, selectRoute, validateModel } from './policy.js';
 import { decisionSnapshot, isPersistedTerminal } from './lifecycle.js';
 import { ReservationLedger } from './ledger.js';
@@ -12,22 +12,17 @@ export function callKey(parent, exec) {
 export function normalizeRequest(raw) {
   if (!raw || Object.getPrototypeOf(raw) !== Object.prototype) fail('INVALID_REQUEST','Request must be a plain JSON object');
   if (Object.hasOwn(raw,'cwd')) fail('INVALID_REQUEST','DSH delegation does not support cwd; the host owns the child working directory');
-  const allowed = new Set(['prompt','description','target','policy_revision','role_id','level']);
-  for (const k of Reflect.ownKeys(raw)) if (!allowed.has(k) || !Object.hasOwn(Object.getOwnPropertyDescriptor(raw,k),'value')) fail('INVALID_REQUEST','Unknown or unsafe request field');
-  const r = { prompt: text(raw.prompt,'prompt',100000), description: text(raw.description,'description',200) };
-  if (Object.hasOwn(raw,'target')) {
-    try { r.target = normalizeModelTarget(raw.target); }
-    catch { fail('INVALID_REQUEST', 'Target requires exactly provider, model and an explicit effort or null'); }
+  const required = new Set(['prompt','description','target','policy_revision']);
+  for (const key of Reflect.ownKeys(raw)) {
+    const descriptor = Object.getOwnPropertyDescriptor(raw,key);
+    if (!required.delete(key) || !descriptor.enumerable || !Object.hasOwn(descriptor,'value')) fail('INVALID_REQUEST','Unknown or unsafe request field');
   }
-  if (raw.policy_revision !== undefined) r.policy_revision = text(raw.policy_revision,'policy_revision',128);
-  if (Object.hasOwn(raw,'role_id') || Object.hasOwn(raw,'level')) {
-    if (r.target || !isConfigId(raw.role_id) || !isLevel(raw.level) || !r.policy_revision) {
-      fail('INVALID_REQUEST', `Use role_id with an integer level (1–${MAX_LEVELS}) and policy_revision, without another selector`);
-    }
-    r.role_id = raw.role_id;
-    r.level = raw.level;
-  }
-  return Object.freeze(r);
+  if (required.size) fail('INVALID_REQUEST','Expected prompt, description, an exact target and policy_revision');
+  let target;
+  try { target = normalizeModelTarget(raw.target); }
+  catch { fail('INVALID_REQUEST', 'Target requires exactly provider, model and an explicit effort or null'); }
+  return Object.freeze({prompt:text(raw.prompt,'prompt',100000), description:text(raw.description,'description',200),
+    target, policy_revision:text(raw.policy_revision,'policy_revision',128)});
 }
 /** No method in this class writes any Agent model/options or deployment defaults. */
 export class SubagentRouter {
@@ -44,13 +39,12 @@ export class SubagentRouter {
     if (this.#closed || !this.config.enabled) fail('ROUTER_DISABLED','Child router is disabled');
     if (parent.session.header?.origin === 'subagent' || parent.session.header?.parentSession !== undefined) fail('ROOT_ONLY','Explicit routed_subagent is root-only');
   }
-  async plan(parent, request, signal) {
+  async plan(parent, input, signal) {
     this.assertParent(parent,signal);
+    const request = normalizeRequest(input);
     // Pool decisions depend on the listed terms, even if the same triple still exists.
-    if (this.config.pool && !request.policy_revision) fail('INVALID_REQUEST','Pool selection requires the current policy_revision');
-    // Ordinals are local to the listed policy. Never resolve a stale level after a reorder or preset switch.
-    if ((request.policy_revision || request.role_id !== undefined) && request.policy_revision !== this.revision) fail('STALE_POLICY','Read delegation_routes again');
-    const route = selectRoute(this.config, request.target, request.role_id, request.level);
+    if (request.policy_revision !== this.revision) fail('STALE_POLICY','Read delegation_routes again');
+    const route = selectRoute(this.config, request.target);
     if (!authorized(route, this.authorization(parent))) fail('NO_ROUTE', 'Selected model is not authorized');
     const info = await this.prepareBounded(async combined => {
       try { return await this.resolveModel(route.provider, route.model, combined); }
@@ -74,8 +68,7 @@ export class SubagentRouter {
       ...(options.reasoningEffort === undefined ? {} : {reasoning_effort:options.reasoningEffort}) };
     const pid = parentId(parent), decisionId = randomUUID();
     const modelId = JSON.stringify([route.provider,route.model]);
-    const mapping = route.reason === 'role-level' ? { roleId:route.roleId, level:route.level } : {};
-    const base = { decisionId,parentId:pid,policyRevision:this.revision,modelId,candidateId:route.candidateId,provider:route.provider,model:route.model,effort:route.effort,kind:'subagent',...mapping };
+    const base = { decisionId,parentId:pid,policyRevision:this.revision,modelId,candidateId:route.candidateId,provider:route.provider,model:route.model,effort:route.effort,kind:'subagent' };
     const record = (status,extra={}) => this.journal.append({...base,status,time:this.now(),...extra});
     const assertCurrent = () => { this.assertParent(parent,exec.signal); this.validateSelected(parent,plan); };
     let reservation, phase = 'intent', childId;
@@ -100,7 +93,7 @@ export class SubagentRouter {
       phase = 'accepted';
       const ended = this.#ended.get(key);
       if (ended) { this.#ended.delete(key); this.settle(pid,childId,ended); }
-      return { ...result, decisionId, candidateId:route.candidateId, selected:{provider:options.provider,model:options.model,effort:options.reasoningEffort ?? null}, routingReason:route.reason, ...mapping };
+      return { ...result, decisionId, candidateId:route.candidateId, selected:{provider:options.provider,model:options.model,effort:options.reasoningEffort ?? null}, routingReason:route.reason };
     } catch (error) {
       if (error && typeof error === 'object') Reflect.set(error,'decisionId',decisionId);
       if (!reservation || phase === 'accepted') throw error;

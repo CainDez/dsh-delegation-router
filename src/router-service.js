@@ -27,16 +27,18 @@ if (typeof Service.init !== 'symbol' || typeof defineTool !== 'function' || type
 }
 if (typeof ToolExecutionPipeline !== 'function' || typeof AgentToolRegistry !== 'function') fail('HOST_INCOMPATIBLE', 'Missing DSH pipeline exports');
 
+const targetParameter = {
+  type:'object', additionalProperties:false, description:'Exact authorized pool target. Use null only for an explicitly listed no-effort model.',
+  properties: {
+    provider: {type:'string', required:true}, model: {type:'string', required:true},
+    effort: {oneOf:[{type:'string'},{type:'null'}], required:true}
+  }
+};
 const requestParameters = {
   prompt: { type: 'string', required: true, description: 'Complete standalone text task for the child.' },
   description: { type: 'string', required: true, description: 'Brief child task label.' },
-  target: { type: 'object', additionalProperties: false, description: 'Exact configured target instead of a role. Use null only for an explicitly listed no-effort model.', properties: {
-    provider: {type:'string', required:true}, model: {type:'string', required:true},
-    effort: {oneOf:[{type:'string'},{type:'null'}], required:true}
-  } },
-  role_id: { type: 'string', description: 'Exact role ID in the current preset. Requires level and policy_revision. Do not combine with target.' },
-  level: { type: 'integer', description: 'Task difficulty for this role, starting at 1. Not model reasoning effort.' },
-  policy_revision: { type: 'string', description: 'Current revision from delegation_routes or routing guidance. Required for every pool target and classic role selection. Stale values are rejected.' }
+  target: { ...targetParameter, required:true },
+  policy_revision: { type:'string', required:true, description:'Current revision from delegation_routes or routing guidance. Stale values are rejected.' }
 };
 const output = {
   schema: {
@@ -47,8 +49,6 @@ const output = {
       policy_revision: { type: 'string' },
       decisionId: { type: 'string' },
       routingReason: { type: 'string' },
-      roleId: { type: 'string' },
-      level: { type: 'integer' },
       selected: { type: 'object', additionalProperties: false, properties: {
         provider: { type: 'string', required: true },
         model: { type: 'string', required: true },
@@ -80,7 +80,7 @@ export class SubagentRouterService extends Service {
     this.configSource=config;
     const dir=ctx.get('profileContext')?.dir;
     this.defaultAuditFile=typeof dir==='string'&&isAbsolute(dir)?join(dir,'delegation-router','audit.jsonl'):undefined;
-    const compiled=this.configuration();
+    const compiled=this.configuration(undefined, {allowInvalidUi:true});
     this.policy=compiled.policy;this.auditFile=compiled.auditFile;
   }
 
@@ -95,10 +95,21 @@ export class SubagentRouterService extends Service {
     return raw;
   }
 
-  configuration(source) {
-    const compiled=compilePluginConfig(this.readConfigSource(source));
+  configuration(source, {allowInvalidUi=false}={}) {
+    const raw=this.readConfigSource(source);
+    let compiled;
+    try { compiled=compilePluginConfig(raw); }
+    catch (error) {
+      // Only mounting and explicit audit recovery may ignore an unreadable UI.
+      // Revalidate every deployment field; never write the disabled policy back.
+      if (!allowInvalidUi || error?.code!=='INVALID_CONFIG' || !Object.hasOwn(raw,'ui')) throw error;
+      const {ui, ...deployment}=raw;
+      compiled=compilePluginConfig(deployment);
+    }
     const auditFile=compiled.auditFile??this.defaultAuditFile;
-    if(compiled.policy.enabled&&(typeof auditFile!=='string'||!isAbsolute(auditFile)))fail('AUDIT_PATH','Enabled routing requires an absolute auditFile or an available profileContext directory');
+    if ((compiled.policy.enabled || auditFile!==undefined) && (typeof auditFile!=='string'||!isAbsolute(auditFile))) {
+      fail('AUDIT_PATH','Routing requires an absolute auditFile or an available profileContext directory');
+    }
     return {...compiled,...(auditFile===undefined?{}:{auditFile})};
   }
 
@@ -171,17 +182,16 @@ export class SubagentRouterService extends Service {
     if (this.runtime?.ledger.isPaused(agent.id)) blocked.push('RECOVERY_REQUIRED');
     if (!capabilities.nativeSubagentAvailable) blocked.push('NATIVE_TOOL_UNAVAILABLE');
     else if (state.enabled && !capabilities.routedSubagentAvailable) blocked.push('ROUTED_TOOL_UNAVAILABLE');
-    let authorizedCount = null, defaultAuthorized = null;
+    let authorizedCount = null;
     if (state.enabled) {
       try {
         const {policy} = this.configuration();
         const choices = authorizedChoices(policy, readAuthorization(agent));
         authorizedCount = choices.models.length;
-        defaultAuthorized = policy.pool ? null : choices.defaultModel !== null;
         if (!authorizedCount) blocked.push('NO_AUTHORIZED_CANDIDATES');
       } catch { blocked.push('AUTHORIZATION_UNAVAILABLE'); }
     }
-    return { service: 'mounted', authorizedCount, defaultAuthorized, blocked, preflighted: false };
+    return { service: 'mounted', authorizedCount, blocked, preflighted: false };
   }
 
   mountRegistry(registry) {
@@ -211,8 +221,7 @@ export class SubagentRouterService extends Service {
     const visible = (name, policy) => {
       if (always.includes(name)) return true;
       if (!policy?.enabled) return false;
-      if (name === 'delegation_insights') return !!policy.pool;
-      if (name === 'delegation_feedback') return policy.pool?.experience === true;
+      if (name === 'delegation_feedback') return policy.pool.experience === true;
       return true;
     };
     ctx.tools.include({
@@ -256,7 +265,12 @@ export class SubagentRouterService extends Service {
     const sessionReaders={getAgent:id=>this.ctx.agents.get(id),getSession:id=>this.ctx.get('sessions')?.get(id)};
     const {readChildRoute,readChildOwner,readCompletion}=createChildReaders({observeSession:(id,options)=>this.ctx.sessionQuery.observeSession(id,options)});
     this.manager=new LiveRouter({
-      readConfig:()=>this.configuration(),createJournal:file=>new FileJournal(file),
+      readConfig:()=>this.configuration(),
+      readRecoveryConfig:()=>this.configuration(undefined, {allowInvalidUi:true}),
+      createJournal:file=>{
+        if (!file) fail('AUDIT_PATH','No audit journal path is available');
+        return new FileJournal(file);
+      },
       resolveModel:(provider,model,signal)=>this.ctx.llm.resolveModelInfo(provider,model,signal),
       readAuthorization, readChildRoute,
       validateOptions:(parent,route)=>{
@@ -318,13 +332,13 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(() => () => sessionConfig.close(), 'delegationRouter.sessionConfig');
     registry.register(defineTool({
       name:'delegation_config',
-      description:'Inspect or preview presets, pool creation, routing and shared notes. Show changes, then review in chat for owner save or apply when requested. Pool grants, activation and routing switches always require the owner. No Agent creation.',
+      description:'Inspect or preview model pools, routing and shared notes. Show changes, then review in chat for owner save or apply when requested. Pool grants, activation and routing switches always require the owner. No Agent creation.',
       parameters:sessionConfigParameters, output,
       execute:(args,exec)=>sessionConfig.execute(args,exec),
     }));
     registry.register(defineTool({
       name:'router_status',
-      description:'Read this step’s tool admission, preset authorization and first-request evidence. No model preflight or Agent creation. With child_id, inspect an owned child’s first request, not subsequent model changes. Unknown is unresolved: inspect before reconciliation, never repeat creation.',
+      description:'Read this step’s tool admission, pool authorization and first-request evidence. No model preflight or Agent creation. With child_id, inspect an owned child’s first request, not subsequent model changes. Unknown is unresolved: inspect before reconciliation, never repeat creation.',
       parameters:{child_id:{type:'string',description:'Optional child Session id returned by routed delegation.'},limit:{type:'integer',description:'Maximum parent-scoped decision cards, 1-100; default 20. Does not open a journal when routing is disabled.'}},output,
       execute:async (args,exec)=>{
         this.assertRoot(exec.agent);
@@ -365,11 +379,10 @@ export class SubagentRouterService extends Service {
     }));
     registry.register(defineTool({
       name: 'delegation_routes',
-      description: 'List authorized exact choices. For a pool select target and policy_revision by capability, cost and preference. Classic presets can also list a default and roles. Never substitute an unavailable choice. Listing is not preflight.',
+      description: 'List authorized pool targets, capabilities, costs, preferences and the current policy_revision. Listing is not preflight.',
       parameters: {},
       output: {...output, schema:{type:'object',additionalProperties:false,properties:{
-        policy_revision:{type:'string'}, defaultModel:{oneOf:[output.schema.properties.selected,{type:'null'}]},
-        models:{type:'array',items:output.schema.properties.selected}, roles:{type:'array',items:{type:'object',additionalProperties:true}},
+        policy_revision:{type:'string'}, models:{type:'array',items:output.schema.properties.selected},
         capabilities:{type:'array',items:{type:'object',additionalProperties:true}}, pool:{type:'object',additionalProperties:true}, eligibility:{type:'string'}
       }}},
       execute: async (args, exec) => {
@@ -390,12 +403,12 @@ export class SubagentRouterService extends Service {
     }));
     registry.register(defineTool({
       name: 'routed_subagent',
-      description: 'Create a fresh text-only child through the admitted native tool. Pools require target + policy_revision; reselect only for a new child. Classic presets also support role_id + level + policy_revision or the configured default. Never bypass rejection, scope or authorization. Do not replay unknown outcomes.',
+      description: 'Create a fresh text-only child through the admitted native tool. Reselect only for a new child. Never bypass rejection, scope or authorization. Do not replay unknown outcomes.',
       parameters: requestParameters,
       output,
       execute: (args, exec) => this.runWithParentEvidence(args, exec)
     }));
-    for (const definition of this.poolTools.definitions(requestParameters.target,output)) registry.register(defineTool(definition));
+    for (const definition of this.poolTools.definitions(targetParameter,output)) registry.register(defineTool(definition));
     this.mountRegistry(registry);
     // The browser settings RPC is optional; problems there must not take down routing.
     try { await mountCatalogRemote(this); }

@@ -7,19 +7,19 @@ import { resolve } from 'node:path';
 
 const clientFile = new URL('../client.js', import.meta.url);
 const schemaFile = new URL('../src/config.js', import.meta.url);
-const start = '    // BEGIN GENERATED PRESET SCHEMA';
-const end = '    // END GENERATED PRESET SCHEMA';
-const boundary = '// End of shared preset schema.';
+const start = '    // BEGIN GENERATED POOL SCHEMA';
+const end = '    // END GENERATED POOL SCHEMA';
+const boundary = '// End of shared pool schema.';
 
 export function embedSchema(client) {
   const source = readFileSync(schemaFile, 'utf8').replaceAll('\r\n', '\n');
   const first = client.indexOf(start), last = client.indexOf(end);
-  assert.ok(first >= 0 && last > first && source.includes(boundary), 'Missing schema boundary');
+  assert.ok(first >= 0 && last > first && source.includes(boundary), 'Missing pool schema boundary');
   const body = source.slice(0, source.indexOf(boundary)).trimEnd().replace(/^export /gm, '');
   const newline = client.includes('\r\n') ? '\r\n' : '\n';
   const block = [start, '    // Generated from src/config.js by node scripts/sync-client-schema.js.',
     '    const configSchema = (() => {', ...body.split('\n').map(line => line && '      ' + line),
-    '      return { normalizeConfigSets, toDirectConfig, initialConfig, poolDraft };', '    })();', ''].join(newline);
+    '      return { normalizeConfigSets, initialConfig, poolDraft };', '    })();', ''].join(newline);
   return client.slice(0, first) + block + client.slice(last);
 }
 

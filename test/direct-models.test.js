@@ -1,144 +1,107 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePluginConfig, configuredTargets, normalizePolicy, toDirectConfig } from '../src/config.js';
+import { compilePluginConfig, configuredTargets, normalizePolicy } from '../src/config.js';
 import { authorizedChoices, renderGuidance } from '../src/guidance.js';
 import { selectRoute } from '../src/policy.js';
 import { digest, normalizeRequest } from '../src/runtime.js';
+import { singlePool, target } from './pool-fixture.js';
 
-const low = {provider:'p', model:'shared', effort:'low'};
-const high = {...low, effort:'high'};
-const plain = {provider:'p', model:'plain', effort:null};
-const other = {...low, provider:'q'};
-const compile = ui => compilePluginConfig({ui}).policy;
-const legacy = () => ({schemaVersion:6, enabled:true, limits:{maxActivePerModel:3}, activeConfigId:'a', configs:[
-  {id:'a',name:'First',defaultCandidateId:'default',candidates:[
-    {id:'default',name:'Default',...low,description:'First task'},
-    {id:'alias',name:'Alias',...low,description:'Alias task'},
-    {id:'deep',name:'Deep',...high,description:'Hard task'},
-    {id:'extra',name:'Unused',...plain,description:'Plain note'},
-    {id:'backup',name:'Backup',...plain,description:'Plain note'}
-  ],roles:[{id:'check',name:'Check',handoff:'Return for details',levels:[
-    {name:'Simple',criteria:'One file',candidateId:'alias'},
-    {name:'Complex',criteria:'Multiple files',candidateId:'deep'}
-  ]}]},
-  {id:'b',name:'Second',defaultCandidateId:'default',candidates:[
-    {id:'default',name:'Default',...other,description:'Other provider'},
-    {id:'alias',name:'Alias',...high}
-  ]},
-  {id:'c',name:'Empty',candidates:[]}
-]});
+const low = target('shared', 'low');
+const high = target('shared', 'high');
+const plain = target('plain');
+const other = target('shared', 'low', 'q');
+const compile = ui => compilePluginConfig({ ui }).policy;
+function collection() {
+  const ui = singlePool({ enabled: true, targets: [low, high, plain], capabilities: [
+    { provider: 'p', model: 'shared', description: 'Shared analysis note', generated: 'Generated fallback' },
+    { provider: 'p', model: 'plain', description: 'Plain note' },
+    { provider: 'q', model: 'shared', description: 'Other provider' },
+    { provider: 'p', model: 'unassigned', description: 'Not a permission' },
+  ] });
+  ui.configs.push({ id: 'second', name: 'Second', pool: { preference: 'quality', targets: [other, high] } });
+  return ui;
+}
 
-test('migration expands preset-local IDs and deduplicates aliases without losing even empty source notes', () => {
-  const input = legacy(), original = structuredClone(input);
-  const out = toDirectConfig(input), saved = JSON.parse(JSON.stringify(out));
-  assert.deepEqual(input,original); assert.deepEqual(toDirectConfig(saved),out);
-  assert.deepEqual(out.configs[0], {id:'a',name:'First',defaultModel:low,manualModels:[plain],roles:[
-    {id:'check',name:'Check',handoff:'Return for details',levels:[
-      {name:'Simple',criteria:'One file',...low},{name:'Complex',criteria:'Multiple files',...high}
-    ]}
-  ]});
-  assert.deepEqual(out.configs[1],{id:'b',name:'Second',defaultModel:other,manualModels:[high]});
-  assert.deepEqual(out.configs[2],{id:'c',name:'Empty'});
-  assert.deepEqual(out.capabilities.map(({provider,model,description,sources})=>[provider,model,description,sources.length]),[
-    ['p','shared','',4],['p','plain','Plain note',2],['q','shared','Other provider',1]
-  ]);
-  assert.deepEqual(out.capabilities[0].sources.at(-1),{presetId:'b',presetName:'Second',id:'alias',name:'Alias',effort:'high'});
-  for (const preset of input.configs) {
-    const active = {activeConfigId:preset.id,enabled:!!preset.defaultCandidateId};
-    const before = compile({...input,...active}), after = compile({...saved,...active});
-    assert.equal(digest(before),digest(after)); assert.deepEqual(before,after);
-    assert.equal(digest(after),digest(normalizePolicy(after)));
-    assert.doesNotMatch(JSON.stringify(after), /candidate|sources|First task|Alias task|Hard task/);
+test('one capability per provider and model covers all efforts and pools, without granting a route', () => {
+  const ui = collection();
+  const primary = compile(ui), secondary = compile({ ...ui, activeConfigId: 'second' });
+  assert.deepEqual(configuredTargets(primary), [low, high, plain]);
+  assert.deepEqual(configuredTargets(secondary), [other, high]);
+  const authorization = [{ provider: 'p', model: 'shared' }, other];
+  for (const policy of [primary, secondary]) {
+    const text = renderGuidance({ policy, authorizedRoutes: authorization });
+    assert.equal(text.split('Shared analysis note').length, 2);
+    assert.doesNotMatch(text, /Not a permission|Plain note|Generated fallback/);
+    assert.equal(text.includes('Other provider'), policy === secondary);
+    assert.deepEqual(authorizedChoices(policy, [high]), {
+      models: [high], capabilities: [ui.capabilities[0]],
+      pool: { ...policy.pool, targets: [{ ...high, enabled: true }] },
+    });
   }
-  out.configs[0].roles[0].levels[0].effort='high';
-  assert.equal(out.configs[0].defaultModel.effort,'low'); assert.deepEqual(input,original);
+  for (const choice of [other, target('shared'), target('shared', 'max'), target('unassigned')]) {
+    assert.throws(() => selectRoute(primary, choice), { code: 'NO_ROUTE' });
+  }
 });
 
-test('one note per provider and model covers all efforts and presets, never grants or redirects a choice', () => {
-  const ui = toDirectConfig(legacy());
-  const before = compile(ui);
-  ui.capabilities[0].description = 'Shared analysis note';
-  ui.capabilities.push({provider:'p',model:'unassigned',description:'Not a permission'});
-  const primary = compile(ui), secondary = compile({...ui,activeConfigId:'b'});
-  assert.notEqual(digest(primary),digest(before));
-  assert.deepEqual(configuredTargets(primary),[low,high,plain]);
-  assert.deepEqual(configuredTargets(secondary),[other,high]);
-  const first = selectRoute(primary), byRole = selectRoute(primary,undefined,'check',1);
-  assert.equal(first.candidateId,byRole.candidateId); assert.equal(first.candidateId,selectRoute(primary,low).candidateId);
-  assert.equal(first.candidateId,selectRoute(before).candidateId);
-  assert.notEqual(first.candidateId,selectRoute(primary,high).candidateId);
-  assert.notEqual(first.candidateId,selectRoute(secondary).candidateId);
-  assert.equal(selectRoute(primary,plain).effort,null);
-  for (const target of [other,{...low,effort:null},{...low,effort:'max'},{...low,model:'unassigned'}]) {
-    assert.throws(()=>selectRoute(primary,target),{code:'NO_ROUTE'});
-  }
-  const authorization = [{provider:'p',model:'shared'},other];
-  for (const policy of [primary,secondary]) {
-    const text = renderGuidance({policy,authorizedRoutes:authorization});
-    assert.equal(text.split('Shared analysis note').length,2);
-    assert.doesNotMatch(text,/Not a permission|Plain note|Alias task|First task|Hard task|sources/);
-    assert.equal(text.includes('Other provider'),policy === secondary);
-  }
-  const highOnly = authorizedChoices(primary,[high]);
-  assert.equal(highOnly.defaultModel,null); assert.deepEqual(highOnly.models,[high]);
-  assert.deepEqual(highOnly.roles[0].levels[0],{name:'Simple',criteria:'One file',level:1,available:false});
-  assert.equal(highOnly.roles[0].levels[1].level,2); assert.equal(highOnly.roles[0].levels[1].effort,'high');
-  ui.capabilities[0].sources[0].description = 'Archival edit';
-  ui.capabilities[2].description = 'Unused on the active preset';
-  assert.equal(digest(compile(ui)),digest(primary));
+test('changes to visible notes change the revision, not the audit identity of an exact target', () => {
+  const ui = collection(), before = compile(ui);
+  ui.capabilities[2].description = 'Only on the second pool';
+  ui.capabilities[3].description = 'Still unassigned';
+  assert.equal(digest(compile(ui)), digest(before));
+  ui.capabilities[0].description = 'Updated shared note';
+  const after = compile(ui);
+  assert.notEqual(digest(after), digest(before));
+  assert.equal(digest(normalizePolicy(after)), digest(after));
+  const selected = selectRoute(after, low);
+  assert.match(selected.candidateId, /^route:[a-f0-9]{64}$/);
+  assert.equal(selected.reason, 'explicit-model');
+  assert.deepEqual(selectRoute(before, low), selected);
+  assert.notEqual(selectRoute(after, high).candidateId, selected.candidateId);
+  const secondary = compile({ ...ui, activeConfigId: 'second' });
+  assert.notEqual(selectRoute(secondary, other).candidateId, selected.candidateId);
+  assert.equal(selectRoute(secondary, high).candidateId, selectRoute(after, high).candidateId);
+  assert.equal(selectRoute(after, plain).effort, null);
 });
 
-test('an absent note is not a vote to publish a different preset’s task description', () => {
-  const ui = legacy();
-  for (const row of ui.configs[0].candidates.slice(0,3)) row.description='For this team only';
-  const [note] = toDirectConfig(ui).capabilities;
-  assert.equal(note.description,''); assert.equal(note.sources.length,4);
-  ui.configs[1].candidates[1].description='For this team only';
-  assert.equal(toDirectConfig(ui).capabilities[0].description,'For this team only');
-});
-
-test('inactive v7 targets and sources are validated before any access, including mixed v6 fields', () => {
-  let reads=0;
-  const unsafe = {enumerable:true,get(){reads++;return 'unexpected';}};
+test('duplicate and malformed capability cards reject even when the model is outside the active pool', () => {
+  let reads = 0;
   for (const change of [
-    ui=>{ui.configs[1].defaultModel.effort='default';},
-    ui=>{delete ui.configs[1].defaultModel.effort;},
-    ui=>{ui.configs[1].manualModels.push(high);},
-    ui=>{ui.configs[1].candidates=[];},
-    ui=>{ui.configs[0].roles[0].levels[0].candidateId='default';},
-    ui=>{ui.capabilities.push({...ui.capabilities[0],sources:[]});},
-    ui=>{ui.capabilities[2].sources.push(ui.capabilities[0].sources[0]);},
-    ui=>{Object.defineProperty(ui.capabilities[0].sources[0],'name',unsafe);},
-    ui=>{Object.defineProperty(ui.configs[1].manualModels[0],'effort',unsafe);}
+    rows => rows.push({ ...rows[2], description: 'Duplicate' }),
+    rows => { delete rows[2].description; },
+    rows => { rows[3].model = ' '; },
+    rows => Object.defineProperty(rows[3], 'description', { enumerable: true, get() { reads++; } }),
   ]) {
-    const input=toDirectConfig(legacy()); change(input);
-    for (const check of [compile,toDirectConfig]) assert.throws(()=>check(input),{code:'INVALID_CONFIG'});
+    const ui = collection(); change(ui.capabilities);
+    assert.throws(() => compile(ui), { code: 'INVALID_CONFIG' });
+    assert.throws(() => normalizePolicy({ pool: ui.configs[0].pool, capabilities: ui.capabilities }), { code: 'INVALID_CONFIG' });
   }
-  const raw=legacy(); raw.configs[1].defaultCandidateId='deep';
-  assert.throws(()=>toDirectConfig(raw),{code:'INVALID_CONFIG'});
-  assert.equal(reads,0);
+  assert.equal(reads, 0);
 });
 
-test('manual requests are detached and require one complete unambiguous selector', () => {
-  let reads=0;
-  const task={prompt:'Task',description:'Work'};
-  const target={...low}, request=normalizeRequest({...task,target}); target.model='later mutation';
-  assert.deepEqual(request.target,low); assert.ok(Object.isFrozen(request.target));
-  const getter=Object.defineProperty({...low},'effort',{enumerable:true,get(){reads++;return 'low';}});
-  for (const extra of [{candidate_id:'default'},{target:high,role_id:'check',level:2,policy_revision:'current'},
-    ...[undefined,null,'default',getter,{...low,effort:undefined},{...low,effort:'default'},{...low,id:'alias'},
-      {provider:'p',model:'shared'},{...low,effort:''}].map(target=>({target}))]) {
-    assert.throws(()=>normalizeRequest({...task,...extra}),{code:'INVALID_REQUEST'});
+test('requests require an exact detached target and a policy revision; legacy selectors cannot supplement either', () => {
+  let reads = 0;
+  const policy = compile(collection());
+  const task = { prompt: 'Task', description: 'Work' };
+  const revision = { policy_revision: digest(policy) };
+  const input = { ...task, ...revision, target: { ...low } };
+  const request = normalizeRequest(input);
+  input.target.model = 'later mutation';
+  assert.deepEqual(request, { ...task, ...revision, target: low });
+  assert.ok(Object.isFrozen(request) && Object.isFrozen(request.target));
+  assert.deepEqual(normalizeRequest({ ...task, ...revision, target: plain }).target, plain);
+  const getter = Object.defineProperty({ ...low }, 'effort', { enumerable: true, get() { reads++; return 'low'; } });
+  const invalid = extra => assert.throws(() => normalizeRequest({ ...task, ...extra }), { code: 'INVALID_REQUEST' });
+  invalid({}); invalid(revision); invalid({ target: low });
+  invalid({ ...revision, role_id: 'check', level: 2 });
+  for (const legacy of [{ candidate_id: 'default' }, { role_id: 'check' }, { level: 2 }, { role_id: 'check', level: 2 }]) {
+    invalid({ ...revision, target: low, ...legacy });
   }
-  assert.equal(reads,0);
-});
-
-test('the full 32 × 128 v6 alias collection remains migratable with one shared source library', () => {
-  const configs=Array.from({length:32},(_,i)=>({id:'p'+i,name:'Preset '+i,defaultCandidateId:'c0',
-    candidates:Array.from({length:128},(_,j)=>({id:'c'+j,name:'Model '+j,...low,description:'Equal'}))}));
-  const ui=toDirectConfig({schemaVersion:6,enabled:true,activeConfigId:'p31',configs});
-  assert.equal(ui.capabilities.length,1); assert.equal(ui.capabilities[0].sources.length,4096);
-  assert.equal(ui.capabilities[0].description,'Equal');
-  assert.ok(ui.configs.every(row=>!('manualModels' in row)));
-  assert.deepEqual(configuredTargets(compile(ui)),[low]);
+  for (const policy_revision of [undefined, null, 1, '', '  ', 'x'.repeat(129)]) invalid({ target: low, policy_revision });
+  for (const target of [undefined, null, 'default', getter, { ...low, effort: undefined }, { ...low, effort: 'default' },
+    { ...low, id: 'alias' }, { ...low, enabled: true }, { provider: 'p', model: 'shared' }, { ...low, effort: '' }]) {
+    invalid({ ...revision, target });
+  }
+  assert.throws(() => selectRoute(policy), { code: 'INVALID_REQUEST' });
+  assert.throws(() => selectRoute(policy, low, 'check', 1), { code: 'INVALID_REQUEST' });
+  assert.equal(reads, 0);
 });

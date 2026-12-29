@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
-import { normalizeConfigSets, toDirectConfig } from '../src/config.js';
+import { normalizeConfigSets } from '../src/config.js';
 import { catalogDescriptors } from '../src/catalog-remote.js';
-import { target, role } from './direct-fixture.js';
+import { singlePool, target } from './pool-fixture.js';
 
 // Use the same native settings callbacks and isolated module loader as
 // settings-client.test.js. No browser, profile, adapters or service are opened.
@@ -19,19 +19,25 @@ const copy = value => JSON.parse(JSON.stringify(value));
 const ok = value => ({ ok: true, value });
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 const low = target('worker', 'low'), high = target('worker', 'high'), plain = target('plain'), other = target('other', 'exact');
+const change = (node, value) => node.props.onChange({ target: { value } });
 const identity = row => JSON.stringify([row.provider, row.model, row.effort]);
 const catalog = { groups: [{ id: 'p', name: 'Provider', models: [
   { id: 'worker', contextWindow: 4096, inputModalities: ['text'], token: 'not-for-ui', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
   { id: 'plain' }, { id: 'other', reasoning: { efforts: [{ id: 'exact' }] } }
 ] }], failures: [], health: { service: 'mounted', enabled: true, configuration: 'valid', nativeDefault: null,
   allowedRoutes: [{ provider: 'p', model: 'worker' }], authorization: 'allowlist' } };
-const classic = () => ({ schemaVersion: 7, activeConfigId: 'a', enabled: true, configs: [
-  { id: 'a', name: 'First', defaultModel: low, roles: [role('Build', high)], manualModels: [high, plain] },
-  { id: 'b', name: 'Second', defaultModel: other, manualModels: [low] }
-], capabilities: [{ provider: 'p', model: 'worker', description: 'Handwritten' }] });
-const pooled = () => ({ ...classic(), schemaVersion: 8, activeConfigId: 'work', configs: [...classic().configs,
-  { id: 'work', name: 'Pool', pool: { preference: 'balanced', targets: [low, high, plain, { ...other, enabled: false }] } }],
-  capabilities: [{ ...classic().capabilities[0], sources: [{ presetId: 'a', presetName: 'First', id: 'old', name: 'Old', effort: 'high', description: 'Original' }] }] });
+function twoPools() {
+  const ui = singlePool({ enabled: true, targets: [low, high, { ...plain, enabled: false }],
+    capabilities: [{ provider: 'p', model: 'worker', description: 'Handwritten' }] }, 'First');
+  ui.configs.push({ id: 'pool-2', name: 'Second', pool: { preference: 'quality', targets: copy([other, low, plain]) } });
+  return ui;
+}
+function pooled() {
+  const ui = twoPools();
+  ui.activeConfigId = 'work';
+  ui.configs.push({ id: 'work', name: 'Pool', pool: { preference: 'balanced', targets: [low, high, plain, { ...other, enabled: false }] } });
+  return ui;
+}
 const proposal = (model = 'worker') => ({ provider: 'p', model, generated: 'Proposed ' + model, basis: 'Model metadata' });
 const history = () => ({ records: [{ ...high, id: 'r1', time: 1700000000000, outcome: 'partial', lesson: 'Check tests', tags: ['review'], disabled: false,
   usage: { inputTokens: 200, outputTokens: 40, cacheReadTokens: 0 }, estimatedCost: { amount: 0.05, currency: 'USD' } }],
@@ -75,7 +81,8 @@ function setup(context, initial = pooled(), language = 'en') {
   h.ui = new plugin.RouterView();
   h.catalog = new plugin.ModelCatalog(ctx);
   h.catalog.publish({ status: 'ready', ...plugin.normalizeCatalog(catalog), health: catalog.health });
-  h.nodes = () => flatten(plugin.RouterSettings({ editor: h.editor, ui: h.ui, catalog: h.catalog, t }));
+  h.render = () => plugin.RouterSettings({ editor: h.editor, ui: h.ui, catalog: h.catalog, t });
+  h.nodes = () => flatten(h.render());
   h.all = attr => h.nodes().filter(node => node?.props?.[attr] !== undefined);
   h.section = (attr, value) => flatten(h.nodes().find(node => node?.props?.[attr] === value));
   h.field = (key, nodes = h.nodes()) => nodes.find(node => node?.props?.['aria-label'] === t(key));
@@ -86,28 +93,56 @@ function setup(context, initial = pooled(), language = 'en') {
   h.fill = (key, value) => h.field(key).props.onChange({ target: { value } });
   h.option = label => h.nodes().find(node => node?.props?.type === 'checkbox' && node.props['aria-label'] === label);
   h.row = row => h.section('data-pool-target', identity(row));
+  h.area = () => h.nodes().find(node => node?.type === 'textarea');
+  h.choose = row => h.fill('chooseModel', plugin.modelKey(row));
+  h.create = () => { h.click('managePresetOps'); h.click('poolCreate'); };
   context.after(() => { h.ui.cancelPoolRequest(); h.editor.dispose(); h.catalog.dispose(); });
   return h;
 }
 
-test('a fresh profile leads with a smart pool, keeps the classic entry and never fabricates a saved preset', async context => {
+test('a fresh profile opens an empty pool and cannot enable routing until a verified target is added', async context => {
   const h = setup(context, null, 'zh');
-  assert.equal(h.button('poolCreate').props.children.at(-1), '创建智能模型池');
-  assert.equal(h.all('data-classic-editor')[0].props.hidden, true);
-  h.click('poolUseClassic'); assert.equal(h.all('data-classic-editor')[0].props.hidden, false);
-  h.click('poolCreate'); assert.equal(h.all('data-pool-preview-target').length, 0);
-  h.fill('chooseModel', plugin.modelKey(low)); assert.equal(h.button('poolAdd').props.disabled, true);
-  h.fill('effort', plugin.effortKey('high')); h.click('poolAdd');
-  assert.equal(h.all('data-pool-preview-target').length, 1); assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0);
-  await h.click('poolConfirmCreate');
-  assert.equal(h.writes.length, 1); assert.equal(h.saved().enabled, false); assert.equal(h.saved().configs.length, 1);
-  assert.deepEqual(h.saved().configs[0].pool.targets, [high]); assert.equal(h.all('data-pool-home').length, 1);
-  for (const key of ['roles', 'levels', 'defaultModel', 'defaultHelp']) assert.ok(!h.nodes().includes(h.t(key)));
-  assert.equal(h.all('data-default-model').length, 0); assert.equal(h.requests.length, 0);
+  assert.equal(h.all('data-pool-home').length, 1); assert.equal(h.all('data-pool-target').length, 0);
+  assert.equal(h.saved(), undefined); assert.deepEqual(copy(h.state().draft), copy(plugin.emptyDraft()));
+  const toggle = h.field('enabled'); assert.equal(toggle.props.disabled, true); toggle.props.onClick();
+  assert.equal(h.state().dirty, false); assert.equal(await h.editor.save(), false);
+  h.choose(low); assert.equal(h.button('poolAdd').props.disabled, true);
+  h.fill('effort', plugin.effortKey('high')); assert.equal(h.timers.size, 0); assert.equal(h.writes.length, 0);
+  h.click('poolAdd'); await h.flush();
+  assert.equal(h.writes.length, 1); assert.equal(h.saved().enabled, false); assert.equal(h.saved().activeConfigId, 'pool-1');
+  assert.deepEqual(h.saved().configs, singlePool({ targets: [high] }, '默认模型池').configs);
+  assert.equal(h.field('enabled').props.disabled, false); assert.equal(h.requests.length, 0);
 });
 
-test('copy preview defaults to current only; additions, omissions and disabled manual entries require explicit confirmation', async context => {
-  const initial = classic(), h = setup(context, initial);
+test('creating the first named pool reuses the unsaved placeholder and offers no phantom copy', async context => {
+  const h = setup(context, null); h.click('managePresetOps');
+  assert.equal(h.button('copyConfig'), undefined); h.click('poolCreate');
+  assert.equal(h.option('Default pool'), undefined); h.fill('poolNewName', 'My first pool');
+  h.choose(plain); h.click('poolAdd'); assert.equal(h.all('data-pool-preview-target').length, 1);
+  assert.equal(h.button('poolRemove').props['aria-label'], h.t('poolRemove') + ' · p / plain / ' + h.t('noEffortLabel'));
+  assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0); await h.click('poolConfirmCreate');
+  assert.equal(h.writes.length, 1); assert.equal(h.saved().enabled, false); assert.equal(h.saved().configs.length, 1);
+  const [row] = h.saved().configs; assert.equal(row.id, 'pool-1'); assert.equal(row.name, 'My first pool');
+  assert.equal(h.saved().activeConfigId, row.id); assert.deepEqual(row.pool.targets, [plain]);
+  h.click('managePresetOps'); assert.ok(h.button('copyConfig'));
+});
+
+test('captured pool controls cannot cross a reconnect, an ABA switch or a same-revision write lock', async context => {
+  const h = setup(context, twoPools());
+  const oldInput = h.field('poolInstruction'), oldPicker = h.field('chooseModel');
+  const useStale = () => {
+    oldInput.props.onCompositionStart(); change(oldInput, 'Stale'); change(oldPicker, plugin.modelKey(other));
+    assert.equal(h.editor.composing, false); assert.equal(h.state().dirty, false); assert.equal(h.timers.size, 0);
+    assert.equal(h.field('chooseModel').props.value, '');
+  };
+  h.change({ writable: false }, false); useStale(); h.change({ writable: true });
+  for (const id of ['pool-2', 'pool-1']) { assert.equal(await h.editor.switchConfig(id), true); useStale(); }
+  const input = h.field('poolInstruction'); await h.editor.resetConnection(); change(input, 'After reset');
+  assert.equal(h.state().dirty, false); assert.equal(h.timers.size, 0); assert.equal(h.writes.length, 2);
+});
+
+test('copy preview defaults to the current pool; a disabled target stays disabled when merged with an enabled one', async context => {
+  const initial = twoPools(), h = setup(context, initial); h.click('managePresetOps');
   h.click('poolCreate'); assert.equal(h.option('First').props.checked, true); assert.equal(h.option('Second').props.checked, false);
   assert.equal(h.all('data-pool-preview-target').length, 3); assert.ok(h.nodes().includes(h.t('poolExcluded')));
   const stale = h.button('poolConfirmCreate'); h.option('Second').props.onChange();
@@ -123,29 +158,26 @@ test('copy preview defaults to current only; additions, omissions and disabled m
   const added = h.saved().configs[2]; assert.equal(h.saved().activeConfigId, added.id);
   assert.deepEqual(Object.keys(added).sort(), ['id', 'name', 'pool']);
   assert.deepEqual(added.pool.targets, [low, high, plain, other].map(row => ({ ...row, enabled: row !== plain })));
-  assert.equal(await h.editor.switchConfig('a'), true); assert.equal(h.all('data-pool-home').length, 0);
-  assert.ok(h.nodes().includes(h.t('roles'))); assert.equal(await h.editor.switchConfig(added.id), true);
+  assert.equal(await h.editor.switchConfig('pool-1'), true); assert.equal(h.all('data-pool-home').length, 1);
+  assert.equal(h.all('data-pool-target').length, 3); assert.equal(await h.editor.switchConfig(added.id), true);
   assert.deepEqual(h.saved().configs.slice(0, 2), initial.configs);
 });
 
-test('v6 original notes survive pool creation; only the matching host receipt may activate it', async context => {
-  const initial = { schemaVersion: 6, enabled: true, activeConfigId: 'a', configs: [{ id: 'a', name: 'Old', defaultCandidateId: 'a', candidates: [
-    { id: 'a', name: 'A', ...low, description: 'Original A' }, { id: 'b', name: 'B', ...high, description: 'Original B' }
-  ] }] };
-  const h = setup(context, initial), gate = deferred(), converted = toDirectConfig(initial);
-  h.click('poolCreate'); const old = h.button('poolConfirmCreate');
+test('pool creation keeps shared notes and activates only after a matching host receipt', async context => {
+  const initial = twoPools(), h = setup(context, initial), gate = deferred();
+  h.create(); const old = h.button('poolConfirmCreate');
   h.mutate = () => gate.promise;
   const pending = old.props.onClick(); await old.props.onClick(); assert.equal(h.writes.length, 1);
-  assert.equal(h.state().configSet.activeConfigId, 'a'); assert.equal(h.all('data-pool-home').length, 0);
+  assert.equal(h.state().configSet.activeConfigId, 'pool-1'); assert.equal(h.all('data-pool-home').length, 0);
   gate.resolve(ok({})); await pending; assert.equal(h.state().receiptUnverified, true);
   assert.equal(h.button('poolConfirmCreate').props.disabled, true); assert.deepEqual(h.saved(), initial);
   h.replace(h.writes[0]); assert.equal(h.all('data-pool-home').length, 1);
-  assert.deepEqual(h.saved().configs[0], converted.configs[0]); assert.deepEqual(h.saved().capabilities, converted.capabilities);
-  assert.equal(h.saved().configs[1].pool.targets[1].enabled, false);
+  assert.deepEqual(h.saved().configs.slice(0, 2), initial.configs); assert.deepEqual(h.saved().capabilities, initial.capabilities);
+  assert.equal(h.saved().activeConfigId, h.saved().configs[2].id); assert.equal(h.saved().configs[2].pool.targets[2].enabled, false);
 });
 
 test('the owner can narrow a merge by exact effort before activation, and changing sources resets those choices', async context => {
-  const initial = classic(), h = setup(context, initial); h.click('poolCreate');
+  const initial = twoPools(), h = setup(context, initial); h.create();
   const option = row => h.section('data-pool-preview-target', identity(row)).find(node => node?.props?.type === 'checkbox');
   assert.equal(option(plain).props.checked, false); option(plain).props.onChange(); assert.equal(option(plain).props.checked, true);
   h.option('Second').props.onChange(); assert.equal(option(plain).props.checked, false);
@@ -204,7 +236,7 @@ test('metadata drafts are scoped by model, edited locally and applied only to ch
   draft().props.onChange({ target: { value: 'Reviewed by owner' } }); stale.props.onClick(); assert.equal(h.timers.size, 0);
   h.click('poolAdopt'); assert.equal(h.writes.length, 0); await h.flush();
   assert.deepEqual(h.saved().capabilities, [{ ...initial.capabilities[0], generated: 'Reviewed by owner', basis: 'Model metadata' }]);
-  assert.equal(h.all('data-archived-sources').length, 1); h.click('poolRemoveGenerated'); await h.flush();
+  h.click('poolRemoveGenerated'); await h.flush();
   assert.deepEqual(h.saved().capabilities, initial.capabilities);
 });
 
@@ -233,13 +265,14 @@ test('navigation, a changed host revision and a mismatched response invalidate o
   assert.equal(h.all('data-pool-home').length, 1); assert.equal(h.timers.size, 0); assert.equal(h.writes.length, 0);
 });
 
-test('new catalog targets must remain verifiable at confirmation; existing preset targets survive a missing catalog', async context => {
-  const h = setup(context, classic()); h.click('poolCreate'); h.fill('chooseModel', plugin.modelKey(other));
+test('new catalog targets must remain verifiable at confirmation; copied pool targets survive a missing catalog', async context => {
+  const h = setup(context, twoPools()); h.create(); h.choose(other);
   h.fill('effort', plugin.effortKey('exact')); h.click('poolAdd'); const confirm = h.button('poolConfirmCreate');
   h.catalog.publish({ status: 'error', groups: [], failures: [] }); await confirm.props.onClick();
   assert.equal(h.writes.length, 0); assert.equal(h.button('poolConfirmCreate').props.disabled, true);
   assert.ok(h.nodes().includes(h.t('poolCatalogChanged'))); h.click('poolRemove'); await h.click('poolConfirmCreate');
-  assert.deepEqual(h.saved().configs.slice(0, 2), classic().configs);
+  assert.deepEqual(h.saved().configs.slice(0, 2), twoPools().configs);
+  assert.deepEqual(h.saved().configs[2].pool.targets.map(identity), [low, high, plain].map(identity));
 });
 
 test('pool health aggregates only enabled grants; each model note control has a unique accessible name', context => {
@@ -286,8 +319,9 @@ test('a pool switch, reconnection or out-of-scope record cannot authorize stale 
   h.invoke = () => ok(history()); await h.click('poolHistoryRefresh'); h.click('record_clear'); const stale = h.button('recordConfirm_clear');
   await h.editor.resetConnection(); await stale.props.onClick(); assert.equal(h.requests.length, 2);
   const gate = deferred(); h.invoke = () => gate.promise; const pending = h.click('poolHistory');
-  h.replace(classic()); gate.resolve(ok(history())); await pending;
-  assert.equal(h.all('data-pool-record').length, 0); assert.equal(h.all('data-default-model').length, 1);
+  h.replace(twoPools()); gate.resolve(ok(history())); await pending;
+  assert.equal(h.all('data-pool-record').length, 0); assert.equal(h.all('data-pool-home').length, 1);
+  assert.equal(h.state().configSet.activeConfigId, 'pool-1');
   assert.equal(h.requests.length, 3); assert.equal(h.writes.length, 0);
 });
 
@@ -351,4 +385,285 @@ test('settings descriptors match host wire bindings and reject malformed draft a
     assert.throws(() => parse(value));
   }
   const value = history(); value.records[0].raw = 'not-for-ui'; assert.doesNotMatch(JSON.stringify(parse(value)), /not-for-ui/);
+});
+
+// Same expansion as flatten(), but every node keeps its rendered ancestors so container
+// rules can be checked against the element that actually holds the node.
+function chain(node, parents = []) {
+  if (node === null || node === undefined || node === false) return [];
+  if (Array.isArray(node)) return node.flatMap(item => chain(item, parents));
+  if (typeof node !== 'object') return [];
+  if (typeof node.type === 'function') return chain(node.type(node.props), parents);
+  return [{ node, parents }, ...chain(node.props?.children, [...parents, node])];
+}
+
+test('both languages expose responsive native controls and honest capability boundaries', context => {
+  for (const language of ['zh', 'en']) {
+    const h = setup(context, pooled(), language), dictionary = plugin.dictionaries[language];
+    const roots = [];
+    const render = () => { const tree = h.render(); roots.push(tree); return flatten(tree); };
+    const nodes = render();
+    for (const key of ['title', 'authority', 'executionEvidence']) assert.ok(nodes.includes(dictionary[key]), key);
+    for (const name of ['poolName', 'poolModels', 'capabilities', 'chooseModel', 'effort']) assert.ok(nodes.includes(dictionary[name]), name);
+    assert.equal(nodes.some(node => node?.type === 'details'), false);
+    for (const key of ['roles', 'modelUsage', 'defaultModel', 'poolUseClassic', 'migrationPending']) assert.ok(!Object.hasOwn(dictionary, key), key);
+    h.ui.go('capabilities');
+    const editor = render();
+    for (const name of ['description', 'descriptionHelp', 'chooseModel']) assert.ok(editor.includes(dictionary[name]), name);
+    h.ui.go('advanced');
+    const advanced = render();
+    assert.ok(advanced.some(node => node?.props?.['data-router-view'] === 'advanced'));
+    assert.ok(advanced.includes(dictionary.advanced)); assert.ok(advanced.includes(dictionary.authority)); assert.ok(advanced.includes(dictionary.limits));
+    assert.equal(advanced.filter(node => node?.type === 'input').length, 2);
+    for (const key of ['maxActivePerModel', 'metadataTimeoutMs'])
+      assert.equal(advanced.filter(node => node?.type === 'input' && node.props['aria-label'] === dictionary[key]).length, 1, key);
+    // Responsive native controls: sizing and overflow rules live in the one shared sheet, never inline.
+    const all = [...nodes, ...editor, ...advanced];
+    const css = nodes.find(node => typeof node === 'string' && node.includes('.dr-root'));
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({ selector: match[1], body: match[2] }));
+    // Only the base rule of a class counts; :hover/:disabled variants never replace the declared size.
+    const rule = name => rules.filter(row => row.selector.split(',').some(part => part.trim().split(/\s+/).pop() === '.' + name)).map(row => row.body).join(';');
+    const mentions = name => rules.some(row => row.selector.split(',').some(part => new RegExp('\\.' + name + '(?![-\\w])').test(part)));
+    assert.equal(all.some(node => node?.props?.style !== undefined), false);
+    const buttons = all.filter(node => node?.type === 'button');
+    assert.ok(buttons.length > 0);
+    for (const node of buttons) {
+      const names = String(node.props.className ?? '').split(' ').filter(Boolean);
+      assert.ok(names.length > 0, 'every button is styled by the shared sheet');
+      for (const name of names) assert.ok(mentions(name), name);
+      assert.notEqual(rule(names[0]), '', names[0]);
+    }
+    const controls = all.filter(node => ['input', 'select', 'textarea'].includes(node?.type));
+    assert.ok(controls.length > 0);
+    for (const node of controls) assert.ok(String(node.props.className ?? '').split(' ').includes('dr-input'), node.type);
+    for (const [name, size] of [['dr-btn', 'min-height: 32px'], ['dr-btn-sm', 'min-height: 28px'], ['dr-back', 'min-height: 28px'],
+      ['dr-chip', 'min-height: 30px'], ['dr-switch', 'height: 24px'], ['dr-input', 'min-height: 34px'], ['dr-textarea', 'min-height: 84px']])
+      assert.ok(rule(name).includes(size), name + ' → ' + size);
+    // The old fieldset/section min-width guard: every panel is itself min-width:0 or inside a min-width:0 container.
+    const containers = roots.flatMap(tree => chain(tree)).filter(entry => ['fieldset', 'section'].includes(entry.node.type));
+    assert.ok(containers.length > 0); assert.equal(all.some(node => node?.type === 'fieldset'), false);
+    for (const { node, parents } of containers) {
+      const own = String(node.props.className ?? '').split(' ').filter(Boolean);
+      for (const name of own) assert.ok(mentions(name), name);
+      assert.notEqual(rule(own[0]), '', own[0]);
+      const names = [node, ...parents].flatMap(item => String(item.props?.className ?? '').split(' ').filter(Boolean));
+      assert.ok(names.some(name => rule(name).includes('min-width: 0')), node.props.className);
+    }
+    for (const name of ['dr-root', 'dr-page', 'dr-head', 'dr-sec', 'dr-sub-head', 'dr-field', 'dr-card', 'dr-chips', 'dr-input', 'dr-status-text'])
+      assert.ok(rule(name).includes('min-width: 0'), name);
+    assert.doesNotMatch(css, /#[a-f0-9]{3,8}|rgba?\(/i);
+    if (language === 'zh') { assert.match(dictionary.authority, /仅传文本，不转发图片/); assert.match(dictionary.executionEvidence, /保存或列出.*不会执行.*不能证明.*实际路由.*router_status/); }
+    else { assert.match(dictionary.authority, /text-only.*does not forward images/); assert.match(dictionary.executionEvidence, /Saving or listing.*does not execute.*prove actual child routing.*router_status/); }
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test('unsupported documents are read-only even when masked by a valid pool or hidden in an inactive row', async context => {
+  const bad = [null, {}, ...[0, 6, 7, 9].map(schemaVersion => ({ ...twoPools(), schemaVersion }))];
+  for (const mutate of [ui => { delete ui.configs[1].pool; }, ui => { delete ui.configs[1].pool.preference; },
+    ui => { ui.configs[1].roles = []; }, ui => { ui.configs[1].defaultModel = low; }, ui => { ui.configs[1].manualModels = []; },
+    ui => { ui.configs[1].pool.targets[0].effort = 'default'; }, ui => { ui.limits = { unknown: 2 }; },
+    ui => ui.capabilities.push(ui.capabilities[0]), ui => { ui.capabilities[0].description = 'x'.repeat(1001); },
+    ui => { ui.capabilities[0].sources = [{ secret: 'DO-NOT-PRINT' }]; }]) {
+    const ui = twoPools(); mutate(ui); bad.push(ui);
+  }
+  const valid = { ui: twoPools() };
+  for (const invalid of [{ policy: {} }, { ...valid, policy: {} }, ...bad.map(ui => ({ ui }))]) {
+    for (const [user, value] of [[invalid, invalid], [invalid, valid], [valid, invalid]]) {
+      const h = setup(context, twoPools()); h.change({ user, value });
+      const nodes = h.nodes(); assert.equal(h.state().invalidSource, true);
+      assert.ok(nodes.some(text => typeof text === 'string' && text.includes(h.t('invalidSource'))));
+      if (Number.isInteger(invalid.ui?.schemaVersion)) assert.ok(nodes.some(text => typeof text === 'string' && text.includes('ui.schemaVersion: ' + invalid.ui.schemaVersion)));
+      assert.equal(nodes.some(node => ['input', 'select', 'textarea', 'pre'].includes(node?.type)), false);
+      assert.equal(h.field('enabled').props.disabled, true); assert.equal(h.button('poolAdd'), undefined);
+      assert.equal(h.button('advancedLink'), undefined); assert.ok(!nodes.includes(h.t('sessionToolHint')));
+      const rendered = nodes.map(node => typeof node === 'object' ? { ...node.props, children: undefined } : node);
+      assert.doesNotMatch(JSON.stringify([rendered, h.state()]), /DO-NOT-PRINT/);
+      assert.equal(h.editor.edit(next => { next.enabled = true; }), false);
+      assert.equal(await h.editor.save(), false); assert.equal(await h.editor.renameConfig('Never'), false);
+      assert.equal(h.writes.length, 0); assert.deepEqual(h.saved(), user.ui);
+    }
+  }
+});
+
+test('cross-realm validation rejects non-data properties without calling getters or coercing invalid efforts to null', context => {
+  let calls = 0;
+  for (const mutate of [row => { row.extra = undefined; }, row => { row.effort = NaN; },
+    row => Object.defineProperty(row, 'model', { get() { calls++; return 'm1'; } }), row => Object.defineProperty(row, 'hidden', { value: 2 }),
+    row => { row[Symbol('hidden')] = 1; }, row => { row.toJSON = () => { calls++; return low; }; }]) {
+    const ui = twoPools(), h = setup(context); mutate(ui.configs[1].pool.targets[0]);
+    h.change({ user: { ui } }); assert.equal(h.state().invalidSource, true); assert.equal(h.editor.canManageConfigs(), false);
+  }
+  assert.equal(calls, 0);
+});
+
+test('a valid but different overlay cannot silently overwrite an inactive pool', async context => {
+  const h = setup(context, twoPools()), overlay = twoPools();
+  overlay.configs[1].name = 'Changed by another layer'; h.change({ value: { ui: overlay } });
+  assert.equal(h.state().invalidSource, true); assert.ok(h.nodes().includes(h.t('layerMismatch')));
+  assert.equal(await h.editor.switchConfig('pool-2'), false); assert.equal(h.writes.length, 0);
+  const replacement = twoPools(); h.replace(replacement); await h.editor.reload(); assert.equal(h.state().invalidSource, false);
+  h.click('capabilities'); change(h.area(), 'New note'); await h.flush();
+  assert.equal(h.writes.length, 1); assert.deepEqual(h.saved().configs, replacement.configs);
+  assert.deepEqual(h.saved().capabilities, [{ ...replacement.capabilities[0], description: 'New note' }]);
+});
+
+test('invalid hidden or effective updates fence edits and IME; newer host revisions discard the old draft', async context => {
+  for (const hidden of [false, true]) for (const bumped of [false, true]) {
+    const h = setup(context); h.click('capabilities'); const old = h.area(); change(old, 'retain dirty draft');
+    const draft = copy(h.state().draft), broken = { ui: { schemaVersion: 0 } };
+    h.change({ revision: bumped ? 5 : 4, user: broken, value: hidden ? { ui: pooled() } : broken });
+    assert.equal(h.state().invalidSource, true);
+    if (bumped) {
+      assert.equal(h.state().dirty, false); assert.equal(h.state().error, h.t('conflict'));
+      assert.doesNotMatch(JSON.stringify(h.state()), /retain dirty draft/);
+    } else { assert.equal(h.state().dirty, true); assert.deepEqual(copy(h.state().draft), draft); }
+    const before = copy(h.state().draft); old.props.onCompositionStart(); change(old, 'stale');
+    assert.equal(h.editor.composing, false); assert.deepEqual(copy(h.state().draft), before);
+    assert.equal(await h.editor.save(), false); await h.editor.resetConnection(); await h.editor.reload();
+    assert.equal(h.state().invalidSource, true); assert.equal(h.writes.length, 0);
+  }
+});
+
+test('receipt normalization fills only schema defaults and never repairs invalid or unsupported documents', () => {
+  const base = singlePool({ targets: [low] }, ' First ');
+  assert.deepEqual(copy(plugin.normalizeAckUi(base)), { ...base, limits: copy(plugin.emptyDraft().limits), capabilities: [],
+    configs: [{ ...base.configs[0], name: 'First', pool: { preference: 'balanced', experience: false, retentionDays: 90, targets: [{ ...low, enabled: true }] } }] });
+  for (const value of [null, {}, { ...base, schemaVersion: 7 }, { ...base, extra: [] }, { ...base, capabilities: [{ model: 'm1', provider: 'p' }] }]) {
+    assert.deepEqual(copy(plugin.normalizeAckUi(value)), value);
+  }
+});
+
+test('noncanonical native IDs never enter pool or shared capability pickers', context => {
+  const h = setup(context), response = copy(catalog);
+  const bad = [' padded', 'padded ', 'x'.repeat(201), 'tab\there'];
+  const group = response.groups[0];
+  for (const id of bad) {
+    response.groups.push({ id, models: [{ id: 'bad-provider' }] });
+    group.models.push({ id }); group.models[0].reasoning.efforts.push({ id });
+  }
+  group.models.push({ id: 'only-invalid', reasoning: { efforts: bad.map(id => ({ id })) } });
+  h.catalog.publish({ status: 'ready', ...plugin.normalizeCatalog(response) });
+  const options = name => flatten(h.field(name)).filter(item => item?.type === 'option').map(item => item.props.value);
+  const rejected = [...bad.flatMap(id => [{ provider: id, model: 'bad-provider' }, { provider: 'p', model: id }]), { provider: 'p', model: 'only-invalid' }];
+  for (const row of rejected) {
+    assert.equal(options('chooseModel').includes(plugin.modelKey(row)), false); h.choose(row);
+  }
+  assert.equal(h.field('chooseModel').props.value, ''); h.choose(low);
+  for (const id of bad) { assert.equal(options('effort').includes(plugin.effortKey(id)), false); h.fill('effort', plugin.effortKey(id)); }
+  assert.equal(h.button('poolAdd').props.disabled, true); assert.equal(h.state().dirty, false);
+  h.click('capabilities'); const offered = options('chooseModel');
+  for (const row of rejected) assert.equal(offered.includes(plugin.modelKey(row)), false);
+  assert.ok(offered.includes(plugin.modelKey(plain))); assert.equal(h.writes.length, 0);
+});
+
+test('undoing new shared notes cancels autosave and leaves all pools unchanged', async context => {
+  const initial = twoPools(), h = setup(context, initial), baseline = copy(h.state().draft); h.click('capabilities');
+  for (const row of [other, plain]) {
+    h.choose(row); change(h.area(), 'Not final'); assert.equal(h.timers.size, 1); assert.equal(h.state().dirty, true);
+    change(h.area(), ''); assert.equal(h.timers.size, 0); assert.equal(h.state().dirty, false);
+    assert.deepEqual(copy(h.state().draft), baseline);
+  }
+  assert.equal(await h.editor.save(), false); assert.deepEqual(h.saved(), initial); assert.equal(h.writes.length, 0);
+});
+
+test('a full shared library prevents additions but still permits editing an existing model note', async context => {
+  const ui = twoPools();
+  while (ui.capabilities.length < 4096) ui.capabilities.push({ provider: 'past', model: 'm' + ui.capabilities.length, description: '' });
+  const h = setup(context, ui); h.click('capabilities'); h.choose(other); const blocked = h.area();
+  assert.equal(blocked.props.disabled, true); assert.ok(h.nodes().includes(h.t('capabilityLimit')));
+  change(blocked, 'overflow'); assert.equal(h.state().dirty, false); assert.equal(h.timers.size, 0);
+  h.choose(low); assert.equal(h.area().props.disabled, false); change(h.area(), 'Merged text'); await h.flush();
+  const saved = h.saved().capabilities;
+  assert.equal(saved.length, 4096); assert.deepEqual(saved[0], { ...ui.capabilities[0], description: 'Merged text' });
+  assert.deepEqual(saved.slice(1), ui.capabilities.slice(1));
+});
+
+test('shared notes key by provider and model, respect IME and reach inactive pools across efforts', async context => {
+  const initial = twoPools(), h = setup(context, initial), response = copy(catalog);
+  const second = { provider: 'another', model: 'worker' };
+  response.groups.push({ id: second.provider, models: [{ id: second.model }] });
+  h.catalog.publish({ status: 'ready', ...plugin.normalizeCatalog(response) }); h.click('capabilities');
+  const options = flatten(h.field('chooseModel')).filter(node => node?.type === 'option').map(node => node.props.value);
+  assert.deepEqual(options, [low, plain, other, second].map(plugin.modelKey));
+  assert.ok(h.nodes().some(text => typeof text === 'string' && text.includes('First · Second'))); assert.equal(h.area().props.maxLength, 1000);
+  const old = h.area(); old.props.onCompositionStart(); change(old, '适合审阅');
+  assert.equal(await h.editor.save(), false); assert.equal(h.writes.length, 0); old.props.onCompositionEnd(); await h.flush();
+  assert.deepEqual(h.saved().configs, initial.configs);
+  assert.deepEqual(h.saved().capabilities, [{ ...initial.capabilities[0], description: '适合审阅' }]);
+  h.choose(second); assert.equal(h.area().props.value, ''); assert.ok(h.nodes().includes(h.t('unused')));
+  change(old, 'stale text'); assert.equal(h.state().dirty, false);
+  for (const value of [' trailing ', 'unsafe\nline', 'x'.repeat(1001)]) {
+    change(h.area(), value); assert.equal(h.area().props['aria-invalid'], true);
+    assert.ok(h.nodes().includes(h.t('descriptionInvalid'))); assert.equal(await h.editor.save(), false);
+  }
+  change(h.area(), 'x'.repeat(1000)); await h.flush();
+  assert.deepEqual(h.saved().capabilities[1], { ...second, description: 'x'.repeat(1000) });
+  assert.equal(await h.editor.switchConfig('pool-2'), true); h.click('back');
+  assert.ok(h.nodes().includes('适合审阅')); assert.deepEqual(h.saved().configs, initial.configs);
+});
+
+test('an invalid shared note stays discoverable after selecting another model or leaving the page', async context => {
+  const h = setup(context); h.click('capabilities'); h.choose(other);
+  change(h.area(), 'not finished '); h.choose(low);
+  assert.equal(h.area().props.value, 'Handwritten'); assert.equal(await h.editor.save(), false);
+  const warning = flatten(h.all('data-invalid-notes')[0]); assert.ok(warning.includes(h.t('fixNote')));
+  warning.find(node => node?.type === 'button' && node.props.children.includes('p / other')).props.onClick();
+  assert.equal(h.area().props.value, 'not finished '); assert.equal(h.area().props['aria-invalid'], true);
+  h.click('back'); assert.ok(h.nodes().includes('p / other · ' + h.t('descriptionInvalid')));
+  h.click('capabilities'); assert.equal(h.area().props.value, 'not finished ');
+  change(h.area(), 'finished'); assert.equal(h.all('data-invalid-notes').length, 0);
+  await h.flush(); assert.equal(h.writes.length, 1);
+});
+
+test('pool deletion disarms on host revisions, reused IDs, active edits, reconnect and cancellation', async context => {
+  for (const scenario of ['revision', 'target', 'active', 'reset', 'cancel']) {
+    const h = setup(context, twoPools()); h.click('managePresetOps');
+    assert.equal(h.button('switchConfig').props['aria-label'], h.t('switchConfig') + ' Second');
+    h.click('deleteConfig');
+    const old = h.button('confirmDeleteConfig'); assert.equal(old.props.disabled, false);
+    if (scenario === 'reset') await h.editor.resetConnection();
+    else if (scenario === 'cancel') h.click('cancelDeleteConfig');
+    else {
+      const ui = twoPools();
+      if (scenario === 'target') ui.configs[1].name = 'Different pool, same id';
+      if (scenario === 'active') ui.configs[0].pool.preference = 'quality';
+      h.change({ revision: scenario === 'revision' ? 5 : 4, user: { ui }, value: { ui } });
+    }
+    assert.equal(h.button('confirmDeleteConfig'), undefined, 'must disarm on re-render: ' + scenario);
+    const before = copy(h.saved()); await old.props.onClick(); assert.equal(h.writes.length, 0); assert.deepEqual(h.saved(), before);
+    h.click('deleteConfig'); await h.click('confirmDeleteConfig');
+    assert.equal(h.writes.length, 1); assert.deepEqual(h.writes[0].configs, [before.configs[0]]);
+  }
+});
+
+test('a pending save keeps text focusable but fences edits and actions until a verified receipt', async context => {
+  const h = setup(context), gate = deferred(), accept = h.mutate;
+  h.mutate = async value => { await gate.promise; return accept(value); };
+  h.fill('poolInstruction', 'Editing'); const pending = h.flush();
+  assert.equal(h.state().saving, true); assert.equal(h.state().receiptUnverified, true);
+  for (const key of ['poolInstruction', 'poolDays']) {
+    assert.equal(h.field(key).props.readOnly, true); assert.equal(h.field(key).props.disabled, false);
+  }
+  for (const key of ['chooseModel', 'effort', 'poolPreference']) assert.equal(h.field(key).props.disabled, true);
+  assert.equal(h.button('poolDraft').props.disabled, true);
+  h.fill('poolInstruction', 'Must not apply'); assert.equal(h.state().draft.pool.instruction, 'Editing');
+  gate.resolve(); await pending; assert.equal(h.writes.length, 1); assert.equal(h.saved().configs[2].pool.instruction, 'Editing');
+  assert.equal(h.field('poolInstruction').props.readOnly, false);
+  h.mutate = () => ok({}); h.fill('poolInstruction', 'Unverified'); await h.flush();
+  assert.equal(h.state().receiptUnverified, true); assert.equal(h.field('poolInstruction').props.disabled, true);
+});
+
+test('an altered inactive pool never acknowledges the requested write, raw or effective', async context => {
+  for (const raw of [false, true]) {
+    const h = setup(context);
+    h.mutate = request => {
+      const actual = copy(request); actual.configs[1].pool.targets[0].effort = null;
+      h.change({ revision: 5, user: { ui: raw ? actual : request }, value: { ui: actual } }); return ok({});
+    };
+    h.fill('poolInstruction', 'Pending'); await h.flush();
+    assert.equal(h.state().saved, false); assert.equal(h.state().receiptUnverified, raw); assert.equal(h.state().savedButNotLive, !raw);
+    assert.equal(await h.editor.switchConfig('pool-2'), false); assert.equal(await h.editor.save(), false);
+    assert.equal(h.writes.length, 1); assert.equal(h.timers.size, 0);
+  }
 });

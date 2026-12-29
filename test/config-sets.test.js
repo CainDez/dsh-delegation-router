@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizePolicy, normalizeConfigSets, configuredTargets, modelTarget } from '../src/config.js';
-import { compileStoredConfig } from './preset-fixture.js';
+import { compilePluginConfig, initialConfig, normalizePolicy, normalizeConfigSets, configuredTargets } from '../src/config.js';
+import { target } from './pool-fixture.js';
 
-const candidate = (id = 'fixed') => ({ id, name: 'Global ' + id, provider: 'provider-' + id, model: 'model-' + id, effort: null, description: 'Global description' });
-const entry = (id = 'one', name = 'One', extra) => ({ id, name, defaultCandidateId: 'fixed', candidates: [candidate()], ...extra });
-const sets = (configs = [entry()]) => ({ schemaVersion: 6, enabled: true, activeConfigId: configs[0]?.id, configs });
+const entry = (id = 'one', name = 'One', targets = [target('model')]) => ({ id, name, pool: { targets, preference: 'balanced' } });
+const sets = (configs = [entry()]) => ({ schemaVersion: 8, enabled: true, activeConfigId: configs[0]?.id, configs });
+const compileStoredConfig = ui => compilePluginConfig({ ui }).policy;
 const invalid = raw => {
   assert.throws(() => normalizeConfigSets(raw), { code: 'INVALID_CONFIG' });
   assert.throws(() => compileStoredConfig(raw), { code: 'INVALID_CONFIG' });
@@ -14,75 +14,63 @@ function frozen(value) {
   if (value && typeof value === 'object') { assert.ok(Object.isFrozen(value)); Object.values(value).forEach(frozen); }
 }
 
-test('only an absent document initializes empty; old schemas and top-level candidates reject', () => {
+test('only an absent document initializes the empty balanced pool; older documents are not upgraded', () => {
+  const empty = { schemaVersion: 8, activeConfigId: 'pool-1', capabilities: [],
+    configs: [{ id: 'pool-1', name: 'Default pool', pool: { targets: [], preference: 'balanced' } }] };
+  assert.deepEqual(initialConfig(), empty);
+  assert.deepEqual(normalizeConfigSets(), normalizeConfigSets(empty));
   assert.deepEqual(compileStoredConfig(), normalizePolicy());
-  assert.equal(normalizeConfigSets().schemaVersion, 7);
-  for (const value of [null, {}, [], false, 'text', { schemaVersion: 6 }, { ...sets(), candidates: [] },
-    { schemaVersion: 3, enabled: false, candidates: [] }, { ...sets(), schemaVersion: 4 }, { ...sets(), schemaVersion: 5 }, { ...sets(), schemaVersion: undefined }]) invalid(value);
+  assert.deepEqual(compileStoredConfig(empty), normalizePolicy());
+  for (const value of [null, {}, [], false, 'text', { schemaVersion: 8 }, { ...sets(), candidates: [] }]) invalid(value);
+  for (const schemaVersion of [undefined, 3, 4, 5, 6, 7, 9, '8']) invalid({ ...sets(), schemaVersion });
+  const header = { id: 'one', name: 'One' };
+  invalid({ ...sets(), schemaVersion: 6, configs: [{ ...header, defaultCandidateId: 'a',
+    candidates: [{ id: 'a', name: 'A', ...target('m') }] }] });
+  invalid({ ...sets(), schemaVersion: 7, configs: [{ ...header, defaultModel: target('m') }] });
 });
-test('v6 only accepts per-model capacity and metadata timeout as routing limits', () => {
+
+test('routing limits accept only per-model capacity and metadata timeout within bounds', () => {
   assert.deepEqual(compileStoredConfig(sets()).limits, { maxActivePerModel: 8, metadataTimeoutMs: 5000 });
   const limits = { maxActivePerModel: 3, metadataTimeoutMs: 15000 };
   assert.deepEqual(compileStoredConfig({ ...sets(), limits }).limits, limits);
+  for (const limits of [{ maxActivePerModel: 1, metadataTimeoutMs: 1 }, { maxActivePerModel: 1000000, metadataTimeoutMs: 600000 }]) {
+    assert.deepEqual(compileStoredConfig({ ...sets(), limits }).limits, limits);
+  }
+  for (const limits of [{ maxActivePerModel: 0 }, { maxActivePerModel: 1000001 }, { metadataTimeoutMs: 600001 },
+    { metadataTimeoutMs: 0 }, { metadataTimeoutMs: '5000' }, { maxActivePerModel: 1.5 }]) invalid({ ...sets(), limits });
   for (const retired of [{ maxPendingStarts: 32 }, { maxCreationsPerParent: 64 }]) {
     invalid({ ...sets(), limits: { ...limits, ...retired } });
   }
 });
-const fullEntry = (id = 'one', name = 'One', candidates = [candidate('fixed')], extra) => ({ id, name, candidates, ...extra });
-test('v6 compiles current full profiles independently of sibling presets', () => {
-  const first = fullEntry('one', '  手动选择  ', [candidate('shared-id')], { defaultCandidateId: 'shared-id' });
-  const second = fullEntry('two', 'Two', [{ ...candidate('shared-id'), model: 'another-model', effort: 'high' }, candidate('only-two')], { defaultCandidateId: 'only-two' });
+
+test('only the active pool contributes targets and normalization neither mutates nor aliases the input', () => {
+  const first = entry('one', '  手动选择  ', [target('shared', 'low')]);
+  const second = entry('two', 'Two', [target('shared', 'high'), target('only-two')]);
   const raw = sets([first, second]);
   const before = structuredClone(raw), normalized = normalizeConfigSets(raw);
   frozen(normalized); assert.deepEqual(raw, before); assert.deepEqual(normalizeConfigSets(normalized), normalized);
   assert.equal(normalized.configs[0].name, '手动选择');
-  assert.notEqual(normalized.configs[0].candidates[0], raw.configs[0].candidates[0]);
-  assert.equal(Object.hasOwn(normalized, 'candidates'), false);
-  assert.deepEqual(compileStoredConfig(raw).defaultModel, modelTarget(first.candidates[0]));
-  assert.deepEqual(configuredTargets(compileStoredConfig(raw)), first.candidates.map(modelTarget));
-  raw.activeConfigId = 'two'; assert.deepEqual(configuredTargets(compileStoredConfig(raw)), second.candidates.map(modelTarget).reverse());
+  assert.notEqual(normalized.configs[0].pool.targets[0], first.pool.targets[0]);
+  assert.deepEqual(configuredTargets(compileStoredConfig(raw)), first.pool.targets);
+  raw.activeConfigId = 'two';
+  assert.deepEqual(configuredTargets(compileStoredConfig(raw)), second.pool.targets);
 });
 
-test('v6 requires a local default only for an enabled active preset; every supplied default must be local', () => {
-  const raw = sets([fullEntry('one', 'One', [candidate()], { defaultCandidateId: 'fixed' }), fullEntry('two', 'Two', [])]);
-  assert.deepEqual(normalizeConfigSets(raw).configs[1], fullEntry('two', 'Two', []));
-  raw.activeConfigId = 'two'; invalid(raw);
-  raw.enabled = false; assert.deepEqual(configuredTargets(compileStoredConfig(raw)), []);
-  assert.equal(Object.hasOwn(compileStoredConfig(raw), 'defaultModel'), false);
-  raw.configs[1].candidates = [candidate('only-two')];
-  invalid({ ...raw, enabled: true });
-  for (const defaultCandidateId of [null, '', 'fixed', 'pool-only', 1]) {
-    raw.configs[1].defaultCandidateId = defaultCandidateId; invalid(raw);
-    raw.activeConfigId = 'one'; invalid(raw); raw.activeConfigId = 'two';
-  }
-  raw.configs[1].defaultCandidateId = 'only-two';
-  assert.deepEqual(compileStoredConfig({ ...raw, enabled: true }).defaultModel, modelTarget(raw.configs[1].candidates[0]));
+test('inactive pools require complete, unique triples and dense target arrays', () => {
+  const inactive = targets => sets([entry(), entry('two', 'Two', targets)]);
+  const missing = inactive([]); delete missing.configs[1].pool.targets; invalid(missing);
+  const model = target('m');
+  for (const targets of [null, {}, Array(1), Object.assign(Array(1), { 4294967295: model }), [model, model],
+    [{ ...model, effort: 'default' }], [{ ...model, effort: undefined }], [{ ...model, model: undefined }],
+    [{ provider: 'p', model: 'm' }]]) invalid(inactive(targets));
 });
 
-test('v6 forbids overrides and validates complete inactive profiles without evaluating getters', () => {
-  const raw = () => sets([fullEntry('one', 'One', [candidate()], { defaultCandidateId: 'fixed' }), fullEntry('two', 'Two', [candidate('other')])]);
-  for (const key of ['overrides', 'policy', 'limits', 'enabled', 'provider', 'model', 'effort']) {
-    const value = raw(); value.configs[1][key] = undefined; invalid(value);
-  }
-  for (const candidates of [undefined, null, {}, Array(1), [candidate(), candidate()], [{ ...candidate(), effort: 'default' }], [{ ...candidate(), effort: undefined }], [{ ...candidate(), model: undefined }]]) {
-    const value = raw(); value.configs[1].candidates = candidates; invalid(value);
-  }
-  const omitted = raw(); delete omitted.configs[1].candidates; invalid(omitted);
-  const sparse = raw(); sparse.configs[1].candidates = Object.assign(Array(1), { 4294967295: candidate() }); invalid(sparse);
-  let reads = 0; const accessor = raw();
-  Object.defineProperty(accessor.configs[1].candidates[0], 'model', { enumerable: true, get() { reads++; return 'not read'; } });
-  invalid(accessor); assert.equal(reads, 0);
-});
-
-test('v6 permits 32 separate 128-profile presets', () => {
-  const candidates = Array.from({ length: 128 }, (_, index) => candidate('candidate-' + index));
-  const configs = Array.from({ length: 32 }, (_, index) => fullEntry('preset-' + index, 'Preset ' + index,
-    candidates.map(profile => ({ ...profile, name: 'Label ' + index + ' ' + profile.id })), { defaultCandidateId: candidates[index].id }));
-  const raw = sets(configs); raw.activeConfigId = 'preset-31';
-  const normalized = normalizeConfigSets(raw);
-  assert.equal(normalized.configs.length, 32); assert.equal(Object.hasOwn(normalized, 'candidates'), false);
-  assert.deepEqual(new Set(configuredTargets(compileStoredConfig(raw))), new Set(configs[31].candidates.map(modelTarget)));
-  configs[0].candidates.push(candidate('excess')); invalid(raw);
+test('32 pools can each hold 128 targets independently', () => {
+  const configs = Array.from({ length: 32 }, (_, i) => entry(`pool-${i}`, `Pool ${i}`,
+    Array.from({ length: 128 }, (_, j) => target(`model-${i}-${j}`))));
+  const raw = { ...sets(configs), activeConfigId: 'pool-31' };
+  assert.equal(normalizeConfigSets(raw).configs.length, 32);
+  assert.deepEqual(configuredTargets(compileStoredConfig(raw)), configs[31].pool.targets);
 });
 
 test('configuration list requires 1–32 entries and an exact active id without fallback', () => {
@@ -96,7 +84,7 @@ test('configuration list requires 1–32 entries and an exact active id without 
   const omitted = sets(); delete omitted.activeConfigId; invalid(omitted);
 });
 
-test('preset ids are safe case-sensitive strings; names trim and compare under toLowerCase without scene restrictions', () => {
+test('pool ids are safe case-sensitive strings; names trim and compare under toLowerCase without scene restrictions', () => {
   for (const id of ['A.z_9-1', 'a'.repeat(120), 'constructor', '0']) assert.equal(normalizeConfigSets(sets([entry(id)])).activeConfigId, id);
   assert.equal(normalizeConfigSets(sets([entry('a', 'First'), entry('A', 'Second')])).configs.length, 2);
   invalid(sets([entry('same', 'First'), entry('same', 'Second')]));
@@ -107,23 +95,23 @@ test('preset ids are safe case-sensitive strings; names trim and compare under t
   assert.equal(normalizeConfigSets(sets([entry('a', 'é'), entry('b', 'e\u0301')])).configs.length, 2);
 });
 
-test('strict storage rejects global defaults and per-preset settings', () => {
+test('strict storage rejects global defaults and per-pool settings', () => {
   for (const extra of [{ defaultCandidateId: 'fixed' }, { auditFile: 'audit' }, { scenario: 'anything' }, { unknown: undefined }]) invalid({ ...sets(), ...extra });
-  for (const key of ['policy', 'candidates', 'provider', 'model', 'effort', 'enabled', 'limits', 'auditFile', 'unknown']) invalid(sets([{ ...entry(), [key]: undefined }]));
-  for (const overrides of [null, {}, 'text', Array(1), Array(3).fill({ id: 'fixed', name: 'Repeated' })]) invalid(sets([entry('one', 'One', { overrides })]));
+  for (const key of ['overrides', 'policy', 'provider', 'model', 'effort', 'enabled', 'limits', 'auditFile', 'capabilities', 'unknown']) {
+    invalid(sets([entry(), { ...entry('two', 'Two'), [key]: undefined }]));
+  }
   for (const enabled of [null, 1, 'true']) invalid({ ...sets(), enabled });
-  for (const limits of [{ maxActivePerModel: 0 }, { metadataTimeoutMs: 600001 }]) invalid({ ...sets(), limits });
 });
 
-test('descriptor-first validation never evaluates accessors, including inactive profiles', () => {
+test('descriptor-first validation never evaluates accessors, including inactive pools', () => {
   let reads = 0;
   const getter = (target, key, raw) => { Object.defineProperty(target, key, { enumerable: true, get() { reads++; throw Error('getter executed'); } }); invalid(raw); };
   const root = sets(); getter(root, 'schemaVersion', root);
-  const pool = sets(); getter(pool.configs[0].candidates[0], 'model', pool);
+  const pool = sets(); getter(pool.configs[0].pool.targets[0], 'model', pool);
   const active = sets(); getter(active, 'activeConfigId', active);
   const name = sets(); getter(name.configs[0], 'name', name);
   const inactive = sets([entry('a', 'Active'), entry('b', 'Inactive')]);
-  getter(inactive.configs[1].candidates[0], 'name', inactive);
+  getter(inactive.configs[1].pool.targets[0], 'effort', inactive);
   const array = sets(); getter(array.configs, '0', array); assert.equal(reads, 0);
 });
 
@@ -133,14 +121,14 @@ test('unsafe keys, hidden data, symbols, exotic prototypes and non-JSON values a
   const hidden = sets(); Object.defineProperty(hidden.configs[0], 'hidden', { value: true }); invalid(hidden);
   const prototype = sets(); Object.setPrototypeOf(prototype.configs[0], { inherited: true }); invalid(prototype);
   const array = sets(); Object.setPrototypeOf(array.configs, null); invalid(array);
-  for (const value of [() => {}, Symbol('x'), 1n, NaN, Infinity, new Date()]) invalid(sets([entry('one', 'One', { candidates: value })]));
+  for (const value of [() => {}, Symbol('x'), 1n, NaN, Infinity, new Date()]) invalid(sets([entry('one', 'One', [value])]));
   const nullRoot = Object.assign(Object.create(null), sets()); assert.equal(normalizeConfigSets(nullRoot).configs.length, 1); assert.equal({}.polluted, undefined);
 });
 
 test('cycles, sparse arrays, custom array fields and structural exhaustion reject', () => {
-  const cycle = sets(); cycle.configs[0].candidates = [cycle]; invalid(cycle);
+  const cycle = sets(); cycle.configs[0].pool.targets = [cycle]; invalid(cycle);
   const sparse = sets(); sparse.configs = [entry(), , entry('b', 'B')]; invalid(sparse);
   const custom = sets(); custom.configs.extra = entry(); invalid(custom);
   const deep = sets(); let child = deep; for (let i = 0; i < 40; i++) child = child.unknown = {}; invalid(deep);
-  const huge = sets(); huge.configs[0].unknown = Array(1024).fill(Array(64).fill(0)); invalid(huge);
+  const huge = sets(); huge.configs[0].unknown = Array(4096).fill(Array(64).fill(0)); invalid(huge);
 });

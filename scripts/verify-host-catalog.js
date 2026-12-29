@@ -224,6 +224,10 @@ try {
     const done=await client.remote.delegationRouter.reviewSettings(submit);
     assert.equal(done.ok,true,JSON.stringify(done));assert.equal(done.value.state,'saved',JSON.stringify(done));
     assert.deepEqual(await waiting,done.value);assert.equal(revision,1);assert.equal(saved.activeConfigId,'copy');
+    assert.deepEqual(saved.configs[0],ui.configs[0]);
+    assert.deepEqual(saved.configs[1],{id:'copy',name:'Copy',pool:{preference:'balanced',experience:false,retentionDays:90,targets:[{...target,enabled:true}]}});
+    assert.deepEqual(preview.changes.createPool.sourceIds,['current']);
+    assert.equal('migration' in preview || 'migration' in done.value,false);
     assert.equal((await client.remote.delegationRouter.reviewSettings(submit)).value.state,'unavailable');assert.equal(revision,1);
     const ended=projection.apply(projected,{type:'tool/result',seq:4,data:{message:{toolCallId:exec.callId}}});
     assert.equal(projection.wire.view(ended),null);

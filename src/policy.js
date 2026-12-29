@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { fail } from './errors.js';
-import { configuredTargets, isConfigId, isLevel, modelTarget, normalizeModelTarget, targetKey } from './config.js';
+import { normalizeModelTarget, targetKey } from './config.js';
 
 // Model and authorization metadata must never invoke an adapter getter.
 function own(value, key) {
@@ -27,33 +27,19 @@ export function authorized(candidate, routes) {
 }
 
 /** Select once from the frozen policy. Only the resulting model needs metadata. */
-export function selectRoute(config, target, roleId, level) {
+export function selectRoute(config, target) {
   if (!config.enabled) fail('ROUTER_DISABLED', 'Child-agent model routing is disabled');
-  const byRole = roleId !== undefined || level !== undefined;
-  if (config.pool && (byRole || target === undefined)) {
-    fail('INVALID_REQUEST', 'Pool selection requires an exact target; no roles, levels or default');
+  if (arguments.length !== 2) fail('INVALID_REQUEST', 'Expected one exact model target');
+  let selected;
+  try { selected = normalizeModelTarget(target); }
+  catch { fail('INVALID_REQUEST', 'Expected an exact model target with an explicit effort or null'); }
+  const key = targetKey(selected);
+  if (!config.pool.targets.some(item => item.enabled !== false && targetKey(item) === key)) {
+    fail('NO_ROUTE', 'This exact model and effort are not enabled in the active pool');
   }
-  if (byRole && target !== undefined) {
-    fail('INVALID_REQUEST', 'Choose one model target or a role and level, not both');
-  }
-  let mapping;
-  if (byRole) {
-    if (!isConfigId(roleId) || !isLevel(level)) fail('INVALID_REQUEST', 'Invalid role or level');
-    mapping = config.roles?.find(role => role.id === roleId)?.levels[level - 1];
-    if (!mapping) fail('NO_ROUTE', 'No mapping for this role and level in the active preset; no fallback is permitted');
-  }
-  if (target !== undefined) {
-    let key;
-    try { key = targetKey(normalizeModelTarget(target)); }
-    catch { fail('INVALID_REQUEST', 'Expected an exact model target with an explicit effort or null'); }
-    mapping = configuredTargets(config).find(item => targetKey(item) === key);
-    if (!mapping) fail('NO_ROUTE', 'This exact model and effort are not configured in the active preset');
-  }
-  const selected = modelTarget(mapping ?? config.defaultModel);
   // Preserve journal compatibility without making the audit id a selector.
-  const candidateId = 'route:' + createHash('sha256').update(targetKey(selected)).digest('hex');
-  const reason = byRole ? 'role-level' : target !== undefined ? 'explicit-model' : 'default-model';
-  return Object.freeze({candidateId, ...selected, reason, ...(byRole ? {roleId, level} : {})});
+  const candidateId = 'route:' + createHash('sha256').update(key).digest('hex');
+  return Object.freeze({candidateId, ...selected, reason:'explicit-model'});
 }
 
 export function validateModel(route, info, tokens) {

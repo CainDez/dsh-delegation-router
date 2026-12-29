@@ -61,8 +61,7 @@ function suggestions(pool, capabilities, records) {
     if (!seen.has(key)) {
       seen.add(key);
       const card = capabilities.find(row => row.provider === item.provider && row.model === item.model);
-      if (!card?.description && new Set(card?.sources?.map(row => row.description ?? '')).size > 1) result.push({kind:'conflict', ...target});
-      else if (!card?.description && !card?.generated) result.push({kind:'missing', ...target});
+      if (!card?.description && !card?.generated) result.push({kind:'missing', ...target});
     }
     if ((!item.cost || item.cost === 'unknown') && !item.pricing && item.billing !== 'free') result.push({kind:'cost', ...target});
     const count = counts.get(targetKey(target)) ?? 0;

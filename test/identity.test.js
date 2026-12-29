@@ -27,7 +27,7 @@ const { compilePluginConfig } = await import('../src/config.js');
 const read = relative => readFile(new URL('../' + relative, import.meta.url), 'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
 const manifest = JSON.parse(await read('package.json'));
-const sample = JSON.parse(await read('examples/candidates.json'));
+const sample = JSON.parse(await read('examples/pool.json'));
 const browserSource = await read('client.js');
 let definition;
 vm.runInNewContext(browserSource, { setTimeout, clearTimeout, window: { __ModuleLoader__: { load: value => { definition = value; } } } });
@@ -99,10 +99,15 @@ test('browser saves the ui entry with a single revision-protected mutation', asy
   assert.equal(h.mutations.length, 1); assert.equal(h.mutations[0].name, 'delegation-router'); assert.equal(h.mutations[0].revision, 1);
   assert.deepEqual(h.mutations[0].ops.map(op => [op.op, op.path]), [['set', ['ui']]]);
   assert.equal(h.mutations[0].ops[0].value.enabled, false); assert.equal(Object.hasOwn(h.mutations[0].ops[0].value,'teams'), false);
+  const saved = h.mutations[0].ops[0].value;
+  assert.equal(saved.schemaVersion, 8); assert.equal(saved.limits.maxActivePerModel, 12);
+  assert.equal(saved.configs.length, 1); assert.equal(saved.configs[0].id, saved.activeConfigId);
+  assert.deepEqual(Object.keys(saved.configs[0]).sort(), ['id', 'name', 'pool']);
+  assert.deepEqual(saved.configs[0].pool.targets, []); assert.equal(saved.configs[0].pool.preference, 'balanced');
   editor.dispose(); h.dispose();
 });
 
-test('Cordis service preserves five classic tools and registers only two pool extensions', async () => {
+test('Cordis service registers only the seven supported delegation tools', async () => {
   const h = host(); await h.service[Symbol.for('identity-test-init')]();
   assert.equal(h.services.get('delegationRouter'), h.service); assert.equal(h.services.has('subagentRouter'), false);
   assert.equal(h.ctx.projection,undefined);
@@ -137,5 +142,8 @@ test('authorization uses current host settings or the current parent route', () 
 
 test('example and UI defaults remain opt-in', () => {
   for (const input of [{}, sample]) assert.equal(compilePluginConfig(input).policy.enabled, false);
-  for (const ui of [client.emptyDraft(), client.projectConfigSet(client.configSetFrom({}, 'Default'))]) assert.equal(ui.enabled, false);
+  for (const ui of [client.emptyDraft(), client.projectConfigSet(client.configSetFrom({}, 'Default'))]) {
+    assert.equal(ui.enabled, false); assert.equal(ui.pool.preference, 'balanced');
+    assert.deepEqual(copy(ui.pool.targets), []); assert.deepEqual(copy(ui.capabilities), []);
+  }
 });

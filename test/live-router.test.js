@@ -9,9 +9,8 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes, 
 class CountingJournal extends MemoryJournal { closes = 0; close() { this.closes++; } }
 const target = suffix => ({ provider: 'provider-' + suffix, model: 'model-' + suffix, effort:'low' });
 const routeId = ({provider, model, effort}) => 'route:' + digest([provider, model, effort]);
-const policy = extra => normalizePolicy({ enabled: true, defaultModel: target('a'), manualModels: [target('b')], capabilities: [], ...extra });
-const switchToB = { defaultModel: target('b'), manualModels: [target('a')] };
-const request = extra => ({ prompt: 'Bounded child work', description: 'child work', ...extra });
+const policy = extra => normalizePolicy({ enabled: true, pool: { targets: [target('a')], preference: 'balanced' }, capabilities: [], ...extra });
+const switchToB = { pool: { targets: [target('b')], preference: 'balanced' } };
 const execution = (callId, signal) => ({ callId, signal });
 const metadata = { inputModalities: ['text'], context: { contextWindow: 100000 }, reasoning: { efforts: ['low', 'high'], defaultEffort: 'low' } };
 function fixture(overrides = {}) {
@@ -31,6 +30,9 @@ function fixture(overrides = {}) {
     ...dependencies,
   });
   return { router, parent, owners, starts, paths,
+    request(id = 'a') {
+      return { prompt: 'Bounded child work', description: 'child work', target: target(id), policy_revision: digest(current.policy) };
+    },
     get current() { return current; },
     replace(extra, auditFile = current.auditFile) { current = { policy: policy(extra), auditFile }; return current; },
     candidate(extra, auditFile = current.auditFile) { return { policy: policy(extra), auditFile }; },
@@ -44,7 +46,7 @@ test('disabled status and disabled admissions do not acquire an audit owner', as
   assert.equal(f.router.status().enabled, false);
   assert.equal(f.router.status().activeRevision, null);
   assert.equal(f.router.status().configurationPending, false);
-  await fails(() => f.router.run(f.parent, request(), execution('disabled')), 'ROUTER_DISABLED');
+  await fails(() => f.router.run(f.parent, f.request(), execution('disabled')), 'ROUTER_DISABLED');
   assert.equal(f.owners.length, 0); assert.equal(f.starts.length, 0);
   f.router.close(); assert.equal(f.owners.length, 0);
 });
@@ -55,7 +57,7 @@ test('first enable lazily creates one owner and preserves parent Agent options',
   assert.doesNotThrow(() => f.router.validateUpdate(enabled));
   assert.equal(f.owners.length, 0);
   f.replace(switchToB);
-  const result = await f.router.run(f.parent, request(), execution('first'));
+  const result = await f.router.run(f.parent, f.request('b'), execution('first'));
   assert.equal(result.selected.model, 'model-b');
   assert.equal(f.owners.length, 1); assert.deepEqual(f.paths, ['C:/audit/router.jsonl']);
   assert.deepEqual(f.parent, before);
@@ -65,27 +67,28 @@ test('first enable lazily creates one owner and preserves parent Agent options',
 });
 
 test('revision switch uses the new route while old call identity returns the exact original receipt', async () => {
-  const f = fixture(), one = f.router.run(f.parent, request(), execution('one'));
+  const f = fixture(), input = f.request(), one = f.router.run(f.parent, input, execution('one'));
   const result = await one; f.router.settle(f.parent.id, result.childId);
   const oldRuntime = f.router.runtime;
   f.router.validateUpdate(f.candidate(switchToB));
   f.replace(switchToB);
-  const second = await f.router.run(f.parent, request(), execution('two'));
+  const second = await f.router.run(f.parent, f.request('b'), execution('two'));
   assert.equal(second.selected.model, 'model-b');
   assert.notEqual(f.router.runtime, oldRuntime);
-  const replay = f.router.run(f.parent, request(), execution('one'));
+  const replay = f.router.run(f.parent, input, execution('one'));
   assert.equal(replay, one); assert.deepEqual(await replay, result);
   assert.equal(f.starts.length, 2); assert.equal(f.owners.length, 1); assert.equal(f.owners[0].closes, 0);
-  assert.throws(() => f.router.run(f.parent, request({ prompt: 'Changed task' }), execution('one')), { code: 'CALL_ID_REUSE' });
+  assert.throws(() => f.router.run(f.parent, f.request('b'), execution('one')), { code: 'CALL_ID_REUSE' });
+  assert.throws(() => f.router.run(f.parent, { ...input, prompt: 'Changed task' }, execution('one')), { code: 'CALL_ID_REUSE' });
   f.router.close(); assert.equal(f.owners[0].closes, 1);
 });
 
 test('saved disabled or malformed configuration never causes an old host call to start twice', async () => {
-  const f = fixture(), original = f.router.run(f.parent, request(), execution('one'));
+  const f = fixture(), input = f.request(), original = f.router.run(f.parent, input, execution('one'));
   await original; f.replace({ enabled: false });
-  assert.equal(f.router.run(f.parent, request(), execution('one')), original);
+  assert.equal(f.router.run(f.parent, input, execution('one')), original);
   f.setReadError(Object.assign(new Error('Malformed saved config'), { code: 'INVALID_CONFIG' }));
-  assert.equal(f.router.run(f.parent, request(), execution('one')), original);
+  assert.equal(f.router.run(f.parent, input, execution('one')), original);
   assert.equal(f.starts.length, 1);
   assert.equal(f.router.status().configurationError.code, 'INVALID_CONFIG');
   f.router.close();
@@ -94,7 +97,7 @@ test('saved disabled or malformed configuration never causes an old host call to
 test('prepare inFlight guard rejects policy updates before any intent or native creation', async () => {
   const entered = deferred(), release = deferred();
   const f = fixture({ resolveModel: async () => { entered.resolve(); await release.promise; return metadata; } });
-  const running = f.router.run(f.parent, request(), execution('one'));
+  const running = f.router.run(f.parent, f.request(), execution('one'));
   await entered.promise;
   assert.equal(f.router.status().inFlight, 1);
   assert.equal(f.router.status().switchingBlocked, true);
@@ -110,7 +113,7 @@ test('prepare inFlight guard rejects policy updates before any intent or native 
 test('creation preflight participates in the update guard and rejection releases inFlight without an audit intent', async () => {
   const entered = deferred(), release = deferred();
   const f = fixture({ preflight: async () => { entered.resolve(); await release.promise; throw Object.assign(Error('preflight refused'),{code:'PREFLIGHT'}); } });
-  const running = f.router.run(f.parent, request(), execution('preflight')); await entered.promise;
+  const running = f.router.run(f.parent, f.request(), execution('preflight')); await entered.promise;
   assert.equal(f.router.inFlight, 1);
   assert.throws(() => f.router.validateUpdate(f.candidate(switchToB)), { code: 'CONFIG_BUSY' });
   release.resolve(); await assert.rejects(running,{code:'PREFLIGHT'});
@@ -121,42 +124,42 @@ test('creation preflight participates in the update guard and rejection releases
 });
 
 test('accepted live children block revisions until their lifecycle settlement, not merely until run resolves', async () => {
-  const f = fixture(); const child = await f.router.run(f.parent, request(), execution('one'));
+  const f = fixture(); const child = await f.router.run(f.parent, f.request(), execution('one'));
   assert.equal(f.router.inFlight, 0); assert.equal(f.router.pending(), true);
   assert.throws(() => f.router.validateUpdate(f.candidate(switchToB)), { code: 'CONFIG_BUSY' });
   f.router.settle(f.parent.id, child.childId);
   assert.equal(f.router.pending(), false);
   assert.doesNotThrow(() => f.router.validateUpdate(f.candidate(switchToB)));
-  f.replace(switchToB); await f.router.run(f.parent, request(), execution('later'));
+  f.replace(switchToB); await f.router.run(f.parent, f.request('b'), execution('later'));
   assert.equal(f.owners.length, 1);
   f.router.close();
 });
 
 test('bypassing the pre-save guard still cannot switch routes while children are active', async () => {
-  const f = fixture(); const child = await f.router.run(f.parent, request(), execution('one'));
+  const f = fixture(); const child = await f.router.run(f.parent, f.request(), execution('one'));
   f.replace(switchToB);
   assert.equal(f.router.status().configurationPending, true);
-  await fails(() => f.router.run(f.parent, request(), execution('two')), 'CONFIG_BUSY');
+  await fails(() => f.router.run(f.parent, f.request('b'), execution('two')), 'CONFIG_BUSY');
   assert.equal(f.starts.length, 1);
   f.router.settle(f.parent.id, child.childId);
   assert.equal(f.router.pending(), false);
-  const second = await f.router.run(f.parent, request(), execution('three'));
+  const second = await f.router.run(f.parent, f.request('b'), execution('three'));
   assert.equal(second.selected.model, 'model-b');
   f.router.close();
 });
 
 test('disable blocks new work immediately without disposing the runtime needed for settle', async () => {
-  const f = fixture(); const first = await f.router.run(f.parent, request(), execution('one'));
+  const f = fixture(); const first = await f.router.run(f.parent, f.request(), execution('one'));
   const runtime = f.router.runtime;
   assert.doesNotThrow(() => f.router.validateUpdate(f.candidate({ ...switchToB, enabled: false })));
   f.replace({ ...switchToB, enabled: false });
-  await fails(() => f.router.run(f.parent, request(), execution('disabled')), 'ROUTER_DISABLED');
+  await fails(() => f.router.run(f.parent, f.request('b'), execution('disabled')), 'ROUTER_DISABLED');
   assert.equal(f.router.runtime, runtime); assert.equal(f.owners[0].closes, 0);
   f.router.settle(f.parent.id, first.childId);
   assert.deepEqual(f.owners[0].load().map(r => r.status), ['intent', 'accepted', 'settled']);
   f.router.validateUpdate(f.candidate(switchToB));
   f.replace(switchToB);
-  const next = await f.router.run(f.parent, request(), execution('after-enable'));
+  const next = await f.router.run(f.parent, f.request('b'), execution('after-enable'));
   assert.equal(next.selected.model, 'model-b');
   assert.equal(f.owners.length, 1);
   f.router.close();
@@ -165,12 +168,12 @@ test('disable blocks new work immediately without disposing the runtime needed f
 test('configuration changing during metadata await rejects the old plan before native publication', async () => {
   const entered = deferred(), release = deferred();
   const f = fixture({ resolveModel: async () => { entered.resolve(); await release.promise; return metadata; } });
-  const running = f.router.run(f.parent, request(), execution('one')); await entered.promise;
+  const running = f.router.run(f.parent, f.request(), execution('one')); await entered.promise;
   f.replace(switchToB); release.resolve();
   await assert.rejects(running, { code: 'STALE_CONFIG' });
   assert.equal(f.starts.length, 0); assert.equal(f.router.inFlight, 0);
   assert.deepEqual(f.owners[0].load(), []);
-  const later = await f.router.run(f.parent, request(), execution('two'));
+  const later = await f.router.run(f.parent, f.request('b'), execution('two'));
   assert.equal(later.selected.model, 'model-b');
   assert.equal(f.owners.length, 1);
   f.router.close();
@@ -179,7 +182,7 @@ test('configuration changing during metadata await rejects the old plan before n
 test('configuration disabling during preflight rejects old options rather than publishing them', async () => {
   const entered = deferred(), release = deferred();
   const f = fixture({ preflight: async () => { entered.resolve(); await release.promise; } });
-  const running = f.router.run(f.parent, request(), execution('one')); await entered.promise;
+  const running = f.router.run(f.parent, f.request(), execution('one')); await entered.promise;
   f.replace({ enabled: false }); release.resolve();
   await assert.rejects(running, { code: 'STALE_CONFIG' });
   assert.equal(f.starts.length, 0); assert.equal(f.router.inFlight, 0);
@@ -190,10 +193,10 @@ test('last synchronous revision check rejects configuration changed by intent pu
   let f, changed = false;
   class UpdatingJournal extends CountingJournal { append(record) { super.append(record); if (record.status === 'intent' && !changed) { changed = true; f.replace(switchToB); } } }
   f = fixture({ createJournal: () => new UpdatingJournal() });
-  await fails(() => f.router.run(f.parent, request(), execution('one')), 'STALE_CONFIG');
+  await fails(() => f.router.run(f.parent, f.request(), execution('one')), 'STALE_CONFIG');
   assert.equal(f.starts.length, 0);
   assert.deepEqual(f.owners[0].load().map(record => record.status), ['intent', 'rejected']);
-  const next = await f.router.run(f.parent, request(), execution('two'));
+  const next = await f.router.run(f.parent, f.request('b'), execution('two'));
   assert.equal(next.selected.model, 'model-b');
   assert.equal(f.owners.length, 1);
   f.router.close();
@@ -202,12 +205,12 @@ test('last synchronous revision check rejects configuration changed by intent pu
 test('coordinator routes an end-before-receipt event to the original runtime and permits a later revision', async () => {
   let f;
   f = fixture({ invokeNative: async () => { f.router.settle(f.parent.id, 'fast-child'); return { kind: 'activation', childId: 'fast-child' }; } });
-  await f.router.run(f.parent, request(), execution('one'));
+  await f.router.run(f.parent, f.request(), execution('one'));
   assert.deepEqual(f.owners[0].load().map(record => record.status), ['intent', 'accepted', 'settled']);
   assert.equal(f.router.pending(), false);
   assert.doesNotThrow(() => f.router.validateUpdate(f.candidate(switchToB)));
   f.replace(switchToB);
-  const next = await f.router.run(f.parent, request(), execution('later'));
+  const next = await f.router.run(f.parent, f.request('b'), execution('later'));
   assert.equal(next.candidateId, routeId(target('b')));
   assert.equal(f.owners.length, 1);
   f.router.close();
@@ -216,29 +219,29 @@ test('coordinator routes an end-before-receipt event to the original runtime and
 test('unknown outcomes retain parent pause across revisions and preserve failed call receipts', async () => {
   let starts = 0;
   const f = fixture({ invokeNative: async () => { starts++; throw Object.assign(new Error('reply lost'), { code: 'TRANSPORT' }); } });
-  const first = f.router.run(f.parent, request(), execution('one'));
+  const input = f.request(), first = f.router.run(f.parent, input, execution('one'));
   await assert.rejects(first, { code: 'TRANSPORT' });
   assert.deepEqual(f.owners[0].load().map(r => r.status), ['intent', 'unknown']);
   assert.equal(f.router.pending(), true);
   assert.throws(()=>f.router.validateUpdate(f.candidate(switchToB)),{code:'CONFIG_BUSY'});
-  await fails(() => f.router.run(f.parent, request(), execution('two')), 'RECOVERY_REQUIRED');
+  await fails(() => f.router.run(f.parent, f.request(), execution('two')), 'RECOVERY_REQUIRED');
   f.replace(switchToB);
-  await fails(() => f.router.run(f.parent,request(),execution('changed')), 'CONFIG_BUSY');
+  await fails(() => f.router.run(f.parent,f.request('b'),execution('changed')), 'CONFIG_BUSY');
   f.router.settle(f.parent.id, 'late-child');
   assert.deepEqual(f.owners[0].load().map(r => r.status), ['intent', 'unknown']);
-  assert.equal(f.router.run(f.parent, request(), execution('one')), first);
+  assert.equal(f.router.run(f.parent, input, execution('one')), first);
   assert.equal(starts, 1); assert.equal(f.owners.length, 1);
   f.router.close();
 });
 
 test('fresh runtime after a limit edit counts only outstanding reservations and retains settled evidence', async () => {
   const f = fixture();
-  const first = await f.router.run(f.parent, request(), execution('one'));
+  const first = await f.router.run(f.parent, f.request(), execution('one'));
   f.router.settle(f.parent.id, first.childId);
   const next = { limits: { maxActivePerModel: 1 } };
   f.router.validateUpdate(f.candidate(next)); f.replace(next);
-  const second = await f.router.run(f.parent, request(), execution('two'));
-  await fails(() => f.router.run(f.parent, request(), execution('three')), 'MODEL_CAPACITY');
+  const second = await f.router.run(f.parent, f.request(), execution('two'));
+  await fails(() => f.router.run(f.parent, f.request(), execution('three')), 'MODEL_CAPACITY');
   assert.equal(f.starts.length, 2); assert.equal(f.router.runtime.ledger.state(f.parent.id).active.size, 1);
   f.router.settle(f.parent.id, second.childId);
   assert.deepEqual(f.owners[0].load().map(r => r.status), ['intent', 'accepted', 'settled', 'intent', 'accepted', 'settled']);
@@ -247,18 +250,18 @@ test('fresh runtime after a limit edit counts only outstanding reservations and 
 });
 
 test('fixed audit file cannot be changed by either validation or execution after initialization', async () => {
-  const f = fixture(); const first=await f.router.run(f.parent, request(), execution('initial')); f.router.settle(f.parent.id,first.childId);
+  const f = fixture(); const first=await f.router.run(f.parent, f.request(), execution('initial')); f.router.settle(f.parent.id,first.childId);
   assert.throws(() => f.router.validateUpdate(f.candidate({}, 'C:/audit/other.jsonl')), { code: 'AUDIT_PATH_RELOAD_REQUIRED' });
   assert.throws(() => f.router.validateUpdate(f.candidate({ enabled: false }, 'C:/audit/other.jsonl')), { code: 'AUDIT_PATH_RELOAD_REQUIRED' });
   f.replace({}, 'C:/audit/other.jsonl');
-  await fails(() => f.router.run(f.parent, request(), execution('one')), 'AUDIT_PATH_RELOAD_REQUIRED');
+  await fails(() => f.router.run(f.parent, f.request(), execution('one')), 'AUDIT_PATH_RELOAD_REQUIRED');
   assert.equal(f.owners.length, 1); assert.equal(f.starts.length, 1);
   f.router.close();
 });
 
 test('corrupt first recovery closes the fresh owner and does not publish a partial runtime', async () => {
   const f = fixture({ createJournal: () => { const journal = new CountingJournal(); journal.records = [{ decisionId: 'd', parentId: 'p', status: 'invalid' }]; return journal; } });
-  await fails(() => f.router.run(f.parent, request(), execution('one')), 'AUDIT_CORRUPT');
+  await fails(() => f.router.run(f.parent, f.request(), execution('one')), 'AUDIT_CORRUPT');
   assert.equal(f.owners.length, 1); assert.equal(f.owners[0].closes, 1);
   assert.equal(f.router.journal, undefined); assert.equal(f.router.runtime, undefined);
   assert.equal(f.starts.length, 0);
@@ -268,7 +271,7 @@ test('corrupt first recovery closes the fresh owner and does not publish a parti
 test('initial journal read failure closes its fresh owner even before runtime recovery starts', async () => {
   class BrokenJournal extends CountingJournal { load() { throw Object.assign(new Error('unreadable journal'), { code: 'AUDIT_IO' }); } }
   const f = fixture({ createJournal: () => new BrokenJournal() });
-  await fails(() => f.router.run(f.parent, request(), execution('initial')), 'AUDIT_IO');
+  await fails(() => f.router.run(f.parent, f.request(), execution('initial')), 'AUDIT_IO');
   assert.equal(f.owners.length, 1); assert.equal(f.owners[0].closes, 1);
   assert.equal(f.router.runtime, undefined); assert.equal(f.router.journal, undefined);
   f.router.close(); assert.equal(f.owners[0].closes, 1);
@@ -276,20 +279,20 @@ test('initial journal read failure closes its fresh owner even before runtime re
 
 test('closing after multiple successful revisions releases the real owner exactly once', async () => {
   const f = fixture();
-  const first=await f.router.run(f.parent, request(), execution('initial'));f.router.settle(f.parent.id,first.childId);
+  const first=await f.router.run(f.parent, f.request(), execution('initial'));f.router.settle(f.parent.id,first.childId);
   let call=0;
-  for (const routes of [switchToB, {}, switchToB]) { f.replace(routes); const child=await f.router.run(f.parent, request(), execution('revision-'+call++));f.router.settle(f.parent.id,child.childId); }
+  for (const routes of [switchToB, {}, switchToB]) { f.replace(routes); const child=await f.router.run(f.parent, f.request(routes === switchToB ? 'b' : 'a'), execution('revision-'+call++));f.router.settle(f.parent.id,child.childId); }
   assert.equal(f.owners.length, 1); assert.equal(f.owners[0].closes, 0);
   f.router.close(); f.router.close();
   assert.equal(f.owners[0].closes, 1);
-  await fails(() => f.router.run(f.parent, request(), execution('closed')), 'ROUTER_DISABLED');
+  await fails(() => f.router.run(f.parent, f.request(), execution('closed')), 'ROUTER_DISABLED');
   assert.equal(f.owners.length, 1);
 });
 
 test('call identities with separator characters do not replay another parent’s receipt', async () => {
   const f = fixture();
-  const one = await f.router.run(f.parent, request(), execution('part:one'));
-  const two = await f.router.run({ ...f.parent, id: 'parent:part' }, request(), execution('one'));
+  const one = await f.router.run(f.parent, f.request(), execution('part:one'));
+  const two = await f.router.run({ ...f.parent, id: 'parent:part' }, f.request(), execution('one'));
   assert.notEqual(one.childId, two.childId);
   assert.equal(f.starts.length, 2);
   f.router.close();
@@ -297,11 +300,15 @@ test('call identities with separator characters do not replay another parent’s
 
 test('invalid request identities cannot enter the receipt cache or create a child', async () => {
   const f = fixture();
-  await fails(() => f.router.run(f.parent, request(), {}), 'INVALID_REQUEST');
-  await fails(() => f.router.run(f.parent, request(), execution('')), 'INVALID_REQUEST');
-  await fails(() => f.router.run(f.parent, request(), execution('x'.repeat(501))), 'INVALID_REQUEST');
-  await fails(() => f.router.run(f.parent, { ...request(), unexpected: true }, execution('unsafe')), 'INVALID_REQUEST');
-  await fails(() => f.router.run(f.parent, request({ candidate_id: 'a' }), execution('legacy')), 'INVALID_REQUEST');
+  await fails(() => f.router.run(f.parent, f.request(), {}), 'INVALID_REQUEST');
+  await fails(() => f.router.run(f.parent, f.request(), execution('')), 'INVALID_REQUEST');
+  await fails(() => f.router.run(f.parent, f.request(), execution('x'.repeat(501))), 'INVALID_REQUEST');
+  await fails(() => f.router.run(f.parent, { ...f.request(), unexpected: true }, execution('unsafe')), 'INVALID_REQUEST');
+  await fails(() => f.router.run(f.parent, { ...f.request(), candidate_id: 'a' }, execution('legacy')), 'INVALID_REQUEST');
+  const { target: selected, policy_revision, ...task } = f.request();
+  for (const fields of [{}, { target: selected }, { policy_revision }, { role_id: 'worker', level: 1, policy_revision }]) {
+    await fails(() => f.router.run(f.parent, { ...task, ...fields }, execution('incomplete')), 'INVALID_REQUEST');
+  }
   assert.equal(f.router.calls.size, 0); assert.equal(f.owners.length, 0);
   f.router.close();
 });
@@ -318,7 +325,7 @@ test('decision read is lazy even when enabled and never opens a journal or runti
 test('decision snapshots isolate parents, distinguish acceptance from actual request, and survive disable settlement',async()=>{
   let observed=null;
   const f=fixture({readChildRoute:async()=>observed});
-  const result=await f.router.run(f.parent,request({target:target('a')}),execution('first'));
+  const result=await f.router.run(f.parent,f.request('a'),execution('first'));
   const [accepted]=await f.router.decisions(f.parent);assert.equal(accepted.status,'accepted');assert.equal(accepted.observed,null);assert.equal(accepted.candidateId,routeId(target('a')));
   assert.deepEqual(await f.router.decisions({id:'foreign',session:{header:{origin:'root'}}}),[]);
   observed={provider:'actual',model:'request',effort:'high',secret:'credential'};
@@ -331,12 +338,12 @@ test('decision snapshots isolate parents, distinguish acceptance from actual req
 });
 
 test('recovered accepted records are unknown snapshots and a late end cannot auto reconcile them',async()=>{
-  const original=fixture();const result=await original.router.run(original.parent,request(),execution('one'));
+  const original=fixture();const result=await original.router.run(original.parent,original.request(),execution('one'));
   const records=original.owners[0].load();original.router.close();
   const f=fixture({createJournal:()=>{const journal=new CountingJournal();journal.records=structuredClone(records);return journal;}});
   f.router.ensure();const [before]=await f.router.decisions(f.parent);assert.equal(before.status,'unknown');assert.equal(before.accepted,true);assert.equal(before.settled,false);
   f.router.settle(f.parent.id,result.childId);assert.equal((await f.router.decisions(f.parent))[0].status,'unknown');
-  await fails(()=>f.router.run(f.parent,request(),execution('new')),'RECOVERY_REQUIRED');f.router.close();
+  await fails(()=>f.router.run(f.parent,f.request(),execution('new')),'RECOVERY_REQUIRED');f.router.close();
 });
 
 const terminalEvidence=(parentId='parent',childId='old-child')=>({source:'persisted-turn-end',parentId,childId,startSeq:4,endSeq:9,reason:'completed'});
@@ -356,14 +363,25 @@ test('explicit recovery works while disabled, preserves recorded candidate ident
   const [card]=await f.router.decisions(f.parent);assert.equal(card.settled,true);assert.equal(card.unknown,false);
   assert.equal(card.terminalReason,'completed');assert.equal(Object.hasOwn(card,'errorCode'),false);
   assert.equal(f.router.reconcile('parent','old-child',terminalEvidence()).alreadySettled,true);assert.equal(journal.load().length,3);
-  await fails(()=>f.router.run(f.parent,request(),execution('still-off')),'ROUTER_DISABLED');f.router.close();assert.equal(journal.closes,1);
+  await fails(()=>f.router.run(f.parent,f.request(),execution('still-off')),'ROUTER_DISABLED');f.router.close();assert.equal(journal.closes,1);
+});
+test('malformed saved settings block new calls but do not strand an open recovery journal', async () => {
+  const journal = recordedAcceptedJournal(), f = fixture({ createJournal: () => journal });
+  const runtime = f.router.ensure(), input = f.request();
+  f.setReadError(Object.assign(new Error('Invalid saved pool'), { code: 'INVALID_CONFIG' }));
+  await fails(() => f.router.run(f.parent, input, execution('blocked')), 'INVALID_CONFIG');
+  assert.equal(f.router.reconcile('parent', 'old-child', terminalEvidence()).reconciled, true);
+  assert.equal(f.router.runtime, runtime); assert.equal(f.router.pending(), false);
+  assert.deepEqual(journal.load().map(row => row.status), ['intent', 'accepted', 'settled']);
+  assert.equal(f.owners.length, 1); assert.equal(f.starts.length, 0);
+  f.router.close(); assert.equal(journal.closes, 1);
 });
 const failedEvidence={...terminalEvidence(),reason:'error',errorCode:'TRANSPORT'};
 test('one failure settlement restores switching and routed work after replay without rerunning the failed task',async()=>{
   const journal=recordedAcceptedJournal(),before=journal.load(),f=fixture({createJournal:()=>journal,now:()=>3});
   f.router.ensure();assert.equal(f.router.status().switchingBlocked,true);
   assert.throws(()=>f.router.validateUpdate(f.candidate(switchToB)),{code:'CONFIG_BUSY'});
-  await fails(()=>f.router.run(f.parent,request(),execution('blocked')),'RECOVERY_REQUIRED');
+  await fails(()=>f.router.run(f.parent,f.request(),execution('blocked')),'RECOVERY_REQUIRED');
   const settle=()=>f.router.reconcile('parent','old-child',{...failedEvidence,message:'PRIVATE_FAILURE'},'TRANSPORT');
   const {settlement}=settle();
   assert.deepEqual(settlement,{source:'persisted-turn-end',startSeq:4,endSeq:9,reason:'error',errorCode:'TRANSPORT'});
@@ -371,7 +389,7 @@ test('one failure settlement restores switching and routed work after replay wit
   assert.equal(settle().alreadySettled,true);assert.equal(journal.load().length,3);assert.equal(f.starts.length,0);
   assert.equal(f.router.status().switchingBlocked,false);assert.equal(f.router.runtime.ledger.isPaused('parent'),false);
   f.router.validateUpdate(f.candidate(switchToB));f.replace(switchToB);
-  const result=await f.router.run(f.parent,request(),execution('new-after-recovery'));
+  const result=await f.router.run(f.parent,f.request('b'),execution('new-after-recovery'));
   assert.equal(f.starts.length,1);assert.equal(result.selected.model,'model-b');
   assert.equal(f.router.status().activeRevision,f.router.status().configuredRevision);
   const [,old]=await f.router.decisions(f.parent);

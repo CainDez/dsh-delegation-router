@@ -4,8 +4,9 @@ import {decisionSnapshot} from './lifecycle.js';
 
 /** Owns one audit lock and stable call receipts across UI policy revisions. */
 export class LiveRouter {
-  constructor({readConfig,createJournal,...dependencies}) {
-    this.readConfig=readConfig;this.createJournal=createJournal;this.dependencies=dependencies;
+  constructor({readConfig,readRecoveryConfig=readConfig,createJournal,...dependencies}) {
+    this.readConfig=readConfig;this.readRecoveryConfig=readRecoveryConfig;
+    this.createJournal=createJournal;this.dependencies=dependencies;
     this.inFlight=0;this.calls=new Map();this.closed=false;
   }
   snapshot(){const config=this.readConfig();return {config,key:digest(config),revision:digest(config.policy)};}
@@ -29,9 +30,12 @@ export class LiveRouter {
   }
   ensure(recovery=false){
     if(this.closed)fail('ROUTER_DISABLED','Router has been disposed');
-    const {config,key}=this.snapshot();
-    if(!config.policy.enabled&&!recovery)fail('ROUTER_DISABLED','Child router is disabled');
+    // Outstanding work belongs to the original audit owner even if the active
+    // pool can no longer be read. Never use a recovery policy to admit a start.
     if(recovery&&this.runtime)return this.runtime;
+    const config=recovery ? this.readRecoveryConfig() : this.readConfig();
+    if(!config.policy.enabled&&!recovery)fail('ROUTER_DISABLED','Child router is disabled');
+    const key=digest(config);
     if(this.runtime&&key===this.key)return this.runtime;
     if(this.journal&&config.auditFile!==this.auditFile)fail('AUDIT_PATH_RELOAD_REQUIRED','Review outstanding children and reload the plugin before changing the audit journal');
     if(this.inFlight||this.pending())fail('CONFIG_BUSY','Configuration is saved but old work is still pending; wait for settlement before starting under the new revision');
@@ -50,7 +54,7 @@ export class LiveRouter {
   }
   run(parent,args,exec){
     const request=normalizeRequest(args);
-    // Replay the original receipt even if the active preset has changed or is now disabled.
+    // Replay the original receipt even if the active pool has changed or is now disabled.
     const key=callKey(parent,exec), fingerprint=digest(request);
     const previous=this.calls.get(key);
     if(previous){if(previous.fingerprint!==fingerprint)fail('CALL_ID_REUSE','Call identity reused with different arguments');return previous.promise;}

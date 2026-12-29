@@ -1,5 +1,7 @@
 import { fail } from './errors.js';
-import { isConfigId, isLevel } from './config.js';
+import { isConfigId } from './config.js';
+// Historical audit records retain their original attribution, not a live selector.
+const isAuditLevel = value => Number.isSafeInteger(value) && value >= 1 && value <= 8;
 const RECORD_FIELDS = new Set(['decisionId','parentId','policyRevision','modelId','candidateId','provider','model','effort','kind','status','time','childId','code','settlement','entry','routingReason','roleId','level']);
 /** Synchronous reservation transitions are atomic on the host's JS event loop. */
 export class ReservationLedger {
@@ -15,7 +17,7 @@ export class ReservationLedger {
       if (typeof r.candidateId !== 'string' || !r.candidateId || r.candidateId.length > 120 || r.kind !== 'subagent' || Object.keys(r).some(key => !RECORD_FIELDS.has(key))) fail('AUDIT_FORMAT_UNSUPPORTED','Invalid fixed-candidate audit record fields');
       if (r.entry === undefined ? r.routingReason !== undefined : !['subagent','subagent_fork'].includes(r.entry) || !['default-candidate','explicit-candidate'].includes(r.routingReason)) fail('AUDIT_FORMAT_UNSUPPORTED','Invalid native routing audit attribution');
       if ((Object.hasOwn(r,'roleId') || Object.hasOwn(r,'level')) &&
-          (r.entry !== undefined || !isConfigId(r.roleId) || !isLevel(r.level))) fail('AUDIT_FORMAT_UNSUPPORTED','Invalid role-level audit attribution');
+          (r.entry !== undefined || !isConfigId(r.roleId) || !isAuditLevel(r.level))) fail('AUDIT_FORMAT_UNSUPPORTED','Invalid role-level audit attribution');
       const previous=decisions.get(r.decisionId);
       if (!previous && r.status!=='intent') fail('AUDIT_CORRUPT','Decision history must begin with intent');
       if (previous) {

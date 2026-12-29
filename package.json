@@ -1,6 +1,6 @@
 {
   "name": "dsh-delegation-router",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "private": true,
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "delegation",
     "model-routing"
   ],
-  "description": "Choose exact models for new text subagents from an authorized pool, with reviewable capability drafts, opt-in project experience and classic role presets.",
+  "description": "Choose exact models for new text subagents from an authorized pool, with reviewable capability drafts, cost preferences and opt-in project experience.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -33,7 +33,6 @@
   },
   "files": [
     "src/*.js",
-    "examples/candidates.json",
     "examples/pool.json",
     "locale",
     "assets",

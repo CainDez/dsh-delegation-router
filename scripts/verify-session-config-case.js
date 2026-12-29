@@ -8,14 +8,17 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   const {ApprovalService} = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-user-approval')).href);
   const original = { provider:'local', model:'configured-model', effort:null };
   const target = { ...original, model:'replacement-model' };
-  const legacy = { schemaVersion:6,activeConfigId:'config-1',configs:[
-    {id:'config-1',name:'First',defaultCandidateId:'first-model',candidates:[{id:'first-model',name:'First model',...original,description:'First description'}]},
-    {id:'config-2',name:'Second',defaultCandidateId:'second-model',candidates:[{id:'second-model',name:'Second model',...original,description:'Second description'}]},
-  ] };
-  const entry = {id:'detached-entry',options:{id:'delegation-router',config:{ui:legacy}},fiber:{
-    uid:'detached-fiber',state:2,runtime:{Config:RouterConfig},ctx:{fiber:{}},effectiveConfig:RouterConfig({ui:legacy})
+  const first = {preference:'balanced',targets:[original]};
+  const capability = {provider:'local',model:original.model,description:'Original description'};
+  const ui = {schemaVersion:8,activeConfigId:'config-1',capabilities:[capability],configs:[
+    {id:'config-1',name:'First',pool:first},
+    {id:'config-2',name:'Second',pool:{preference:'economy',targets:[original]}},
+  ]};
+  const entry = {id:'detached-entry',options:{id:'delegation-router',config:{ui}},fiber:{
+    id:'detached-fiber',isReady:true,uid:'detached-fiber',state:2,
+    runtime:{Config:RouterConfig},ctx:{fiber:{}},effectiveConfig:RouterConfig({ui})
   }};
-  const state = {writes:0, canApprove:false, audit:[], source:{ui:createVolatile(legacy)}};
+  const state = {writes:0, canApprove:false, audit:[], source:{ui:createVolatile(ui)}};
   const configEditor = {
     entries:()=>[entry],
     configuration:()=>[{entry,inherited:{},override:entry.options.config}],
@@ -46,7 +49,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
     events:{dispatch:()=>[]}, async waterfall(_target,event,...args){
       if(event==='approval/request'){
         assert.equal(args[0].agent,parent);
-        assert.match(args[0].reason,state.writes===0 ? /"toSchemaVersion":7/ : state.writes===1 ? /"levels":\[\{"name":"Single level"/ : /"routing":\{"before":/);
+        assert.ok(args[0].reason.endsWith(JSON.stringify(preview.changes)),'Approval must include the exact previewed change set');
         return 'allowed-once';
       }
       return args.at(-1)();
@@ -55,7 +58,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   Object.defineProperty(approval,'ctx',{value:ctx});
   const instance = Object.create(Router.prototype);
   const {join} = await import('node:path');
-  Object.defineProperties(instance,{ctx:{value:ctx},configSource:{value:state.source},policy:{value:compilePluginConfig({ui:legacy}).policy},
+  Object.defineProperties(instance,{ctx:{value:ctx},configSource:{value:state.source},policy:{value:compilePluginConfig({ui}).policy},
     defaultAuditFile:{value:join(tmp,'config-review.jsonl')}});
   await instance[Service.init]();
   const pipeline = new ToolExecutionPipeline(ctx,ctx.tools);
@@ -75,44 +78,45 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   assert.equal(form?.applies,'live');
   const lookup = {action:'inspect',capability_provider:'local',capability_model:original.model};
   const initial = await success(lookup);
-  assert.equal(initial.preset.id,'config-1');
-  assert.equal(initial.storedSchemaVersion,6);
-  assert.deepEqual(initial.preset.defaultModel,original);
-  assert.deepEqual(initial.capability.sources.map(({description})=>description),['First description','Second description']);
-  assert.equal(initial.capability.conflictingSources,true);
-  assert.equal((await success({action:'preview',default_model:original})).state,'no-change');
+  assert.deepEqual(initial.preset,ui.configs[0]);
+  assert.equal(initial.storedSchemaVersion,8);
+  assert.deepEqual(initial.capability,capability);
+  assert.deepEqual(initial.affectedPresets.map(({id})=>id),['config-1','config-2']);
+  assert.equal((await success({action:'preview',pool:first})).state,'no-change');
+  const pool = {preference:'balanced',targets:[target,original]};
+  for(const old of [{default_model:original},{manual_models:[target]},{roles:[]}]) {
+    assert.equal((await run({action:'preview',pool,...old})).isError,true);
+  }
   assert.equal(state.writes,0);
-  const note = {provider:'local',model:original.model,description:'Shared description'};
-  const proposal = {action:'preview',default_model:target,manual_models:[original],capabilities:[note]};
+  const note = {...capability,description:'Shared description'};
+  const proposal = {action:'preview',pool,capabilities:[note]};
   let preview = await success(proposal);
-  assert.equal(preview.state,'not-saved'); assert.equal(state.writes,0);
+  assert.equal(preview.state,'not-saved');assert.equal(preview.requiresUserApproval,true);assert.equal(state.writes,0);
   assert.deepEqual(preview.affectedPresets.map(({id})=>id),['config-1','config-2']);
-  assert.equal(preview.migration.fromSchemaVersion,6);
+  assert.equal('migration' in preview,false);
   assert.match(JSON.stringify(await run({action:'apply',preview_id:preview.previewId})),/did not grant/);
-  assert.equal(state.writes,0); assert.deepEqual(entry.options.config.ui,legacy);
-  state.canApprove = true;
-  preview = await success(proposal);
-  const receipt = await success({action:'apply',preview_id:preview.previewId});
-  assert.equal(receipt.state,'saved'); assert.equal(state.writes,1);
-  assert.equal(receipt.migration.toSchemaVersion,7);
-  const livePolicy = compilePluginConfig(instance.readConfigSource()).policy;
-  assert.deepEqual(livePolicy.defaultModel,target);
-  assert.deepEqual(livePolicy.manualModels,[original]);
+  assert.equal(state.writes,0);assert.deepEqual(entry.options.config.ui,ui);
+  state.canApprove=true;
+  preview=await success(proposal);
+  const receipt=await success({action:'apply',preview_id:preview.previewId});
+  assert.equal(receipt.state,'saved');assert.equal(state.writes,1);
+  assert.equal('migration' in receipt,false);
+  const livePolicy=compilePluginConfig(instance.readConfigSource()).policy;
+  assert.deepEqual(livePolicy.pool.targets,pool.targets.map(row=>({...row,enabled:true})));
   assert.deepEqual(livePolicy.capabilities,[note]);
-  const persisted = await success(lookup);
-  assert.equal(persisted.storedSchemaVersion,7);
-  assert.deepEqual(persisted.capability.sources,initial.capability.sources);
-  assert.equal(persisted.capability.description,note.description);
+  const persisted=await success(lookup);
+  assert.equal(persisted.storedSchemaVersion,8);
+  assert.deepEqual(persisted.preset.pool,pool);assert.deepEqual(persisted.capability,note);
+  assert.deepEqual(persisted.affectedPresets,initial.affectedPresets);
   assert.deepEqual(state.audit.map(([event,data])=>[event,data.outcome]),[['approval/asked',undefined],['approval/decided','rejected'],['approval/asked',undefined],['approval/decided','allowed-once']]);
-  const roles=[{id:'lookup',name:'Lookup',levels:[{name:'Single level',criteria:'Known source',...original}]}];
-  const before=(await success({action:'inspect'})).preset;
-  preview = await success({action:'preview',roles});
+  const adjusted={...pool,preference:'quality'};
+  preview=await success({action:'preview',pool:adjusted});
   assert.equal(preview.state,'not-saved');assert.equal(state.writes,1);
-  assert.deepEqual(preview.changes.roles.added,roles);
+  assert.deepEqual(preview.changes,{pool:{preference:{before:'balanced',after:'quality'}}});
   assert.equal((await success({action:'apply',preview_id:preview.previewId})).state,'saved');
   assert.equal(state.writes,2);
-  assert.deepEqual((await success({action:'inspect'})).preset,{...before,roles});
-  assert.deepEqual(compilePluginConfig(instance.readConfigSource()).policy.roles,roles);
+  assert.deepEqual((await success({action:'inspect'})).preset,{...persisted.preset,pool:adjusted});
+  assert.equal(compilePluginConfig(instance.readConfigSource()).policy.pool.preference,'quality');
   assert.deepEqual(state.audit.slice(-2).map(([event,data])=>[event,data.outcome]),[['approval/asked',undefined],['approval/decided','allowed-once']]);
   const previous = structuredClone(entry.options.config.ui);
   const launch = { action:'preview', create_pool:{id:'new',name:'Selected',source_ids:['config-1']},activate_preset_id:'new',routing_enabled:true };
@@ -132,11 +136,12 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   const savedUi=entry.options.config.ui;
   assert.equal(savedUi.activeConfigId,'new'); assert.equal(savedUi.enabled,true);
   assert.deepEqual(savedUi.configs.slice(0,-1),previous.configs);assert.deepEqual(savedUi.capabilities,previous.capabilities);
+  assert.deepEqual(savedUi.configs.at(-1).pool,{...livePolicy.pool,preference:'quality'});
   for (const [args,expected] of [[{activate_preset_id:'config-2'},'active'],[{routing_enabled:false},'disabled']]) {
     preview=await success({action:'preview',...args});
     assert.equal((await success({action:'apply',preview_id:preview.previewId})).routing.state,expected);
   }
   assert.equal(state.writes,5); assert.equal(instance.manager.status().enabled,false);
   assert.equal(entry.options.config.ui.activeConfigId,'config-2');
-  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,rolesOnlyRoundTrip:true,v6MigrationRoundTrip:true,capabilitySourcesPreserved:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
+  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,poolPreferenceRoundTrip:true,legacyFieldsRejected:true,sharedCapabilityRoundTrip:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
 }

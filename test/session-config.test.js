@@ -1,16 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SessionConfig, sessionConfigParameters } from '../src/session-config.js';
-import { compileStoredConfig } from './preset-fixture.js';
+import { compilePluginConfig } from '../src/config.js';
+import { singlePool, target } from './pool-fixture.js';
 
-const before = { provider: 'p', model: 'm', effort: 'low' };
-const newTarget = { provider: 'q', model: 'reasoner', effort: 'high' };
-const nonReasoning = { provider: 'p', model: 'plain', effort: null };
-const fixture = () => ({ schemaVersion: 7, enabled: true, limits: { maxActivePerModel: 2 }, activeConfigId: 'active',
-  configs: [{ id: 'active', name: 'Active', defaultModel: before },
-    { id: 'other', name: 'Other', defaultModel: nonReasoning }] });
-const preview = (target = newTarget, extra) => ({ action: 'preview', default_model: target, ...extra });
-const role = (target, extra) => ({ id: 'review', name: 'Review', levels: [{ name: 'Routine', criteria: 'Review one file', ...target }], ...extra });
+const before = target('m', 'low'), newTarget = target('reasoner', 'high', 'q'), nonReasoning = target('plain');
+const pool = (...targets) => ({ targets, preference: 'balanced' });
+const fixture = () => {
+  const sets = singlePool({ enabled: true, limits: { maxActivePerModel: 2 }, targets: [before] }, 'Active');
+  sets.configs.push({ id: 'other', name: 'Other', pool: pool(nonReasoning) });
+  return sets;
+};
+const preview = (item = newTarget, extra) => ({ action: 'preview', pool: pool(item), ...extra });
+const editNote = () => preview({ ...before, note: 'New scope' });
 const note = ({ provider, model }, description) => ({ provider, model, description });
 const apply = plan => ({ action: 'apply', preview_id: plan.previewId });
 
@@ -40,7 +42,7 @@ function harness(raw = fixture()) {
       if (state.write) return state.write(ops);
       assert.equal(expectedRevision, state.revision);
       assert.deepEqual(ops.map(({ op, path }) => ({ op, path })), [{ op: 'set', path: ['ui'] }]);
-      compileStoredConfig(ops[0].value);
+      compilePluginConfig({ ui: ops[0].value });
       modify(ops[0].value);
     },
   };
@@ -56,7 +58,7 @@ function harness(raw = fixture()) {
 test('full access saves once without a prompt, still requires native execution and rejects a downgrade', async () => {
   const h = harness(); h.state.noApproval = true;
   h.tool.accessMode = () => 'danger-full-access';
-  const plan = async () => ({ action: 'apply', preview_id: (await h.execute(preview())).previewId });
+  const plan = async () => apply(await h.execute(editNote()));
   await assert.rejects(h.execute(await plan(), { token: undefined }), {code:'CONFIG_APPROVAL_UNAVAILABLE'});
   let first = true;
   h.tool.accessMode = () => { if (first) { first = false; return 'danger-full-access'; } return 'workspace-write'; };
@@ -72,7 +74,7 @@ test('full access saves once without a prompt, still requires native execution a
 test('only exact full access avoids approval; refusal stays final', async () => {
   for (const mode of ['workspace-write', 'read-only', 'never', undefined]) {
     const h = harness(); h.tool.accessMode = () => mode; h.state.approval = 'denied';
-    const {previewId} = await h.execute(preview());
+    const {previewId} = await h.execute(editNote());
     await assert.rejects(h.execute({action:'apply',preview_id:previewId}), {code:'CONFIG_NOT_APPROVED'});
     assert.equal(h.counts('approval'), 1); assert.equal(h.counts('write'), 0);
   }
@@ -90,7 +92,7 @@ test('fresh service wrappers are accepted but a replaced backing service is not'
   assert.equal(h.counts('write'),1);
 });
 
-test('a hidden override, including an inactive preset, is never silently replaced by effective data', async () => {
+test('a hidden override, including an inactive pool, is never silently replaced by effective data', async () => {
   const h = harness();
   h.state.user = { ui: fixture() };
   h.state.user.ui.configs[1].name = 'Do not overwrite';
@@ -120,36 +122,18 @@ test('an expired preview is refused after approval or metadata lookup even befor
   }
 });
 
-test('an exact edit in a large migrated manual list fits approval without repeating all unchanged targets', async () => {
-  const candidates = Array.from({length:128}, (_,i) => ({id:`c${i}`,name:`Name ${i}`,provider:'test-provider',model:`fictional-model-${i}`,effort:'high'}));
-  const h = harness({schemaVersion:6, activeConfigId:'a', configs:[{id:'a',name:'First',defaultCandidateId:'c0',candidates}]});
-  const manual = (await h.execute({action:'inspect'})).preset.manualModels;
-  const changed = manual.toReversed();
-  const [removed] = changed.splice(2, 1, newTarget);
-  const plan = await h.execute({action:'preview',manual_models:changed});
-  const delta = plan.changes.manualModels;
-  assert.deepEqual(delta.removed, [{index:124,target:removed}]);
-  assert.deepEqual(delta.added, [{index:2,target:newTarget}]);
-  const restored = delta.retainedInOrderByOriginalIndex.map(i => manual[i]);
-  for (const {index,target} of delta.added) restored.splice(index,0,target);
-  assert.deepEqual(restored, changed);
-  await h.execute(apply(plan));
-  assert.deepEqual(h.state.raw.configs[0].manualModels, changed);
-  assert.deepEqual(JSON.parse(h.calls.find(([kind]) => kind === 'approval')[1].reason.split('\n')[1]).manualModels, delta);
-});
-
 test('catalog offers all providers without lookup in a stored pool; filtering and null effort are exact', async () => {
   const h = harness();
   const inspected = await h.execute({ action: 'inspect' });
-  assert.equal(inspected.activePresetId, 'active'); assert.deepEqual(inspected.preset.defaultModel, before);
-  assert.equal(inspected.schemaVersion, 7); assert.equal(inspected.storedSchemaVersion, 7);
-  assert.deepEqual(inspected.presets.map(entry => entry.id), ['active', 'other']);
+  assert.equal(inspected.activePresetId, 'pool-1'); assert.deepEqual(inspected.preset.pool, pool(before));
+  assert.equal(inspected.schemaVersion, 8); assert.equal(inspected.storedSchemaVersion, 8);
+  assert.deepEqual(inspected.presets.map(entry => entry.id), ['pool-1', 'other']);
   const catalog = await h.execute({ action: 'catalog' });
   assert.deepEqual(catalog.models.map(({ provider, model }) => [provider, model]), [['p', 'm'], ['p', 'plain'], ['q', 'reasoner']]);
   assert.deepEqual(catalog.models[1].efforts, [{ id: null }]);
   assert.deepEqual((await h.execute({ action: 'catalog', provider: 'q', query: 'REASON' })).models, [catalog.models[2]]);
   assert.equal(h.counts('write'), 0);
-  await assert.rejects(h.execute({ action: 'inspect', preset_id: 'ACTIVE' }), { code: 'PRESET_NOT_FOUND' });
+  await assert.rejects(h.execute({ action: 'inspect', preset_id: 'POOL-1' }), { code: 'PRESET_NOT_FOUND' });
   await assert.rejects(h.execute({ action: 'catalog' }, { agent: { forbidden: true } }), /not a root/);
 });
 
@@ -167,179 +151,91 @@ test('save is bound to a same-session preview, one-shot approval and a single re
   const h = harness(), baseline = structuredClone(h.state.raw);
   const plan = await h.execute(preview());
   assert.equal(plan.state, 'not-saved'); assert.deepEqual(h.state.raw, baseline); assert.equal(h.counts('approval'), 0);
-  assert.deepEqual(plan.target, { id: 'active', name: 'Active' });
-  assert.deepEqual(plan.changes, { defaultModel: { before, after: newTarget } });
+  assert.deepEqual(plan.target, { id: 'pool-1', name: 'Active' });
+  assert.deepEqual(plan.changes, { pool: { targets: { before: [before], after: [newTarget] } } });
   await assert.rejects(h.execute({ action: 'apply', preview_id: plan.previewId }, { agent: {} }), { code: 'CONFIG_PREVIEW_REQUIRED' });
   await assert.rejects(h.execute({ action: 'apply', preview_id: plan.previewId, confirmed: true }), { code: 'INVALID_CONFIG_REQUEST' });
   const receipt = await h.execute({ action: 'apply', preview_id: plan.previewId });
   assert.deepEqual(receipt, { action: 'apply', state: 'saved', target: plan.target, revision: 8 });
-  assert.deepEqual(h.state.raw.configs[0].defaultModel, newTarget);
-  assert.equal(h.state.raw.activeConfigId, 'active');
+  assert.deepEqual(h.state.raw.configs[0].pool, pool(newTarget));
+  assert.equal(h.state.raw.activeConfigId, 'pool-1');
   assert.equal(h.state.raw.enabled, baseline.enabled); assert.deepEqual(h.state.raw.limits, baseline.limits);
-  assert.deepEqual(h.state.raw.configs[1], baseline.configs[1]); assert.equal(Object.hasOwn(h.state.raw, 'candidates'), false);
+  assert.deepEqual(h.state.raw.configs[1], baseline.configs[1]);
   assert.deepEqual(h.calls.map(([tag]) => tag), ['metadata', 'approval', 'metadata', 'write']);
   assert.deepEqual(JSON.parse(h.calls[1][1].reason.split('\n')[1]), plan.changes);
   await assert.rejects(h.execute({ action: 'apply', preview_id: plan.previewId }), { code: 'CONFIG_PREVIEW_REQUIRED' });
 });
 
-test('no-change previews never rewrite settings; named inactive writes do not switch active preset', async () => {
+test('no-change previews never rewrite settings; named inactive writes do not switch active pool', async () => {
   const h = harness();
   const noChange = await h.execute(preview(before));
   assert.equal(noChange.state, 'no-change'); assert.equal(h.counts('write'), 0);
   const plan = await h.execute(preview(newTarget, { preset_id: 'other' }));
   assert.equal(plan.target.id, 'other');
   await h.execute({ action: 'apply', preview_id: plan.previewId });
-  assert.equal(h.state.raw.activeConfigId, 'active');
-  assert.deepEqual(compileStoredConfig(h.state.raw), compileStoredConfig(fixture()));
-  assert.deepEqual(h.state.raw.configs[1].defaultModel, newTarget);
+  assert.equal(h.state.raw.activeConfigId, 'pool-1');
+  assert.deepEqual(compilePluginConfig({ ui: h.state.raw }), compilePluginConfig({ ui: fixture() }));
+  assert.deepEqual(h.state.raw.configs[1].pool, pool(newTarget));
 });
 
-test('text-only role edits preserve an inactive preset’s absent default, manual list and raw name without the catalog', async () => {
-  const raw = fixture(); raw.configs[0].roles = [role(before)];
-  const previous = role(nonReasoning, { description: 'Previous purpose', handoff: 'Send summary' });
-  const { defaultModel: _unused, ...inactive } = raw.configs[1];
-  raw.configs[1] = { ...inactive, name: ' Other ', manualModels: [newTarget], roles: [previous] };
+test('inactive text edits preserve raw names and unrelated fields without a catalog probe', async () => {
+  const raw = fixture(); raw.configs[1].name = ' Other ';
+  raw.configs[1].pool.instruction = 'Old instruction';
   const h = harness(raw);
-  h.llm.listProviders = () => assert.fail('roles-only changes must not require the catalog');
-  const params = { preset_id: 'other' };
-  const snapshot = await h.execute({ action: 'inspect', ...params });
-  assert.deepEqual(snapshot.preset, { ...raw.configs[1], name: 'Other' });
-  const edited = { ...previous.levels[0], name: 'Standard', criteria: 'Review multiple components' };
-  const nextRole = role(nonReasoning, { name: 'Code review', levels: [edited] });
-  const roles = structuredClone([nextRole]);
-  const plan = await h.execute({ action: 'preview', ...params, roles });
-  assert.equal(plan.state, 'not-saved');
-  assert.deepEqual(plan.target, { id: 'other', name: 'Other' });
-  assert.deepEqual(h.state.raw, raw); assert.equal(h.counts('write'), 0); assert.equal(h.counts('approval'), 0);
-  assert.deepEqual(plan.changes, { roles: {
-    added: [], removed: [], changed: [{ id: 'review', name: { before: 'Review', after: 'Code review' },
-      description: { before: 'Previous purpose', after: null }, handoff: { before: 'Send summary', after: null },
-       levels: [{ level: 1, before: previous.levels[0], after: edited }] }],
-  } });
-  roles[0].levels[0].criteria = 'Changed after preview'; // The submitted array cannot change the approved write.
-  assert.deepEqual(await h.execute(apply(plan)), { action: 'apply', state: 'saved', target: plan.target, revision: 8 });
-  assert.deepEqual(h.state.raw, { ...raw, configs: [raw.configs[0], { ...raw.configs[1], roles: [nextRole] }] });
-  assert.equal(Object.hasOwn(h.state.raw.configs[1], 'defaultModel'), false);
+  h.llm.listProviders = () => assert.fail('metadata-only edits must not require the catalog');
+  const inspect = { action: 'inspect', preset_id: 'other' };
+  assert.deepEqual((await h.execute(inspect)).preset, { ...raw.configs[1], name: 'Other' });
+  const request = preview(nonReasoning, { preset_id: 'other' });
+  const plan = await h.execute(request);
+  assert.deepEqual(plan.changes, { pool: { instruction: { before: 'Old instruction', after: null, present: { before: true, after: false } } } });
+  request.pool.targets.length = 0;
+  await h.execute(apply(plan));
+  assert.deepEqual(h.state.raw, { ...raw, configs: [raw.configs[0], { ...raw.configs[1], pool: pool(nonReasoning) }] });
   assert.deepEqual(h.calls.map(([tag]) => tag), ['approval', 'write']);
   assert.deepEqual(JSON.parse(h.calls[0][1].reason.split('\n')[1]), plan.changes);
-  assert.deepEqual((await h.execute({ action: 'inspect', ...params })).preset.roles, [nextRole]);
-  const empty = await h.execute({ action: 'preview', ...params, roles: [] });
-  assert.deepEqual(empty.changes.roles, { added: [], changed: [], removed: [nextRole], order: { before: ['review'], after: [] } });
-  assert.equal((await h.execute(apply(empty))).state, 'saved');
-  assert.deepEqual((await h.execute({ action: 'inspect', ...params })).preset.roles, []);
-  const noChange = await h.execute({ action: 'preview', ...params, roles: [] });
-  assert.equal(noChange.state, 'no-change'); assert.equal(noChange.previewId, undefined);
-  assert.deepEqual(h.state.raw.configs[0], raw.configs[0]); assert.equal(h.counts('metadata'), 0); assert.equal(h.counts('write'), 2);
 });
 
-test('default, roles and manual options are independent; joint remaps verify each new target once', async () => {
-  const raw = fixture(); raw.configs[0].roles = [role(before)];
-  raw.configs[1].roles = [role(nonReasoning)];
-  const h = harness(raw);
-  const defaultOnly = await h.execute(preview());
-  assert.equal(Object.hasOwn(defaultOnly.changes, 'roles'), false);
-  assert.equal((await h.execute(apply(defaultOnly))).state, 'saved');
-  assert.deepEqual(h.state.raw.configs[0], { ...raw.configs[0], defaultModel: newTarget });
-  const remapped = role(newTarget);
-  const joint = await h.execute({ action: 'preview', roles: [remapped], manual_models: [newTarget, nonReasoning] });
-  assert.deepEqual(joint.changes, { manualModels: { before: null, after: [newTarget, nonReasoning], present: { before: false, after: true } },
-    roles: { added: [], removed: [], changed: [{ id: 'review', levels: [{ level: 1, before: role(before).levels[0], after: remapped.levels[0] }] }] },
-  });
-  h.state.effort = 'low';
-  await assert.rejects(h.execute(apply(joint)), { code: 'CONFIG_EFFORT_UNAVAILABLE' });
-  assert.equal(h.counts('write'), 1);
-  h.state.effort = 'high';
-  assert.equal((await h.execute(apply(await h.execute({ action: 'preview', roles: [remapped], manual_models: [newTarget, nonReasoning] })))).state, 'saved');
-  assert.deepEqual(h.state.raw.configs, [{ ...raw.configs[0], defaultModel: newTarget, manualModels: [newTarget, nonReasoning], roles: [remapped] }, raw.configs[1]]);
-  assert.equal(h.calls.filter(([tag, provider]) => tag === 'metadata' && provider === 'q').length, 6);
-  assert.equal(h.calls.filter(([tag, provider, model]) => tag === 'metadata' && provider === 'p' && model === 'plain').length, 4);
-  assert.equal(h.calls.filter(([tag, provider, model]) => tag === 'metadata' && provider === 'p' && model === 'm').length, 0);
-  const clearAndReplace = await h.execute(preview(nonReasoning, { roles: [], manual_models: [] }));
-  assert.equal((await h.execute(apply(clearAndReplace))).state, 'saved');
-  assert.deepEqual(h.state.raw.configs[0], { ...raw.configs[0], defaultModel: nonReasoning, manualModels: [], roles: [] });
-});
-
-test('new assignments require catalog validation; reordering whole unchanged roles does not', async () => {
-  const h = harness();
-  const review = role(before), design = role(before, { id: 'design', name: 'Design' });
-  const add = await h.execute(preview(before, { roles: [review, design] }));
-  assert.deepEqual(add.changes.roles, { added: [review, design], changed: [], removed: [],
-    order: { before: [], after: ['review', 'design'] }, present: { before: false, after: true },
-  });
-  assert.equal((await h.execute(apply(add))).state, 'saved');
-  assert.deepEqual(h.calls.filter(([kind]) => kind === 'metadata'), [['metadata', 'p', 'm'], ['metadata', 'p', 'm']]);
-  h.llm.listProviders = () => assert.fail('unchanged role targets must not require the catalog');
-  const reorder = await h.execute({ action: 'preview', roles: [design, review] });
-  assert.deepEqual(reorder.changes.roles, { added: [], changed: [], removed: [], order: { before: ['review', 'design'], after: ['design', 'review'] } });
-  assert.equal((await h.execute(apply(reorder))).state, 'saved');
-  assert.deepEqual((await h.execute({ action: 'inspect' })).preset.roles, [design, review]);
-});
-
-test('supplied role replacements disclose removal of an undefined optional storage field', async () => {
-  const raw = fixture(); raw.configs[0].roles = [role(before, { description: undefined })];
-  const h = harness(raw), plan = await h.execute({ action: 'preview', roles: [role(before)] });
-  assert.deepEqual(plan.changes.roles.changed, [{ id: 'review', description: { before: null, after: null,
-    present: { before: true, after: false } },
-  }]);
-  assert.equal((await h.execute(apply(plan))).state, 'saved');
-  assert.deepEqual(h.state.raw.configs[0].roles, [role(before)]);
-});
-
-test('a changed default revalidates the live catalog even when that target is already a manual option', async () => {
-  const raw = fixture(); raw.configs[0].manualModels = [nonReasoning];
-  const h = harness(raw);
-  const plan = await h.execute(preview(nonReasoning));
-  assert.deepEqual(plan.changes, { defaultModel: { before, after: nonReasoning } });
+test('a newly enabled target revalidates the live catalog even if it exists in another pool', async () => {
+  const h = harness(), plan = await h.execute(preview(nonReasoning));
   const resolve = h.llm.resolveModelInfo;
   h.llm.resolveModelInfo = (provider, id) => id === 'plain' ? Promise.reject(Error('unavailable')) : resolve(provider, id);
   await assert.rejects(h.execute(apply(plan)), { code: 'CONFIG_ROUTE_UNAVAILABLE' });
   assert.equal(h.counts('approval'), 1); assert.equal(h.counts('write'), 0);
-  assert.deepEqual(h.state.raw.configs[0].defaultModel, before);
+  assert.deepEqual(h.state.raw.configs[0].pool, pool(before));
 });
 
-test('preview rejects legacy parameters, incomplete direct targets and invalid data anywhere in stored presets', async () => {
+test('preview rejects removed parameters, incomplete targets and invalid data in inactive pools', async () => {
   const h = harness();
-  assert.equal(Object.hasOwn(sessionConfigParameters, 'candidates'), false);
-  assert.equal(Object.hasOwn(sessionConfigParameters, 'default_candidate_id'), false);
-  for (const params of [
-    {}, { candidates: [before] }, { default_candidate_id: 'old' }, { roles: null }, { roles: {} },
-    { roles: [], candidates: [before] }, { roles: [], default_candidate_id: null },
-    { roles: [], candidates: undefined, default_candidate_id: 'old' },
-    { roles: [], candidates: [before], default_candidate_id: undefined },
-    { default_model: undefined }, { default_model: [] }, { manual_models: {} }, { capabilities: null },
-  ]) await assert.rejects(h.execute({ action: 'preview', ...params }), { code: 'INVALID_CONFIG_REQUEST' });
-  await assert.rejects(h.execute({ action: 'inspect', roles: [] }), { code: 'INVALID_CONFIG_REQUEST' });
-  await assert.rejects(h.execute({ action: 'inspect', capability_model: 'm' }), { code: 'INVALID_CONFIG_REQUEST' });
-  const accessor = { action: 'preview' };
-  Object.defineProperty(accessor, 'default_model', { enumerable: true, get: () => assert.fail('must not run accessors') });
-  await assert.rejects(h.execute(accessor), { code: 'INVALID_CONFIG_REQUEST' });
-  const descriptor = role(before);
-  Object.defineProperty(descriptor.levels[0], 'criteria', { get: () => assert.fail('must not run accessors') });
-  const level = role(before).levels[0];
-  for (const roles of [[role({ candidateId: 'plain' })], [descriptor], [role(before, { levels: [{ ...level, criteria: '' }] })],
-    [role(before, { levels: [{ ...level, name: '' }] })],
-    [role(before, { levels: [level, { ...level, name: 'routine' }] })]]) {
-    await assert.rejects(h.execute({ action: 'preview', roles }), { code: 'INVALID_CONFIG' });
+  for (const key of ['candidates', 'default_candidate_id', 'default_model', 'manual_models', 'roles', 'sources', 'migration']) {
+    assert.equal(Object.hasOwn(sessionConfigParameters, key), false);
+    for (const value of [undefined, null, []]) {
+      await assert.rejects(h.execute({ ...preview(), [key]: value }), { code: 'INVALID_CONFIG_REQUEST' });
+    }
   }
-  for (const params of [{ default_model: { provider: 'p', model: 'm' } }, { manual_models: [nonReasoning, nonReasoning] },
-    { manual_models: Array.from({ length: 129 }, (_, i) => ({ ...nonReasoning, model: `manual-${i}` })) }]) {
-    await assert.rejects(h.execute({ action: 'preview', ...params }), { code: 'INVALID_CONFIG' });
+  for (const request of [{ action: 'preview' }, { action: 'preview', capabilities: null }, { action: 'inspect', roles: [] },
+    { action: 'inspect', capability_model: 'm' }, { action: 'inspect', capability_provider: 'p', capability_model: 'm', offset: 1 }]) {
+    await assert.rejects(h.execute(request), { code: 'INVALID_CONFIG_REQUEST' });
+  }
+  const accessor = { action: 'preview' };
+  Object.defineProperty(accessor, 'pool', { enumerable: true, get: () => assert.fail('must not run accessors') });
+  await assert.rejects(h.execute(accessor), { code: 'INVALID_CONFIG_REQUEST' });
+  const descriptor = Object.defineProperty({ ...before }, 'effort', { get: () => assert.fail('must not run accessors') });
+  for (const invalid of [pool(descriptor), pool({ provider: 'p', model: 'm' }), pool(before, before), pool({ ...before, candidateId: 'old' }),
+    { ...pool(before), roles: [] }, { ...pool(before), defaultModel: before }]) {
+    await assert.rejects(h.execute({ action: 'preview', pool: invalid }), { code: 'INVALID_CONFIG' });
   }
   assert.deepEqual(h.calls, []);
-  const broken = fixture(); broken.configs[1].roles = [role({ candidateId: 'old' })];
+  const broken = fixture(); broken.configs[1].pool.targets = [{ provider: 'p', model: 'plain' }];
   const other = harness(broken);
   await assert.rejects(other.execute({ action: 'inspect' }), { code: 'INVALID_CONFIG' });
-  await assert.rejects(other.execute({ action: 'preview', roles: [role(before)] }), { code: 'INVALID_CONFIG' });
+  await assert.rejects(other.execute(preview()), { code: 'INVALID_CONFIG' });
   assert.deepEqual(other.calls, []); assert.deepEqual(other.state.raw, broken);
 });
 
-test('roles-only previews enforce the UTF-8 approval size and never retry stale or unverified saves', async () => {
-  const raw = fixture(); raw.configs[0].roles = [role(before)];
-  const h = harness(raw), request = { action: 'preview', roles: [role(before, { description: 'New scope' })] };
-  const oversized = Array.from({ length: 2 }, (_, i) => role(before, { id: `role-${i}`, name: `Role ${i}`,
-    levels: Array.from({ length: 8 }, (_, j) => ({ name: `Level ${j}`, criteria: '准'.repeat(500), ...before })),
-  }));
-  await assert.rejects(h.execute({ ...request, roles: oversized }), { code: 'CONFIG_PREVIEW_TOO_LARGE' });
+test('pool previews enforce the UTF-8 approval size and never retry stale or unverified saves', async () => {
+  const raw = fixture(), h = harness(raw), request = editNote();
+  const oversized = Array.from({ length: 12 }, (_, i) => ({ ...target(`model-${i}`), note: '准'.repeat(500) }));
+  await assert.rejects(h.execute({ ...request, pool: pool(...oversized) }), { code: 'CONFIG_PREVIEW_TOO_LARGE' });
   assert.deepEqual(h.calls, []);
   const expired = await h.execute(request); h.state.time += 900_000;
   await assert.rejects(h.execute(apply(expired)), { code: 'CONFIG_PREVIEW_REQUIRED' });
@@ -352,25 +248,23 @@ test('roles-only previews enforce the UTF-8 approval size and never retry stale 
   await assert.rejects(h.execute(apply(unverified)), { code: 'CONFIG_SAVE_UNVERIFIED' });
   await assert.rejects(h.execute(apply(unverified)), { code: 'CONFIG_PREVIEW_REQUIRED' });
   assert.equal(h.counts('write'), 1); assert.equal(h.counts('metadata'), 0);
-  assert.deepEqual(h.state.raw.configs[0].roles, raw.configs[0].roles);
+  assert.deepEqual(h.state.raw.configs[0].pool, raw.configs[0].pool);
 });
 
-test('rejects unadvertised or ambiguous settings, and accepts a nullable default only for a non-enabled target', async () => {
+test('rejects unadvertised efforts and permits an empty pool only when not routing through it', async () => {
   const h = harness();
-  for (const invalid of [preview({ ...newTarget, effort: null }), preview({ ...newTarget, effort: 'invented' }), preview({ ...nonReasoning, effort: 'low' }),
-    { action: 'preview', roles: [role({ ...newTarget, effort: 'invented' })] },
-    { action: 'preview', manual_models: [{ ...nonReasoning, effort: 'low' }] }]) {
+  for (const invalid of [preview({ ...newTarget, effort: null }), preview({ ...newTarget, effort: 'invented' }), preview({ ...nonReasoning, effort: 'low' })]) {
     await assert.rejects(h.execute(invalid), { code: 'CONFIG_EFFORT_UNAVAILABLE' });
   }
   await assert.rejects(h.execute(preview({ ...newTarget, provider: 'missing' })), { code: 'CONFIG_ROUTE_UNAVAILABLE' });
   h.state.metadataFailure = true;
   await assert.rejects(h.execute(preview()), err => err.code === 'CONFIG_ROUTE_UNAVAILABLE' && !err.message.includes('secret'));
-  await assert.rejects(h.execute(preview(null)), { code: 'INVALID_CONFIG' });
-  const empty = await h.execute(preview(null, { preset_id: 'other' }));
-  assert.deepEqual(empty.changes.defaultModel, { before: nonReasoning, after: null, present: { before: true, after: false } });
+  await assert.rejects(h.execute({ action: 'preview', pool: pool() }), { code: 'INVALID_CONFIG' });
+  const empty = await h.execute({ action: 'preview', pool: pool(), preset_id: 'other' });
+  assert.deepEqual(empty.changes.pool.targets, { before: [nonReasoning], after: [] });
   assert.equal(h.counts('approval'), 0); assert.equal(h.counts('write'), 0);
   assert.equal((await h.execute(apply(empty))).state, 'saved');
-  assert.equal(Object.hasOwn(h.state.raw.configs[1], 'defaultModel'), false);
+  assert.deepEqual(h.state.raw.configs[1].pool, pool());
 });
 
 test('denial, no answerer, cancellation, unrecognized native decision and expiration never permit writes', async () => {
@@ -394,7 +288,7 @@ test('changes before or during approval and effort withdrawal after approval all
   const h = harness(); const params = plan => ({ action: 'apply', preview_id: plan.previewId });
   let plan = await h.execute(preview()); h.modify({ ...h.state.raw, activeConfigId: 'other' });
   await assert.rejects(h.execute(params(plan)), { code: 'CONFIG_PREVIEW_STALE' }); assert.equal(h.counts('approval'), 0);
-  plan = await h.execute(preview(newTarget, { preset_id: 'active' }));
+  plan = await h.execute(preview(newTarget, { preset_id: 'pool-1' }));
   h.state.approval = () => { h.modify({ ...h.state.raw, enabled: false }); return 'allowed-once'; };
   await assert.rejects(h.execute(params(plan)), { code: 'CONFIG_PREVIEW_STALE' });
   plan = await h.execute(preview()); h.state.approval = () => { h.state.effort = 'low'; return 'allowed-once'; };
@@ -416,91 +310,92 @@ test('CAS race and unverified write receipts are distinguished and never automat
   }
 });
 
-test('tool can initialize the first preset without changing enablement; missing settings fail closed', async () => {
+test('read-only Settings block new edits and pending approvals without writing', async () => {
+  const h = harness(), plan = await h.execute(preview());
+  h.tool.getSettings().writable = false;
+  await assert.rejects(h.execute(preview()), { code: 'CONFIG_TOOL_UNAVAILABLE' });
+  await assert.rejects(h.execute(apply(plan)), { code: 'CONFIG_TOOL_UNAVAILABLE' });
+  assert.equal(h.counts('approval'), 0); assert.equal(h.counts('write'), 0);
+  assert.deepEqual(h.state.raw, fixture());
+});
+
+test('tool can initialize the first pool without changing enablement; missing settings fail closed', async () => {
   const h = harness(); h.modify(undefined);
-  assert.equal((await h.execute({ action: 'inspect' })).preset.id, 'config-1');
+  const initial = await h.execute({ action: 'inspect' });
+  assert.equal(initial.storedSchemaVersion, null); assert.equal(initial.activePresetId, 'pool-1');
+  assert.deepEqual(initial.preset, { id: 'pool-1', name: 'Default pool', pool: pool() });
+  assert.equal((await h.execute({ action: 'preview', pool: pool() })).state, 'no-change');
+  assert.equal(h.state.raw, undefined);
   const plan = await h.execute(preview(nonReasoning));
   await h.execute({ action: 'apply', preview_id: plan.previewId });
-  assert.equal(compileStoredConfig(h.state.raw).enabled, false);
-  assert.deepEqual(compileStoredConfig(h.state.raw).defaultModel, nonReasoning);
+  assert.equal(compilePluginConfig({ ui: h.state.raw }).policy.enabled, false);
+  assert.deepEqual(h.state.raw.configs, [{ ...initial.preset, pool: pool(nonReasoning) }]);
   h.state.noSettings = true;
   await assert.rejects(h.execute({ action: 'inspect' }), { code: 'CONFIG_TOOL_UNAVAILABLE' });
   h.tool.close(); await assert.rejects(h.execute({ action: 'catalog' }), { code: 'CONFIG_TOOL_UNAVAILABLE' });
 });
 
+test('creating and activating the first named pool never persists a synthetic placeholder', async () => {
+  for (const id of ['new', 'pool-1']) {
+    const h = harness(); h.modify(undefined);
+    const request = { action: 'preview', create_pool: { id, name: 'My pool', source_ids: [] }, activate_preset_id: id };
+    await assert.rejects(h.execute({ ...request, routing_enabled: true }), { code: 'INVALID_CONFIG' });
+    const plan = await h.execute(request);
+    assert.equal(plan.changes.routing.after.id, id); assert.equal(plan.requiresUserApproval, true);
+    assert.equal(h.state.raw, undefined);
+    await h.execute(apply(plan));
+    assert.deepEqual(h.state.raw, { schemaVersion: 8, activeConfigId: id, capabilities: [], configs: [plan.changes.createPool.preset] });
+    assert.equal(h.counts('write'), 1); assert.equal(h.counts('approval'), 1);
+  }
+  const h = harness(singlePool({}));
+  const plan = await h.execute({ action: 'preview', create_pool: { id: 'new', name: 'New', source_ids: [] }, activate_preset_id: 'new' });
+  await h.execute(apply(plan));
+  assert.deepEqual(h.state.raw.configs.map(row => row.id), ['pool-1', 'new']);
+});
+
+test('creating an inactive pool without stored settings keeps the default pool selected', async () => {
+  const h = harness(); h.modify(undefined);
+  const plan = await h.execute({ action: 'preview', create_pool: { id: 'new', name: 'New', source_ids: [] } });
+  assert.deepEqual(plan.grants, [{ kind: 'create', activate: false }]);
+  assert.equal(plan.changes.routing, undefined);
+  await h.execute(apply(plan));
+  assert.deepEqual(h.state.raw, { schemaVersion: 8, activeConfigId: 'pool-1', capabilities: [], configs: [
+    { id: 'pool-1', name: 'Default pool', pool: pool() }, plan.changes.createPool.preset,
+  ] });
+  assert.equal(compilePluginConfig({ ui: h.state.raw }).policy.enabled, false);
+});
 
 test('unsupported storage cannot be inspected, previewed or overwritten', async () => {
-  for (const ui of [{ schemaVersion: 3, candidates: [before] }, { ...fixture(), schemaVersion: 4 }, { ...fixture(), schemaVersion: 5 }, { ...fixture(), candidates: [] }]) {
+  const mixed = fixture(); mixed.configs[1] = { id: 'other', name: 'Other', defaultModel: before };
+  const extra = fixture(); extra.configs[1].roles = [];
+  for (const ui of [null, ...[3, 4, 5, 6, 7, 9].map(schemaVersion => ({ ...fixture(), schemaVersion })), mixed, extra,
+    { ...fixture(), capabilities: [{ ...note(before, ''), sources: [] }] }, { ...fixture(), candidates: [] }]) {
     const h = harness(ui);
     for (const request of [{ action: 'inspect' }, preview()]) await assert.rejects(h.execute(request), { code: 'INVALID_CONFIG' });
     assert.equal(h.counts('write'), 0); assert.equal(h.counts('approval'), 0); assert.deepEqual(h.state.raw, ui);
   }
 });
 
-test('valid v6 storage is read as v7 with exact conflict sources; only a changed and approved preview migrates it', async () => {
-  const legacy = { schemaVersion: 6, activeConfigId: 'active', enabled: true, limits: { maxActivePerModel: 2 }, configs: [
-    { id: 'active', name: ' Active ', defaultCandidateId: 'active-model', candidates: [
-      { id: 'active-model', name: 'Primary', ...before, description: 'Code review' },
-      { id: 'plain-model', name: 'Extra', ...nonReasoning },
-    ], roles: [{ id: 'review', name: 'Review', levels: [{ name: 'Routine', criteria: 'Review one file', candidateId: 'active-model' }] }] },
-    { id: 'other', name: 'Other', defaultCandidateId: 'other-model', candidates: [
-      { id: 'other-model', name: 'Other primary', ...before, description: 'Design review' },
-    ] },
-  ] };
-  const h = harness(legacy), sources = [
-    { presetId: 'active', presetName: 'Active', id: 'active-model', name: 'Primary', effort: 'low', description: 'Code review' },
-    { presetId: 'other', presetName: 'Other', id: 'other-model', name: 'Other primary', effort: 'low', description: 'Design review' },
-  ];
-  h.llm.listProviders = () => assert.fail('migration or editing a text field must not require the catalog');
-  const lookup = { action: 'inspect', capability_provider: 'p', capability_model: 'm' };
-  const inspected = await h.execute(lookup);
-  assert.equal(inspected.storedSchemaVersion, 6); assert.equal(inspected.schemaVersion, 7);
-  assert.deepEqual(inspected.preset.defaultModel, before);
-  assert.deepEqual(inspected.preset.manualModels, [nonReasoning]);
-  assert.deepEqual(inspected.preset.roles, [role(before)]);
-  assert.deepEqual(inspected.capability, { ...note(before, ''), conflictingSources: true, sourceCount: 2, sources });
-  assert.deepEqual(inspected.affectedPresets.map(({ id }) => id), ['active', 'other']);
-  assert.deepEqual(inspected.migration.presets.map(({ id }) => id), ['active', 'other']);
-  const noChange = await h.execute(preview(before, { roles: [role(before)], capabilities: [note(before, '')] }));
-  assert.equal(noChange.state, 'no-change'); assert.equal(noChange.previewId, undefined);
-  assert.deepEqual(noChange.migration, inspected.migration);
-  assert.deepEqual(h.state.raw, legacy); assert.deepEqual(h.calls, []);
-
-  const request = { action: 'preview', capabilities: [note(before, 'Shared review capability')] };
-  const denied = await h.execute(request);
-  h.state.approval = 'rejected';
-  await assert.rejects(h.execute(apply(denied)), { code: 'CONFIG_NOT_APPROVED' });
-  assert.deepEqual(h.state.raw, legacy); assert.equal(h.counts('write'), 0);
-
-  const changed = await h.execute(request);
-  assert.deepEqual(changed.migration, inspected.migration);
-  assert.deepEqual(changed.changes.capabilities, [{ provider: 'p', model: 'm', before: '', after: 'Shared review capability', affectedPresets: inspected.affectedPresets }]);
-  h.state.approval = 'allowed-once';
-  const receipt = await h.execute(apply(changed));
-  assert.equal(receipt.state, 'saved'); assert.deepEqual(receipt.migration, inspected.migration);
-  assert.deepEqual(receipt.affectedPresets, inspected.affectedPresets);
-  assert.equal(h.counts('write'), 1); assert.equal(h.counts('metadata'), 0);
-  assert.deepEqual(JSON.parse(h.calls.filter(([kind]) => kind === 'approval')[1][1].reason.split('\n')[1]), { ...changed.changes, migration: changed.migration });
-  assert.equal(h.state.raw.schemaVersion, 7); assert.equal(h.state.raw.enabled, true);
-  assert.deepEqual(h.state.raw.limits, legacy.limits); assert.equal(h.state.raw.activeConfigId, legacy.activeConfigId);
-  assert.deepEqual(h.state.raw.configs, [
-    { id: 'active', name: ' Active ', defaultModel: before, manualModels: [nonReasoning], roles: [role(before)] },
-    { id: 'other', name: 'Other', defaultModel: before },
-  ]);
-  assert.deepEqual((await h.execute(lookup)).capability, { ...inspected.capability, description: 'Shared review capability' });
-
-  const clear = await h.execute({ action: 'preview', capabilities: [note(before, '')] });
-  assert.equal((await h.execute(apply(clear))).state, 'saved');
-  assert.deepEqual(h.state.raw.capabilities[0], { ...note(before, ''), sources });
-  assert.deepEqual(h.state.raw.capabilities[1], { ...note(nonReasoning, ''), sources: [
-    { presetId: 'active', presetName: 'Active', id: 'plain-model', name: 'Extra', effort: null },
-  ] });
+test('shared capabilities support paged listings and exact lookup without a catalog or write', async () => {
+  const ui = fixture();
+  ui.capabilities = [note(before, 'Review'), ...Array.from({ length: 21 }, (_, i) => note(target(`model-${i}`), `Note ${i}`))];
+  const h = harness(ui), request = { action: 'inspect' };
+  const first = await h.execute(request), second = await h.execute({ ...request, offset: first.nextOffset });
+  assert.equal(first.nextOffset, 20); assert.equal(first.totalCapabilities, 22); assert.equal(second.nextOffset, null);
+  assert.deepEqual([...first.capabilities, ...second.capabilities], ui.capabilities);
+  const lookup = { ...request, capability_provider: 'p', capability_model: 'm' };
+  const exact = await h.execute(lookup);
+  assert.deepEqual(exact.capability, ui.capabilities[0]); assert.deepEqual(exact.affectedPresets, [first.presets[0]]);
+  assert.equal(Object.hasOwn(exact, 'nextOffset'), false);
+  const missing = await h.execute({ ...lookup, capability_model: 'plain' });
+  assert.equal(missing.capability, null); assert.deepEqual(missing.affectedPresets, [first.presets[1]]);
+  assert.deepEqual(h.calls, []); assert.deepEqual(h.state.raw, ui);
 });
 
 test('shared capability edits are strict incremental updates, independent of catalog or effort', async () => {
   const raw = fixture(), offline = { provider: 'offline', model: 'not-listed', effort: null };
-  raw.configs[0].roles = [role(offline)];
-  raw.configs[1].manualModels = [{ ...offline, effort: 'historic' }];
+  raw.configs[0].pool.targets.push(offline);
+  raw.configs[1].pool.targets.push({ ...offline, effort: 'historic' });
   raw.capabilities = [note(before, 'Keep this')];
   const h = harness(raw);
   h.llm.listProviders = () => assert.fail('capability texts must not require the catalog');
@@ -509,11 +404,11 @@ test('shared capability edits are strict incremental updates, independent of cat
     await assert.rejects(h.execute({ action: 'preview', capabilities }), { code: 'INVALID_CONFIG' });
   }
   for (const sources of [undefined, []]) {
-    await assert.rejects(h.execute({ action: 'preview', capabilities: [{ ...offlineNote, sources }] }), { code: 'INVALID_CONFIG_REQUEST' });
+    await assert.rejects(h.execute({ action: 'preview', capabilities: [{ ...offlineNote, sources }] }), { code: 'INVALID_CONFIG' });
   }
   assert.deepEqual(h.calls, []);
   const plan = await h.execute({ action: 'preview', preset_id: 'other', capabilities: [offlineNote] });
-  assert.deepEqual(plan.affectedPresets.map(({ id }) => id), ['active', 'other']);
+  assert.deepEqual(plan.affectedPresets.map(({ id }) => id), ['pool-1', 'other']);
   assert.deepEqual(plan.changes.capabilities[0], { provider: offline.provider, model: offline.model, before: null,
     after: offlineNote.description, affectedPresets: plan.affectedPresets });
   const original = structuredClone(offlineNote);
@@ -521,7 +416,7 @@ test('shared capability edits are strict incremental updates, independent of cat
   plan.changes.capabilities[0].after = 'Changed after preview';
   plan.affectedPresets[0].name = 'Changed after preview';
   const receipt = await h.execute(apply(plan));
-  assert.deepEqual(receipt.affectedPresets, [{ id: 'active', name: 'Active' }, { id: 'other', name: 'Other' }]);
+  assert.deepEqual(receipt.affectedPresets, [{ id: 'pool-1', name: 'Active' }, { id: 'other', name: 'Other' }]);
   assert.deepEqual(h.state.raw, { ...raw, capabilities: [...raw.capabilities, original] });
   const noChange = await h.execute({ action: 'preview', capabilities: [original, note(newTarget, '')] });
   assert.equal(noChange.state, 'no-change'); assert.equal(h.counts('write'), 1);

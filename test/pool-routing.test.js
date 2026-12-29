@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePluginConfig } from '../src/config.js';
+import { compilePluginConfig, normalizePolicy } from '../src/config.js';
 import { authorizedChoices, mountGuidance, renderGuidance } from '../src/guidance.js';
 import { LiveRouter } from '../src/live-router.js';
 import { selectRoute } from '../src/policy.js';
 import { digest } from '../src/runtime.js';
+import { singlePool, target } from './pool-fixture.js';
 import { MemoryJournal } from './memory-journal.js';
 
-const low = {provider:'primary', model:'shared-model', effort:'low'};
+const low = target('shared-model','low','primary');
 const high = {...low, effort:'high'};
 const other = {...high, provider:'other-provider'};
 const disabled = {...low, model:'disabled-model'};
@@ -20,13 +21,10 @@ const targets = [
   {...high, billing:'api', cost:'high', note:'High-only note', pricing},
   {...other, note:'Forbidden note'}, {...disabled, enabled:false, note:'Disabled note'}, plain
 ];
-const policy = (overrides={}, activeConfigId='pool', capability=card) => compilePluginConfig({ui:{
-  schemaVersion:8, enabled:true, activeConfigId, configs:[
-    {id:'pool', name:'Pool', pool:{targets, preference:'economy', ...overrides}},
-    {id:'direct', name:'Direct', defaultModel:low, manualModels:[plain],
-      roles:[{id:'review', name:'Review', levels:[{name:'One', criteria:'Check changes', ...high}]}]}
-  ], capabilities:[capability, {provider:other.provider, model:other.model, description:'Forbidden capability'}]
-}}).policy;
+const policy = (overrides={}, capability=card) => compilePluginConfig({ui:singlePool({
+  enabled:true, pool:{targets, preference:'economy', ...overrides},
+  capabilities:[capability, {provider:other.provider, model:other.model, description:'Forbidden capability'}]
+})}).policy;
 const parent = Object.freeze({id:'main', session:Object.freeze({header:Object.freeze({origin:'root'})}),
   model:'original', provider:'parent', reasoningEffort:'original-effort'});
 const task = {prompt:'Check the implementation', description:'Review changes'};
@@ -46,11 +44,11 @@ function fixture(dependencies={}) {
 test('pool listing intersects permissions by exact effort, keeping only authorized prices, notes and capability layers', () => {
   const config = policy({preference:'custom', instruction:'Prefer predictable costs', experience:true, retentionDays:30});
   const visible = authorizedChoices(config,[high, disabled, {...other, effort:'low'}]);
-  assert.deepEqual(visible, {models:[high], roles:[], defaultModel:null, capabilities:[card],
+  assert.deepEqual(visible, {models:[high], capabilities:[card],
     pool:{...config.pool, targets:[{...targets[1],enabled:true}]}});
   assert.deepEqual(authorizedChoices(config,[low]).pool.targets,[{...targets[0],enabled:true}]);
   for (const auth of [undefined,[],[disabled],[{...high,unsupported:true}]]) {
-    assert.deepEqual(authorizedChoices(config,auth),{models:[], roles:[], defaultModel:null, capabilities:[], pool:{...config.pool, targets:[]}});
+    assert.deepEqual(authorizedChoices(config,auth),{models:[], capabilities:[], pool:{...config.pool, targets:[]}});
     assert.equal(renderGuidance({policy:config,authorizedRoutes:auth}), '');
   }
 });
@@ -58,11 +56,16 @@ test('pool listing intersects permissions by exact effort, keeping only authoriz
 test('a pool has no implicit choice or role selector and requires an exact current revision before model lookup', async () => {
   const f=fixture(), {policy_revision}=f;
   assert.throws(()=>selectRoute(f.current.policy), {code:'INVALID_REQUEST'});
-  assert.throws(()=>selectRoute(f.current.policy,undefined,'review',1), {code:'INVALID_REQUEST'});
-  for (const args of [{}, {policy_revision}, {target:low}, {role_id:'review',level:1,policy_revision},
+  assert.throws(()=>selectRoute(f.current.policy,low,'review',1), {code:'INVALID_REQUEST'});
+  for (const args of [{}, {policy_revision}, {target:low}, {target:low,policy_revision:''}, {target:low,policy_revision:null},
+    {target:low,policy_revision,candidate_id:'old'}, {target:low,policy_revision,level:1}, {role_id:'review',level:1,policy_revision},
     {target:low,role_id:'review',level:1,policy_revision}, {target:targets[0],policy_revision}]) {
     await assert.rejects(async()=>f.run(args), {code:'INVALID_REQUEST'});
   }
+  assert.equal(f.router.runtime,undefined);
+  assert.equal(f.router.calls.size,0);
+  const runtime=f.router.ensure();
+  await assert.rejects(runtime.plan(parent,{...task,target:low,policy_revision,role_id:'review'}), {code:'INVALID_REQUEST'});
   for (const target of [other, disabled, {...high,effort:'medium'}, {...high,effort:null}]) {
     await assert.rejects(f.run({target,policy_revision}), {code:'NO_ROUTE'});
   }
@@ -114,17 +117,52 @@ test('unknown creation is never replayed, even if a new decision chooses another
   assert.deepEqual(f.journal.load().map(row=>row.status),['intent','unknown']);
 });
 
-test('a direct preset in the same v8 collection still supports default, explicit and role selectors', async () => {
-  const f=fixture(); f.current.policy=policy({},'direct');
-  const choices=authorizedChoices(f.current.policy,permission);
-  assert.equal(Object.hasOwn(choices,'pool'),false);
-  assert.deepEqual(choices.defaultModel,low);
-  const revision=f.router.snapshot().revision;
-  for (const [args,target] of [[{},low],[{target:plain},plain],[{role_id:'review',level:1,policy_revision:revision},high]]) {
-    const result=await f.run(args);
-    assert.deepEqual(result.selected,target);
-    f.router.settle(parent.id,result.childId);
-  }
+test('switching pools rejects even a shared exact target under the previous terms', async () => {
+  const f=fixture();
+  const ui=singlePool({enabled:true, targets:[low,plain]});
+  ui.configs.push({id:'second', name:'Second', pool:{targets:[low,high], preference:'quality'}});
+  f.current.policy=compilePluginConfig({ui}).policy;
+  const stale=f.router.snapshot().revision;
+  f.current.policy=compilePluginConfig({ui:{...ui,activeConfigId:'second'}}).policy;
+  const policy_revision=f.router.snapshot().revision;
+  await assert.rejects(f.run({target:low,policy_revision:stale}), {code:'STALE_POLICY'});
+  await assert.rejects(f.run({target:plain,policy_revision}), {code:'NO_ROUTE'});
+  assert.deepEqual(f.calls,[]);
+  const result=await f.run({target:low,policy_revision});
+  assert.deepEqual(result.selected,low);
+  f.router.settle(parent.id,result.childId);
+});
+
+test('unreadable settings cannot route; explicit recovery preserves historical attribution without rewriting settings', async () => {
+  const journal=new MemoryJournal();
+  const original={decisionId:'historic',parentId:parent.id,policyRevision:'previous',modelId:'old',candidateId:'old-id',
+    ...low,kind:'subagent',roleId:'review',level:2};
+  journal.append({...original,time:1,status:'intent'});
+  journal.append({...original,time:2,status:'accepted',childId:'old-child'});
+  const before=journal.load();
+  const raw={ui:{schemaVersion:7},auditFile:'existing'};
+  const saved=structuredClone(raw);
+  const opened=[];
+  const router=new LiveRouter({
+    readConfig:()=>compilePluginConfig(raw),
+    readRecoveryConfig:()=>({policy:normalizePolicy(), auditFile:raw.auditFile}),
+    createJournal:path=>{opened.push(path); return journal;},
+    invokeNative:()=>assert.fail(),
+  });
+  assert.equal(router.status().configurationError.code,'INVALID_CONFIG');
+  const run=()=>router.run(parent,{...task,target:low,policy_revision:'previous'},{callId:'invalid'});
+  assert.throws(run,{code:'INVALID_CONFIG'});
+  assert.deepEqual(await router.decisions(parent),[]);
+  assert.deepEqual(opened,[]);
+  const evidence={source:'persisted-turn-end',parentId:parent.id,childId:'old-child',startSeq:4,endSeq:9,reason:'completed'};
+  assert.equal(router.reconcile(parent.id,evidence.childId,evidence).reconciled,true);
+  assert.deepEqual(opened,['existing']);
+  assert.deepEqual(journal.load().slice(0,2),before);
+  const [card]=await router.decisions(parent);
+  assert.deepEqual([card.status,card.roleId,card.level,card.routingReason],['settled','review',2,'role-level']);
+  assert.throws(run,{code:'INVALID_CONFIG'});
+  assert.deepEqual(raw,saved);
+  router.close();
 });
 
 const dataRows = text => text.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
@@ -156,7 +194,7 @@ test('pool guidance gives exact choices and short hints without loading full car
 test('generated summaries are secondary, code-point bounded and escaped; oversized pools keep only complete rows', () => {
   const generated='"\u2028'+'🌍'.repeat(60)+'DO_NOT_EXPOSE';
   const models=Array.from({length:128},(_,i)=>({...low, model:'m'+i+'x'.repeat(100)}));
-  const config=policy({targets:[...targets,...models]},'pool',{...card,description:'',generated});
+  const config=policy({targets:[...targets,...models]},{...card,description:'',generated});
   for (const routeListing of [true,false]) {
     const text=renderGuidance({policy:config,authorizedRoutes:[high,...models],routeListing});
     assert.ok(text.length<=10000);
@@ -167,6 +205,16 @@ test('generated summaries are secondary, code-point bounded and escaped; oversiz
     assert.ok(rows.length>1 && rows.length<models.length);
     assert.equal(rows[0].summary,'"\u2028'+'🌍'.repeat(45)+'…');
   }
+});
+
+test('an oversized effort group cannot hide later models when discovery is unavailable', () => {
+  const large=Array.from({length:100},(_,i)=>({...low,effort:String(i)+'x'.repeat(120)}));
+  const config=policy({targets:[...large,plain]});
+  const text=renderGuidance({policy:config,authorizedRoutes:permission,routeListing:false});
+  assert.ok(text.length<=10000);
+  assert.doesNotMatch(text,/shared-model|delegation_routes/);
+  assert.equal(text.match(/truncated/g).length,1);
+  assert.deepEqual(dataRows(text),[{provider:plain.provider,model:plain.model,efforts:[{effort:null}]}]);
 });
 
 test('guidance only mentions this step’s own admitted tools; feedback also requires explicit experience opt-in', () => {

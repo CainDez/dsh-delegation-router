@@ -1,9 +1,7 @@
 const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
 const MAX_CONFIGS = 32;
-const MAX_SOURCES = MAX_CONFIGS * 128;
-export const MAX_LEVELS = 8;
+const MAX_ITEMS = 4096;
 export const isConfigId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(value);
-export const isLevel = value => Number.isSafeInteger(value) && value >= 1 && value <= MAX_LEVELS;
 
 function invalid(message) {
   throw Object.assign(new Error(message), { code: 'INVALID_CONFIG' });
@@ -12,9 +10,9 @@ function plain(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(value))) invalid(label + ' must be a plain object');
 }
-// Inspect every descriptor, including inactive presets, before reading any value.
+// Inspect every descriptor, including inactive pools, before reading any value.
 function safeData(value, depth = 0, seen = new Set(), budget = { nodes: 0 }) {
-  // A full collection can contain 8192 levels and 4096 archived v6 notes.
+  // Bound total work across all pools, including disabled targets and capabilities.
   if (++budget.nodes > 150000 || depth > 32) invalid('Stored configuration exceeds structural limits');
   if (value === null || ['boolean', 'undefined'].includes(typeof value)) return;
   if (typeof value === 'string') {
@@ -26,7 +24,7 @@ function safeData(value, depth = 0, seen = new Set(), budget = { nodes: 0 }) {
   if (seen.has(value)) invalid('Stored configuration must not contain cycles');
   const array = Array.isArray(value);
   if (array) {
-    if (Object.getPrototypeOf(value) !== Array.prototype || value.length > MAX_SOURCES) invalid('Invalid configuration array');
+    if (Object.getPrototypeOf(value) !== Array.prototype || value.length > MAX_ITEMS) invalid('Invalid configuration array');
   } else plain(value, 'Configuration object');
   seen.add(value);
   for (const key of Reflect.ownKeys(value)) {
@@ -53,11 +51,6 @@ function text(value, label, max = 200) {
   if (typeof value !== 'string' || !value.length || value.length > max || value.trim() !== value || /[\x00-\x1f\x7f]/.test(value)) invalid('Invalid ' + label);
   return value;
 }
-function id(value, label) {
-  text(value, label, 120);
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(value)) invalid('Invalid ' + label);
-  return value;
-}
 function integer(value, label, fallback, max = 1000000) {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || value < 1 || value > max) invalid('Invalid ' + label);
@@ -80,7 +73,6 @@ function normalizeLimits(raw = {}) {
 
 const modelKey = ({provider, model}) => JSON.stringify([provider, model]);
 export const targetKey = ({provider, model, effort}) => JSON.stringify([provider, model, effort]);
-export const modelTarget = ({provider, model, effort}) => ({provider, model, effort});
 const targetFields = ['provider', 'model', 'effort'];
 export const POOL_PREFERENCES = Object.freeze(['balanced', 'quality', 'economy', 'custom']);
 export const POOL_BILLING = Object.freeze(['api', 'subscription', 'free', 'local', 'unknown']);
@@ -93,10 +85,6 @@ function exactEffort(value) {
 }
 function targetFieldsOf(item) {
   return { provider: text(item.provider, 'provider'), model: text(item.model, 'model'), effort: exactEffort(item.effort) };
-}
-function normalizeTarget(item) {
-  keys(item, targetFields, 'model target');
-  return Object.freeze(targetFieldsOf(item));
 }
 
 function normalizePricing(raw) {
@@ -141,81 +129,10 @@ function normalizePool(raw, enabled) {
   return Object.freeze(pool);
 }
 
-// Levels are ordinal within a role. Storing an ordered array rather than a
-// second numeric key makes gaps and duplicate ordinals unrepresentable.
-function normalizeRoles(rows, candidateIds) {
-  if (!Array.isArray(rows) || rows.length > 32) invalid('Expected at most 32 roles per preset');
-  const ids = new Set(), names = new Set();
-  return Object.freeze(rows.map(row => {
-    keys(row, ['id', 'name', 'description', 'handoff', 'levels'], 'role');
-    const id = configId(row.id, 'role id');
-    const name = text(row.name, 'role name', 120);
-    if (ids.has(id) || names.has(name.toLowerCase())) invalid('Duplicate role id or name: ' + id);
-    ids.add(id); names.add(name.toLowerCase());
-    const role = { id, name };
-    for (const field of ['description', 'handoff']) {
-      if (row[field] !== undefined) role[field] = row[field] === '' ? '' : text(row[field], 'role ' + field, 500);
-    }
-    if (!Array.isArray(row.levels) || !row.levels.length || row.levels.length > MAX_LEVELS) {
-      invalid(`Role ${id} requires 1–${MAX_LEVELS} levels`);
-    }
-    const labels = new Set();
-    role.levels = Object.freeze(row.levels.map((item, index) => {
-      keys(item, ['name', 'criteria', ...(candidateIds ? ['candidateId'] : targetFields)], 'role level');
-      const location = `${id} L${index + 1}`;
-      const name = text(item.name, location + ' name', 80);
-      if (labels.has(name.toLowerCase())) invalid('Duplicate level name at ' + location);
-      labels.add(name.toLowerCase());
-      const criteria = text(item.criteria, location + ' criteria', 500);
-      if (!candidateIds) return Object.freeze({ name, criteria, ...targetFieldsOf(item) });
-      if (!candidateIds.has(item.candidateId)) invalid(location + ' must reference a candidate in the same preset');
-      return Object.freeze({ name, criteria, candidateId: item.candidateId });
-    }));
-    return Object.freeze(role);
-  }));
-}
-
-// Only the v6 reader accepts named profiles. A v7 level cannot reference one.
-function profiles({ candidates: rows, defaultCandidateId, roles }, enabled) {
-  if (!Array.isArray(rows) || rows.length > 128 || (enabled && !rows.length)) invalid('Invalid candidates list');
-  const ids = new Set();
-  const candidates = rows.map(candidate => {
-    keys(candidate, ['id', 'name', 'provider', 'model', 'effort', 'description'], 'candidate');
-    const candidateId = id(candidate.id, 'candidate id');
-    if (ids.has(candidateId)) invalid('Duplicate candidate id: ' + candidateId);
-    ids.add(candidateId);
-    const result = { id: candidateId, name: text(candidate.name, 'candidate name', 120),
-      ...targetFieldsOf(candidate) };
-    if (candidate.description !== undefined) result.description = candidate.description === '' ? '' : text(candidate.description, 'candidate description', 1000);
-    return Object.freeze(result);
-  });
-  if ((enabled || defaultCandidateId !== undefined) && !ids.has(defaultCandidateId)) invalid('defaultCandidateId must explicitly reference a candidate id');
-  return { candidates: Object.freeze(candidates), ...(defaultCandidateId === undefined ? {} : { defaultCandidateId }),
-    ...(roles === undefined ? {} : { roles: normalizeRoles(roles, ids) }) };
-}
-
-function directModels({defaultModel, manualModels, roles}, enabled) {
-  if (enabled && defaultModel === undefined) invalid('An enabled preset requires an explicit defaultModel');
-  const result = {};
-  if (defaultModel !== undefined) result.defaultModel = normalizeTarget(defaultModel);
-  if (manualModels !== undefined) {
-    if (!Array.isArray(manualModels) || manualModels.length > 128) invalid('Expected at most 128 additional models');
-    const seen = new Set();
-    result.manualModels = Object.freeze(manualModels.map(item => {
-      const target = normalizeTarget(item), key = targetKey(target);
-      if (seen.has(key)) invalid('Duplicate manual model and effort');
-      seen.add(key);
-      return target;
-    }));
-  }
-  if (roles !== undefined) result.roles = normalizeRoles(roles);
-  return result;
-}
-
-function normalizeCapabilities(rows = [], { allowSources = true, layers = false } = {}) {
-  if (!Array.isArray(rows) || rows.length > MAX_SOURCES) invalid('Invalid capability list');
-  const models = new Set(), archived = new Set();
-  const fields = ['provider', 'model', 'description', ...(allowSources ? ['sources'] : []), ...(layers ? ['generated', 'basis'] : [])];
+function normalizeCapabilities(rows = []) {
+  if (!Array.isArray(rows) || rows.length > MAX_ITEMS) invalid('Invalid capability list');
+  const models = new Set();
+  const fields = ['provider', 'model', 'description', 'generated', 'basis'];
   return Object.freeze(rows.map(item => {
     keys(item, fields, 'model capability');
     const row = {provider: text(item.provider, 'provider'), model: text(item.model, 'model'),
@@ -226,54 +143,38 @@ function normalizeCapabilities(rows = [], { allowSources = true, layers = false 
     const key = modelKey(row);
     if (models.has(key)) invalid('Duplicate capability for this provider and model');
     models.add(key);
-    if (item.sources !== undefined) {
-      if (!Array.isArray(item.sources)) invalid('Expected archived descriptions');
-      row.sources = Object.freeze(item.sources.map(source => {
-        keys(source, ['presetId','presetName','id','name','effort','description'], 'archived description');
-        const record = {presetId: configId(source.presetId, 'source preset id'), presetName: text(source.presetName, 'source preset name', 120),
-          id: id(source.id, 'source id'), name: text(source.name, 'source name', 120), effort: exactEffort(source.effort)};
-        const identity = JSON.stringify([record.presetId, record.id]);
-        if (archived.has(identity) || archived.size >= MAX_SOURCES) invalid('Duplicate or excessive archived descriptions');
-        archived.add(identity);
-        if (source.description !== undefined) record.description = source.description === '' ? '' : text(source.description, 'archived description', 1000);
-        return Object.freeze(record);
-      }));
-    }
     return Object.freeze(row);
   }));
 }
 
 export function initialConfig() {
-  return { schemaVersion: 7, activeConfigId: 'config-1', configs: [{ id: 'config-1', name: 'Default preset' }], capabilities: [] };
+  return { schemaVersion: 8, activeConfigId: 'pool-1', configs: [
+    { id: 'pool-1', name: 'Default pool', pool: { targets: [], preference: 'balanced' } },
+  ], capabilities: [] };
 }
 
 function namedConfigs(raw) {
-  plain(raw, 'Configuration sets');
-  const version = raw.schemaVersion;
-  if (![6, 7, 8].includes(version)) invalid('Expected a valid v6, v7 or v8 preset collection');
-  const direct = version >= 7;
-  keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs', ...(direct ? ['capabilities'] : [])], 'configuration sets');
+  plain(raw, 'Model pools');
+  if (raw.schemaVersion !== 8) invalid('Unsupported model pool format. Expected schemaVersion 8 with only model pools; back up old settings and configure new pools.');
+  keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs', 'capabilities'], 'model pools');
   const activeConfigId = configId(raw.activeConfigId, 'activeConfigId');
   if (!Array.isArray(raw.configs) || !raw.configs.length || raw.configs.length > MAX_CONFIGS) invalid('Configuration sets must contain between 1 and 32 configurations');
   const enabled = raw.enabled === undefined ? false : raw.enabled;
   if (typeof enabled !== 'boolean') invalid('Invalid enabled');
   const ids = new Set(), names = new Set();
   const configs = raw.configs.map(entry => {
-    const pooled = version === 8 && Object.hasOwn(entry ?? {}, 'pool');
-    const fields = pooled ? ['pool'] : ['roles', ...(direct ? ['defaultModel','manualModels'] : ['defaultCandidateId','candidates'])];
-    keys(entry, ['id', 'name', ...fields], 'configuration preset');
+    keys(entry, ['id', 'name', 'pool'], 'model pool');
+    if (!Object.hasOwn(entry, 'pool')) invalid('Each entry must contain a model pool');
     const id = configId(entry.id, 'configuration id'), name = configName(entry.name);
     if (ids.has(id)) invalid('Duplicate configuration id: ' + id);
     if (names.has(name.toLowerCase())) invalid('Duplicate configuration name: ' + name);
     ids.add(id); names.add(name.toLowerCase());
     const active = enabled && id === activeConfigId;
-    if (pooled) return Object.freeze({ id, name, pool: normalizePool(entry.pool, active) });
-    const read = direct ? directModels : profiles;
-    return Object.freeze({ id, name, ...read(entry, active) });
+    return Object.freeze({ id, name, pool: normalizePool(entry.pool, active) });
   });
   if (!ids.has(activeConfigId)) invalid('activeConfigId must explicitly reference a configuration id');
-  return Object.freeze({ schemaVersion: version, enabled, limits: normalizeLimits(raw.limits), activeConfigId, configs: Object.freeze(configs),
-    ...(direct ? { capabilities: normalizeCapabilities(raw.capabilities, { layers: version === 8 }) } : {}) });
+  return Object.freeze({ schemaVersion: 8, enabled, limits: normalizeLimits(raw.limits), activeConfigId,
+    configs: Object.freeze(configs), capabilities: normalizeCapabilities(raw.capabilities) });
 }
 
 export function normalizeConfigSets(raw = initialConfig()) {
@@ -281,79 +182,31 @@ export function normalizeConfigSets(raw = initialConfig()) {
   return namedConfigs(raw);
 }
 
-// No writes, catalog calls or inferred model defaults. Retain every source,
-// including inactive presets, aliases of the same target and unused models.
-export function toDirectConfig(raw = initialConfig()) {
-  const valid = normalizeConfigSets(raw);
-  if (valid.schemaVersion !== 6) return raw;
-  const library = new Map();
-  const configs = valid.configs.map((preset, index) => {
-    const result = { id: preset.id, name: raw.configs[index].name };
-    const targets = new Map(), unused = new Map();
-    for (const {id, name, provider, model, effort, description} of preset.candidates) {
-      const target = {provider, model, effort};
-      targets.set(id, target);
-      unused.set(targetKey(target), target);
-      const key = modelKey(target);
-      if (!library.has(key)) library.set(key, {provider, model, description: description ?? '', sources: []});
-      const row = library.get(key);
-      // Never silently make one department's assignment universal. Conflicts
-      // remain visible next to an empty shared description for human editing.
-      if (row.description !== (description ?? '')) row.description = '';
-      row.sources.push({presetId: preset.id, presetName: preset.name, id, name, effort,
-        ...(description === undefined ? {} : {description})});
-    }
-    const bind = id => {
-      const target = targets.get(id);
-      unused.delete(targetKey(target));
-      return {...target};
-    };
-    if (preset.defaultCandidateId !== undefined) result.defaultModel = bind(preset.defaultCandidateId);
-    if (preset.roles !== undefined) result.roles = preset.roles.map(role => ({...role,
-      levels: role.levels.map(({name, criteria, candidateId}) => ({name, criteria, ...bind(candidateId)}))}));
-    if (unused.size) result.manualModels = [...unused.values()];
-    return result;
-  });
-  const next = {...raw, schemaVersion: 7, configs, capabilities: [...library.values()]};
-  normalizeConfigSets(next);
-  return next;
-}
-
-// Build a detached, editable draft. Manual-only entries are not grants for
-// autonomous selection; an explicit pool exclusion wins in either merge order.
+// Pool copies are detached. Disabled targets stay disabled regardless of merge order.
 export function poolDraft(sets, ids) {
   safeData(ids);
-  if (!Array.isArray(ids)) invalid('Expected source preset IDs');
-  const direct = toDirectConfig(sets);
-  const presets = new Map(direct.configs.map(preset => [preset.id, preset]));
+  if (!Array.isArray(ids)) invalid('Expected source pool IDs');
+  const valid = normalizeConfigSets(sets);
+  const pools = new Map(valid.configs.map(({ id, pool }) => [id, pool]));
   const selected = [...new Set(ids)].map(id => {
-    if (!presets.has(id)) invalid('Unknown source preset ID');
-    return presets.get(id);
+    if (!pools.has(id)) invalid('Unknown source pool ID');
+    return pools.get(id);
   });
-  const targets = new Map(), excluded = new Set();
-  function add(target, automatic, metadata) {
-    const key = targetKey(target);
-    if (metadata?.enabled === false) excluded.add(key);
-    const prev = targets.get(key);
-    const row = { ...modelTarget(target), ...metadata, ...prev, enabled: !excluded.has(key) && (automatic || !!prev?.enabled) };
-    if (row.pricing) row.pricing = { ...row.pricing };
-    targets.set(key, row);
-  }
-  for (const preset of selected) {
-    if (preset.pool) {
-      for (const item of preset.pool.targets) add(item, item.enabled !== false, item);
-    } else {
-      if (preset.defaultModel) add(preset.defaultModel, true);
-      for (const role of preset.roles ?? []) for (const level of role.levels) add(level, true);
-      for (const item of preset.manualModels ?? []) add(item, false);
+  const targets = new Map();
+  for (const pool of selected) {
+    for (const item of pool.targets) {
+      const key = targetKey(item), prev = targets.get(key);
+      const row = { ...item, ...prev, enabled: item.enabled && prev?.enabled !== false };
+      if (row.pricing) row.pricing = { ...row.pricing };
+      targets.set(key, row);
     }
   }
-  if (targets.size > MAX_SOURCES) invalid('Too many merged targets; select fewer presets');
-  const source = selected.length === 1 ? selected[0].pool : undefined;
+  if (targets.size > MAX_ITEMS) invalid('Too many merged targets; select fewer pools');
+  const source = selected.length === 1 ? selected[0] : undefined;
   return { preference: 'balanced', experience: false, retentionDays: 90, ...source, targets: [...targets.values()] };
 }
 
-// End of shared preset schema. The browser embeds this exact implementation.
+// End of shared pool schema. The browser embeds this exact implementation.
 
 // Host-only descriptor check for partial tool requests, before spreading fields
 // into a complete configuration and validating the result against its schema.
@@ -361,43 +214,30 @@ export function assertConfigData(value) {
   safeData(value);
 }
 
+export const modelTarget = ({provider, model, effort}) => ({provider, model, effort});
+
 export function normalizeModelTarget(raw) {
   safeData(raw);
-  return normalizeTarget(raw);
+  keys(raw, targetFields, 'model target');
+  return Object.freeze(targetFieldsOf(raw));
 }
 
-// A single execution format. Legacy ids are resolved only while reading v6.
-export function normalizePolicy(raw = { capabilities: [] }) {
+export function normalizePolicy(raw = { pool: { targets: [], preference: 'balanced' } }) {
   safeData(raw);
-  const pooled = Object.hasOwn(raw ?? {}, 'pool');
-  const fields = pooled ? ['pool'] : ['defaultModel', 'manualModels', 'roles'];
-  keys(raw, ['enabled', 'limits', 'capabilities', ...fields], 'policy');
-  if (![...fields, 'capabilities'].some(key => Object.hasOwn(raw,key))) invalid('Expected a direct model policy');
+  keys(raw, ['enabled', 'limits', 'capabilities', 'pool'], 'policy');
   const { enabled = false } = raw;
   if (typeof enabled !== 'boolean') invalid('Invalid enabled');
-  const routes = pooled ? { pool: normalizePool(raw.pool, enabled) } : directModels(raw, enabled);
-  const capabilities = normalizeCapabilities(raw.capabilities, { allowSources: false, layers: true });
-  return runtimePolicy(enabled, routes, capabilities, normalizeLimits(raw.limits));
+  return runtimePolicy(enabled, normalizePool(raw.pool, enabled), normalizeCapabilities(raw.capabilities), normalizeLimits(raw.limits));
 }
 
-export function configuredTargets(preset) {
-  const unique = new Map();
-  const add = target => { unique.set(targetKey(target), Object.freeze(modelTarget(target))); };
-  if (preset.pool) {
-    for (const item of preset.pool.targets) if (item.enabled !== false) add(item);
-    return [...unique.values()];
-  }
-  if (preset.defaultModel) add(preset.defaultModel);
-  for (const role of preset.roles ?? []) for (const level of role.levels) add(level);
-  for (const target of preset.manualModels ?? []) add(target);
-  return [...unique.values()];
+export function configuredTargets({ pool }) {
+  return pool.targets.filter(item => item.enabled !== false).map(item => Object.freeze(modelTarget(item)));
 }
 
-function runtimePolicy(enabled, routes, capabilities, limits) {
-  const used = new Set(configuredTargets(routes).map(modelKey));
-  const notes = capabilities.filter(item => used.has(modelKey(item)) && (item.description || item.generated))
-    .map(({sources, ...item}) => Object.freeze(item));
-  return Object.freeze({enabled, ...routes, capabilities: Object.freeze(notes), limits});
+function runtimePolicy(enabled, pool, capabilities, limits) {
+  const used = new Set(pool.targets.filter(item => item.enabled).map(modelKey));
+  const notes = capabilities.filter(item => used.has(modelKey(item)) && (item.description || item.generated));
+  return Object.freeze({ enabled, pool, capabilities: Object.freeze(notes), limits });
 }
 
 export function compilePluginConfig(raw = {}) {
@@ -405,8 +245,8 @@ export function compilePluginConfig(raw = {}) {
   keys(raw, ['ui', 'auditFile'], 'plugin configuration');
   const { ui = initialConfig(), auditFile } = raw;
   if (auditFile !== undefined && typeof auditFile !== 'string') invalid('auditFile must be text');
-  const { enabled, limits, activeConfigId, configs, capabilities } = namedConfigs(ui?.schemaVersion === 6 ? toDirectConfig(ui) : ui);
-  const { id, name, ...routes } = configs.find(entry => entry.id === activeConfigId);
-  const policy = runtimePolicy(enabled, routes, capabilities, limits);
+  const { enabled, limits, activeConfigId, configs, capabilities } = namedConfigs(ui);
+  const { pool } = configs.find(entry => entry.id === activeConfigId);
+  const policy = runtimePolicy(enabled, pool, capabilities, limits);
   return Object.freeze({ policy, ...(auditFile?.trim() ? { auditFile } : {}) });
 }
