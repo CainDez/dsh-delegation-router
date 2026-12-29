@@ -1,0 +1,9 @@
+<div class="p-row" data-variant="{{variant | preset}}">
+  <slot></slot>
+  <a class="p-main" href="{{href | ?state=edit}}">
+    <span class="p-name">{{name}}</span>
+    <span class="p-route">{{route}}</span>
+    <span class="p-desc" data-if="desc">{{desc | }}</span>
+  </a>
+  <svg class="rs-i p-chev" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-right-outline"></use></svg>
+</div>

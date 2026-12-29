@@ -80,16 +80,24 @@ assert.deepEqual(settled,[[parent.id,child.id,{source:'subagent/end',runId:info.
 assert.deepEqual(await readers.readChildRoute(parent,child.id),{provider:'p',model:'m',effort:'low'});
 assert.equal((await readers.readCompletion(parent,child.id)).reason,'completed');
 await assert.rejects(readers.readChildRoute({...parent,id:'foreign'},child.id),{code:'CHILD_SCOPE'});
+const failed=[...events,{type:'turn/start',seq:3,time:4,data:{turn:2}},
+ {type:'turn/end',seq:4,time:5,data:{turn:2,reason:{kind:'error',error:{code:'TRANSPORT',message:'private failure'}}}}];
+stored.set(child.id,{header,events:failed});
+await assert.rejects(readers.readCompletion(parent,child.id),{code:'CHILD_NOT_SETTLED'});
+await assert.rejects(readers.readCompletion(parent,child.id,undefined,'OTHER'),{code:'CHILD_NOT_SETTLED'});
+assert.deepEqual(await readers.readCompletion(parent,child.id,undefined,'TRANSPORT'),{
+ source:'persisted-turn-end',parentId:parent.id,childId:child.id,startSeq:3,endSeq:4,reason:'error',errorCode:'TRANSPORT'});
 stored.set(child.id,{header,events:events.slice(0,-1)});
 const cold=await readColdSessionLog(persistence,child.id);
 assert.equal(cold.events.at(-1).data.reason.kind,'interrupted');
 assert.equal(stored.get(child.id).events.length,2);
 await assert.rejects(readers.readCompletion(parent,child.id),{code:'CHILD_NOT_SETTLED'});
+await assert.rejects(readers.readCompletion(parent,child.id,undefined,'TRANSPORT'),{code:'CHILD_NOT_SETTLED'});
 assert.equal(resolveChildAgentOptions(parent,{provider:'p',model:'m'},1).reasoningEffort,'high');
 assert.equal(resolveChildAgentOptions(parent,{provider:'q',model:'n'},1).reasoningEffort,undefined);
 assert.ok(closes>0,'Actual SessionQuery cold reads must close persistence handles');
 assert.deepEqual(sideEffects,{networkAttempts:0,processAttempts:0});
-console.log(JSON.stringify({hostVersion:JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,shippedSessionQuery:true,shippedLifecycleEmitter:true,detachedLifecyclePayloadDispatch:true,detachedEndAfterSessionRemoval:true,singlePayloadCallback:true,realManagerActivation:false,coldOwnership:true,crossParentRejected:true,syntheticInterruptedRejected:true,nativeSameRouteEffortInheritanceConfirmed:true,readHandlesClosed:closes,profileChanged:false,agentsCreated:0,...sideEffects,paidCalls:0},null,2));
+console.log(JSON.stringify({hostVersion:JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,shippedSessionQuery:true,shippedLifecycleEmitter:true,detachedLifecyclePayloadDispatch:true,detachedEndAfterSessionRemoval:true,singlePayloadCallback:true,realManagerActivation:false,coldOwnership:true,crossParentRejected:true,exactTerminalErrorOptIn:true,syntheticInterruptedRejected:true,nativeSameRouteEffortInheritanceConfirmed:true,readHandlesClosed:closes,profileChanged:false,agentsCreated:0,...sideEffects,paidCalls:0},null,2));
 } finally {
  await ctx?.fiber.dispose();
  for(const restore of restores.reverse())restore();

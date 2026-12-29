@@ -19,7 +19,7 @@ export function embedSchema(client) {
   const newline = client.includes('\r\n') ? '\r\n' : '\n';
   const block = [start, '    // Generated from src/config.js by node scripts/sync-client-schema.js.',
     '    const configSchema = (() => {', ...body.split('\n').map(line => line && '      ' + line),
-    '      return { normalizeConfigSets, toDirectConfig, initialConfig };', '    })();', ''].join(newline);
+    '      return { normalizeConfigSets, toDirectConfig, initialConfig, poolDraft };', '    })();', ''].join(newline);
   return client.slice(0, first) + block + client.slice(last);
 }
 

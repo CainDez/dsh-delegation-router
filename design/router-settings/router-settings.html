@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<meta name="dsh-design" content="dshplugin 1280x800">
+<meta name="dsh-states" content="default:有数据, add:添加模型, edit:编辑模型, empty:空预设, off:已关闭, conflict:保存冲突">
+<title>委派路由 · DSH 设置</title>
+<link rel="stylesheet" href="dsh-shell.css">
+<link rel="stylesheet" href="app.css">
+<!-- 外框（DSH 插件 · 设置分区）：只改 data-slot 里面，别动外框的结构、文字和 dsh-shell.css -->
+</head>
+<body>
+<div class="dsh-app" data-frame="dsh/settings">
+  <aside class="dsh-side">
+    <div class="dsh-brand"><div class="dsh-logo">deepseek<span class="dsh-logo-tag">HARNESS</span></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></div></div>
+    <div class="dsh-new"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>新会话</div>
+    <nav class="dsh-nav">
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3z"/></svg>插件</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>自动化任务</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="3"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>更多</div>
+    </nav>
+    <div class="dsh-sec">工作区<div class="dsh-sec-acts"><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg></div></div></div>
+    <div class="dsh-row"><span class="dsh-folder"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>我的项目</div>
+    <div class="dsh-sess on">整理会议记录<span class="dsh-time">2 小时</span></div>
+    <div class="dsh-sess">新会话</div>
+    <div class="dsh-acct"><div class="dsh-avatar">我</div>我的账号</div>
+  </aside>
+  <main class="dsh-main">
+    <div class="dsh-bar"><div class="dsh-iconbtn dsh-corner"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></div></div>
+    <div class="dsh-chat"></div>
+    <div class="dsh-composer">
+      <div class="dsh-ph">描述你想要构建的内容，/ 调用指令，@ 文件或对话</div>
+      <div class="dsh-cbar"><div class="dsh-cl"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="dsh-mode"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg>工作区内修改<svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="dsh-cr">DeepSeek V4.1 Flash<div class="dsh-send"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></div></div></div>
+    </div>
+  </main>
+  <div class="dsh-scrim"></div>
+  <div class="dsh-modal" role="dialog">
+    <div class="dsh-snav">
+      <div class="dsh-stitle">设置</div>
+      <div class="dsh-slist">
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>账号与余额</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>通用设置</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>模型</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg>内置插件</div>
+        <div class="dsh-scell"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 5v8l-8 5-8-5V8z"/></svg>Agent 预设</div>
+        <div class="dsh-scell on"><span data-slot="entry-icon"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="5" rx="1.5"/><path d="M12 7v5M5 17v-5h14v5"/><rect x="2" y="17" width="6" height="5" rx="1.5"/><rect x="16" y="17" width="6" height="5" rx="1.5"/></svg></span><span data-slot="entry-label">委派路由</span></div>
+      </div>
+    </div>
+    <div class="dsh-sbody">
+      <div class="dsh-stop"><div class="dsh-ghost">打开配置文件</div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></div></div>
+      <div data-slot="main">
+        <div class="rs-page">
+          <header class="rs-head">
+            <div class="rs-head-top">
+              <h2 class="rs-title">委派路由</h2>
+              <div class="rs-switch-row">
+                <span>启用创建路由</span>
+                <a class="rs-switch rs-switch-on" role="switch" aria-checked="true" aria-label="启用创建路由" href="?state=off"></a>
+                <a class="rs-switch rs-switch-off" role="switch" aria-checked="false" aria-label="启用创建路由" href="?state=default"></a>
+              </div>
+            </div>
+            <p class="rs-desc">决定委派出去的子智能体用哪个模型；不影响是否委派，也不切换当前对话的模型。</p>
+            <p class="rs-status rs-status-ok"><span>已保存 · 下一次委派使用新配置</span><a class="rs-link" href="?state=default">刷新</a></p>
+            <p class="rs-status rs-status-bad"><span>自动保存未完成，更改已保留。</span></p>
+          </header>
+
+          <div class="rs-banner rs-banner-off"><span>已关闭创建路由：子智能体沿用 DSH 默认选模。预设、已创建的子智能体和主模型都不变。</span></div>
+          <div class="rs-banner rs-banner-conflict" role="alert"><span>配置已被其他页面修改，不会自动重试。</span><a class="rs-btn rs-btn-sm" href="?state=default">取消更改并重新读取</a></div>
+
+          <div class="rs-presets">
+            <span class="rs-label">预设</span>
+            <div class="rs-chips" data-mock-each="p in presets"><template>
+              <a class="rs-chip" href="?state=default" data-mock-class="on: p.id == activePreset" data-mock-set="activePreset = p.id"><span data-mock-text="p.name"></span></a>
+            </template></div>
+            <a class="rs-link rs-manage" href="preset-manage.html">管理预设</a>
+          </div>
+
+          <section class="rs-sec" aria-labelledby="rs-models-title">
+            <div class="rs-sec-head">
+              <div class="rs-sec-text">
+                <h3 class="rs-sec-title" id="rs-models-title">当前预设的委派模型</h3>
+                <p class="rs-sec-desc">按名称和分工说明选择；未指定时用带星标的默认项。</p>
+              </div>
+              <div class="rs-sec-actions">
+                <a class="rs-btn" href="draft-generate.html"><svg class="rs-i" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-bulb-outline"></use></svg>用 AI 生成草稿</a>
+                <a class="rs-btn rs-btn-primary" href="?state=add"><svg class="rs-i" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-plus-outline"></use></svg>添加模型</a>
+              </div>
+            </div>
+            <div class="rs-lists">
+              <div class="rs-list" data-mock-each="row in profilesDev" data-mock-show="activePreset == 'config-1'"><template>
+                <c-profile-row :name="row.name" :route="row.route" :desc="row.desc"><button class="p-star" type="button" aria-label="设为默认" title="设为默认" data-mock-set="defaultId = row.id">
+                <svg class="rs-i p-star-on" width="16" height="16" aria-hidden="true" data-mock-show="row.id == defaultId"><use href="icons.svg#ic-tabler-star-filled"></use></svg>
+                <svg class="rs-i p-star-off" width="16" height="16" aria-hidden="true" data-mock-show="row.id != defaultId"><use href="icons.svg#ic-tabler-star-outline"></use></svg>
+              </button></c-profile-row>
+              </template></div>
+              <div class="rs-list" data-mock-each="row in profilesDev2" data-mock-show="activePreset == 'config-2'"><template>
+                <c-profile-row :name="row.name" :route="row.route" :desc="row.desc"><button class="p-star" type="button" aria-label="设为默认" title="设为默认" data-mock-set="defaultId2 = row.id">
+                <svg class="rs-i p-star-on" width="16" height="16" aria-hidden="true" data-mock-show="row.id == defaultId2"><use href="icons.svg#ic-tabler-star-filled"></use></svg>
+                <svg class="rs-i p-star-off" width="16" height="16" aria-hidden="true" data-mock-show="row.id != defaultId2"><use href="icons.svg#ic-tabler-star-outline"></use></svg>
+              </button></c-profile-row>
+              </template></div>
+            </div>
+            <div class="rs-empty">
+              <p class="rs-empty-title">这个预设还没有委派模型</p>
+              <p class="rs-hint">添加后，主智能体才能按档案委派。</p>
+              <div class="rs-empty-actions">
+                <a class="rs-btn rs-btn-primary" href="?state=add">添加模型</a>
+                <a class="rs-btn" href="draft-generate.html">用 AI 生成草稿</a>
+              </div>
+            </div>
+
+            <div class="rs-editor rs-editor-add">
+              <div class="rs-editor-head">
+                <h4 class="rs-editor-title">添加委派模型</h4>
+              </div>
+              <p class="rs-hint">从 DSH 模型目录选择，保存后只影响预设「开发」。</p>
+              <div class="rs-form">
+                <div class="rs-field rs-field-wide">
+                  <span class="rs-field-label">模型</span>
+                  <div class="rs-select rs-select-empty" role="combobox" aria-expanded="false" tabindex="0"><span>选择模型</span><svg class="rs-i" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg></div>
+                  <p class="rs-hint">目录：3 个 Provider / 12 个模型 · 14:32 <a class="rs-link" href="?state=add">刷新</a></p>
+                </div>
+                <div class="rs-field">
+                  <span class="rs-field-label">思考档位</span>
+                  <div class="rs-select rs-select-empty" role="combobox" aria-expanded="false" tabindex="0"><span>先选模型</span><svg class="rs-i" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg></div>
+                </div>
+                <div class="rs-field rs-field-wide">
+                  <label class="rs-field-label" for="rs-add-name">名称</label>
+                  <input class="rs-input" id="rs-add-name" placeholder="例如：简单任务 · GLM Flash">
+                </div>
+                <div class="rs-field rs-field-wide">
+                  <label class="rs-field-label" for="rs-add-desc">分工说明</label>
+                  <textarea class="rs-textarea" id="rs-add-desc" placeholder="适用、不适用、选择依据"></textarea>
+                  <p class="rs-hint">主智能体据此决定什么时候委派给它。</p>
+                </div>
+              </div>
+              <div class="rs-editor-foot">
+                <span class="rs-spacer"></span>
+                <a class="rs-btn" href="?state=default">取消</a>
+                <span class="rs-btn rs-btn-primary rs-disabled" aria-disabled="true">添加</span>
+              </div>
+            </div>
+
+            <div class="rs-editor rs-editor-edit">
+              <div class="rs-editor-head">
+                <h4 class="rs-editor-title">编辑委派模型</h4>
+                <span class="rs-tag rs-tag-strong">默认</span>
+              </div>
+              <p class="rs-hint">移除默认模型后，需要为预设「开发」重新选择默认项。</p>
+              <div class="rs-form">
+                <div class="rs-field rs-field-wide">
+                  <span class="rs-field-label">模型</span>
+                  <div class="rs-select" role="combobox" aria-expanded="false" tabindex="0"><span>dsh-provider-qoder / mmodel_latest</span><svg class="rs-i" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg></div>
+                </div>
+                <div class="rs-field">
+                  <span class="rs-field-label">思考档位</span>
+                  <div class="rs-select" role="combobox" aria-expanded="false" tabindex="0"><span>high</span><svg class="rs-i" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg></div>
+                </div>
+                <div class="rs-field rs-field-wide">
+                  <label class="rs-field-label" for="rs-edit-name">名称</label>
+                  <input class="rs-input" id="rs-edit-name" value="日常执行主力">
+                </div>
+                <div class="rs-field rs-field-wide">
+                  <label class="rs-field-label" for="rs-edit-desc">分工说明</label>
+                  <textarea class="rs-textarea" id="rs-edit-desc">适合日常执行和不太复杂的任务；不用于较难、非常困难的任务。</textarea>
+                </div>
+              </div>
+              <div class="rs-editor-foot">
+                <a class="rs-btn rs-btn-danger" href="?state=default"><svg class="rs-i" width="16" height="16" aria-hidden="true"><use href="icons.svg#ic-tabler-trash-outline"></use></svg>移除</a>
+                <span class="rs-spacer"></span>
+                <a class="rs-btn" href="?state=default">取消</a>
+                <a class="rs-btn rs-btn-primary" href="?state=default">保存</a>
+              </div>
+            </div>
+          </section>
+
+          <footer class="rs-foot">
+            <a class="rs-link" href="advanced.html">草稿可用模型与配额</a>
+            <span class="rs-foot-note">保存不会执行委派；实际路由证据见 router_status。</span>
+          </footer>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

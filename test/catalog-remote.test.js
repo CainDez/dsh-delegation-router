@@ -10,7 +10,7 @@ class FakeRemoteError extends Error {
 
 const idle = () => ({ providers: 0, lists: [], resolved: [], forbidden: [], inference: 0, writes: 0 });
 const catalogValue = () => ({
-  groups: [{ id: 'worker-provider', name: 'Worker provider', models: [{ id: 'worker', name: 'Worker',
+  groups: [{ id: 'worker-provider', name: 'Worker provider', models: [{ id: 'worker', name: 'Worker', inputModalities: ['text'],
     reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } }] }],
   failures: [],
   health: { service: 'mounted', configuration: 'valid', enabled: false, authorization: 'parent-only', allowedRoutes: [], nativeDefault: null }
@@ -83,15 +83,27 @@ function protocolStub(source) {
   } });
 }
 
-test('the catalog descriptor is the only settings RPC and strictly validates its result', async () => {
+test('the settings descriptors bind only catalog and owner pool operations with strict codecs', async () => {
   const module = await import('../src/catalog-remote.js');
   assert.deepEqual(Object.keys(module).sort(), ['catalogDescriptors', 'invokeCatalogRemote', 'mountCatalogRemote']);
   assert.equal(mountCatalogRemote.length, 1);
   assert.equal(invokeCatalogRemote.length, 2);
 
   const descriptors = catalogDescriptors();
-  assert.equal(descriptors.length, 1);
-  const [descriptor] = descriptors;
+  assert.equal(descriptors.length, 3);
+  const [descriptor, pool, review] = descriptors;
+  assert.equal(review.id, 'dsh-delegation-router#delegationRouter/reviewSettings');
+  assert.deepEqual(review.parameters.map(p => p.codec.typeSymbol), ['dsh-delegation-router#ReviewSettingsRequest']);
+  assert.throws(() => review.parameters[0].codec.create().parse({action:'save', approved:true}));
+  assert.throws(() => review.result.create().parse({state:'approved'}));
+  assert.equal(pool.id, 'dsh-delegation-router#delegationRouter/poolData');
+  assert.deepEqual(pool.cancellation, {parameter:'signal'});
+  assert.deepEqual(pool.parameters.map(p => [p.name,p.wire,p.source,p.codec.typeSymbol]), [['request','request','json','dsh-delegation-router#PoolDataRequest']]);
+  assert.equal(pool.result.typeSymbol, 'dsh-delegation-router#PoolDataResult');
+  const request = {action:'summary',revision:0,activeConfigId:'active'};
+  assert.equal(pool.parameters[0].codec.create().parse(request), request);
+  assert.throws(() => pool.parameters[0].codec.create().parse({...request, generator:{}}));
+  assert.throws(() => pool.result.create().parse({records:[]}));
   assert.equal(descriptor.id, 'dsh-delegation-router#delegationRouter/modelCatalog');
   assert.equal(descriptor.service, 'delegationRouter');
   assert.equal(descriptor.namespace, 'delegationRouter');
@@ -178,7 +190,7 @@ test('mount is inert without a registry, rejects an incompatible registry and di
   }
 });
 
-test('mount registers only the catalog invocation, binds the remote and disposal aborts in-flight lookups', async () => {
+test('mount registers the catalog and pool invocations, binds the remote and disposal aborts in-flight lookups', async () => {
   const hooks = protocolStub('export const bindTypertRemote=(service,name)=>({service,name}); export class RemoteError extends Error{constructor(code,message,data){super(message);this.code=code;this.data=data;}}');
   try {
     const { llm } = harness();
@@ -192,7 +204,7 @@ test('mount registers only the catalog invocation, binds the remote and disposal
     assert.equal(registered[0].face, 'host');
     assert.deepEqual(registered[0].schemas, []);
     assert.deepEqual(registered[0].model, { services: [], events: [], objects: [] });
-    assert.deepEqual(registered[0].invocations.map(value => value.method), ['modelCatalog']);
+    assert.deepEqual(registered[0].invocations.map(value => value.method), ['modelCatalog','poolData','reviewSettings']);
     assert.equal(host.typertRemote.name, 'delegationRouter');
     assert.equal(host.typertRemote.service, host);
     assert.equal(typeof host.catalogRemoteError, 'function');

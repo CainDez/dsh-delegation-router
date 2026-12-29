@@ -1,0 +1,26 @@
+{
+  "ui": {
+    "schemaVersion": 8,
+    "enabled": false,
+    "activeConfigId": "daily",
+    "configs": [
+      {
+        "id": "daily",
+        "name": "日常模型池",
+        "pool": {
+          "preference": "balanced",
+          "experience": false,
+          "retentionDays": 90,
+          "targets": [
+            { "provider": "example", "model": "worker", "effort": "low", "billing": "subscription", "cost": "low" },
+            { "provider": "example", "model": "worker", "effort": "high", "billing": "subscription", "cost": "high" },
+            { "provider": "example", "model": "plain", "effort": null, "enabled": false, "billing": "unknown" }
+          ]
+        }
+      }
+    ],
+    "capabilities": [
+      { "provider": "example", "model": "worker", "description": "请用实际验收结果补充此模型的适用范围。" }
+    ]
+  }
+}

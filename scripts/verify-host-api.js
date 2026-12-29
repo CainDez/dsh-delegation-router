@@ -64,7 +64,16 @@ try {
   await instance[Service.init]();
   const status=await registered.find(t=>t.name==='router_status').execute({}, {agent:parent});
   assert.deepEqual(status.parentRoute,{provider:'unchanged-parent',model:'unchanged-model',effort:'high'});
-  assert.deepEqual(registered.map(t=>t.name),['delegation_config','router_status','router_reconcile','delegation_routes','routed_subagent']);
+  assert.equal(status.pluginVersion,JSON.parse(await readFile(join(root,'package.json'),'utf8')).version);
+  const classic=['delegation_config','router_status','router_reconcile','delegation_routes','routed_subagent'];
+  assert.deepEqual(registered.map(t=>t.name),[...classic,'delegation_insights','delegation_feedback']);
+  // The detached registry has no native subagent, so the wrapper is not admitted.
+  assert.deepEqual(ctx.tools.getAll(parent).map(t=>t.name),classic.filter(name=>name!=='routed_subagent'));
+  assert.equal(ctx.tools.get('routed_subagent',parent),undefined);
+  assert.deepEqual(registered.find(t=>t.name==='delegation_feedback').parameters.required,['decision_id','outcome','tags']);
+  const reconcile=registered.find(t=>t.name==='router_reconcile').parameters;
+  assert.equal(reconcile.properties.expected_error_code.type,'string');
+  assert.deepEqual(reconcile.required,['child_id']);
   assert.throws(()=>handlers.get('internal/config')(fiber,()=>({ui:{...base.ui,enabled:true,configs:[]},auditFile:compiled.auditFile})),{code:'INVALID_CONFIG'});
   assert.equal(instance.configuration().policy.enabled,true);
   instance.manager.inFlight++;
@@ -89,7 +98,8 @@ try {
   assert.deepEqual(dispatched,[{name:'subagent/start',info},{name:'subagent/end',info:{...info,stopReason:'completed'}}]);
   assert.deepEqual(settled,[[parent.id,childSession.id]]);
   instance.manager.settle=originalSettle;
-  results.push({shippedLifecycleEmitter:true,detachedLifecyclePayloadDispatch:true,singlePayloadCallback:true,ownedSessionSettlement:true,registered:registered.map(t=>t.name),parentRoute:status.parentRoute,realRefRead:true,preSaveVeto:true});
+  const toolDefinitionChars=JSON.stringify(registered.map(({name,description,parameters})=>({name,description,parameters}))).length;
+  results.push({shippedLifecycleEmitter:true,detachedLifecyclePayloadDispatch:true,singlePayloadCallback:true,ownedSessionSettlement:true,registered:registered.map(t=>t.name),toolDefinitionChars,parentRoute:status.parentRoute,realRefRead:true,preSaveVeto:true});
  }
  // Fixed-candidate planning block: with no native model-selection policy the only authorized
  // route is the captured parent request route, so this candidate is deliberately equal to it.
@@ -160,7 +170,7 @@ try {
   nativeDispatchCompatible,detachedNameReceiptMapped:true,shippedPipeline:true,verifiedOwnedSessionId:true,observationCloses,
   nativeToolExecuted:false,detachedBodies,nativeActivationsStarted:nativeStarts,pipelineCalls};
  const {verifySessionConfig} = await import('./verify-session-config-case.js');
-  const sessionConfiguration = await verifySessionConfig({hostRequire,Router,RouterConfig,compilePluginConfig,createVolatile,Service,ToolExecutionPipeline,cleanup});
+   const sessionConfiguration = await verifySessionConfig({hostRequire,Router,RouterConfig,compilePluginConfig,createVolatile,Service,ToolExecutionPipeline,cleanup,tmp});
   assert.deepEqual(sideEffects,{networkAttempts:0,processAttempts:0});
  console.log(JSON.stringify({sessionConfiguration,hostVersion:JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,realHostSchemaAndToolLibrary:true,detachedServiceHarness:true,nativeOutputContract,nativeDispatchCompatible,results,capturedRequestRouteRatherThanStaleOptions:true,exactCandidateEffortRatherThanParentEffort:true,fixedCandidateAuthorizedByParentRouteFallback:true,liveCordisMount:false,realManagerActivation:false,agentsCreated:0,profileChanged:false,...sideEffects,paidCalls:0},null,2));
 }finally{

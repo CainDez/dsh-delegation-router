@@ -4,17 +4,22 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { AgentToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
 import { isAbsolute, join } from 'node:path';
 import { isVolatile } from '@deepseek-ai/cosmokit';
+import manifest from '../package.json' with { type: 'json' };
 import { LiveRouter } from './live-router.js';
 import { RouterConfig } from './ui-config.js';
-import { compilePluginConfig } from './config.js';
+import { compilePluginConfig, configuredTargets } from './config.js';
+import { digest } from './runtime.js';
 import { FileJournal } from './journal.js';
 import { fail, assertActive } from './errors.js';
 import { createAuthorizationReader, parentRouteSnapshot } from './authorization.js';
 import { admitted, creationAvailable, createNativeInvoker, nativeSource } from './native-adapter.js';
-import { createChildReaders, createLifecycleHandlers } from './lifecycle.js';
+import { createChildReaders, createLifecycleHandlers, isTerminalErrorCode } from './lifecycle.js';
 import { mountGuidance, authorizedChoices } from './guidance.js';
 import { mountCatalogRemote, invokeCatalogRemote } from './catalog-remote.js';
+import { invokePoolRemote } from './pool-remote.js';
+import { PoolTools } from './pool-tools.js';
 import { SessionConfig, sessionConfigParameters } from './session-config.js';
+import { invokeReviewRemote, reviewProjection, SettingsReviews } from './settings-review.js';
 import { assertHostMethods, hostDiagnostic } from './host-compatibility.js';
 
 if (typeof Service.init !== 'symbol' || typeof defineTool !== 'function' || typeof isVolatile !== 'function') {
@@ -31,7 +36,7 @@ const requestParameters = {
   } },
   role_id: { type: 'string', description: 'Exact role ID in the current preset. Requires level and policy_revision. Do not combine with target.' },
   level: { type: 'integer', description: 'Task difficulty for this role, starting at 1. Not model reasoning effort.' },
-  policy_revision: { type: 'string', description: 'Current revision from delegation_routes or routing guidance. Required for role selection; stale values are rejected.' }
+  policy_revision: { type: 'string', description: 'Current revision from delegation_routes or routing guidance. Required for every pool target and classic role selection. Stale values are rejected.' }
 };
 const output = {
   schema: {
@@ -111,13 +116,39 @@ export class SubagentRouterService extends Service {
   runWithParentEvidence(args,exec) {
     this.assertRoot(exec.agent);
     const before=parentEvidence(exec.agent);
-    return this.manager.run(exec.agent,args,exec).then(result => {
+    const start=this.manager.run(exec.agent,args,exec);
+    try { this.poolTools?.track(start,exec.agent); } catch { /* Optional evidence cannot invalidate a receipt. */ }
+    return start.then(result => {
       const after=parentEvidence(exec.agent);
       return {...result,parentRouteBefore:before,parentRouteAfter:after,parentRouteUnchanged:before && after ? JSON.stringify(before)===JSON.stringify(after) : null};
     });
   }
 
   modelCatalog(signal) { return invokeCatalogRemote(this, signal); }
+  settingsNamespace() { return this.ctx.fiber.entry?.options?.id; }
+  poolData(request, signal) { return invokePoolRemote(this, request, signal); }
+  reviewSettings(request, signal) { return invokeReviewRemote(this, request, signal); }
+
+  verifyRouting(agent, ui, readAuthorization) {
+    const { policy } = compilePluginConfig({ ui });
+    const expected = digest(policy);
+    const result = { state: 'unverified', expectedRevision: expected, preflighted: false };
+    // Disabling rejects new starts immediately. Do not open or discard a
+    // journal simply to prove that; old children can still require settlement.
+    if (policy.enabled) {
+      try { this.manager.ensure(); } catch { /* Report the two revisions independently below. */ }
+    }
+    const status = this.manager.status();
+    result.configuredRevision = status.configuredRevision ?? null;
+    result.activeRevision = status.activeRevision ?? null;
+    if (status.configurationError || status.enabled !== policy.enabled || status.configuredRevision !== expected) return result;
+    if (!policy.enabled) return { ...result, state: 'disabled' };
+    if (status.configurationPending || status.activeRevision !== expected) return { ...result, state: 'pending' };
+    const choices = authorizedChoices(policy, readAuthorization(agent));
+    result.authorizedCount = choices.models.length;
+    result.state = result.authorizedCount === configuredTargets(policy).length && !this.runtime?.ledger.isPaused(agent.id) ? 'active' : 'restricted';
+    return result;
+  }
 
   capabilities(exec,registry,enabled) {
     const entry=name=>admitted(this.ctx.tools,name,exec.agent,exec.toolStep);
@@ -146,7 +177,7 @@ export class SubagentRouterService extends Service {
         const {policy} = this.configuration();
         const choices = authorizedChoices(policy, readAuthorization(agent));
         authorizedCount = choices.models.length;
-        defaultAuthorized = choices.defaultModel !== null;
+        defaultAuthorized = policy.pool ? null : choices.defaultModel !== null;
         if (!authorizedCount) blocked.push('NO_AUTHORIZED_CANDIDATES');
       } catch { blocked.push('AUTHORIZATION_UNAVAILABLE'); }
     }
@@ -162,7 +193,7 @@ export class SubagentRouterService extends Service {
       if(!agent)return;
       const names=[];
       if(root(agent)) {
-        names.push(...always,'delegation_routes');
+        names.push(...always,'delegation_routes','delegation_insights','delegation_feedback');
         try { if (creationAvailable(ctx.tools.get('subagent', agent))) names.push('routed_subagent'); }
         catch { /* No root or ambiguous definition: no creation capability. */ }
       }
@@ -174,17 +205,27 @@ export class SubagentRouterService extends Service {
     ctx.on('tools/change',refreshAll);
     // The volatile UI value may commit after internal/config. Filter at lookup
     // too, so a disabled switch immediately withdraws old step declarations.
+    const current = () => {
+      try { if (!this.manager.closed) return this.configuration().policy; } catch { /* Invalid: show only diagnostics and settings. */ }
+    };
+    const visible = (name, policy) => {
+      if (always.includes(name)) return true;
+      if (!policy?.enabled) return false;
+      if (name === 'delegation_insights') return !!policy.pool;
+      if (name === 'delegation_feedback') return policy.pool?.experience === true;
+      return true;
+    };
     ctx.tools.include({
       get:(name,agent)=>{
         const tool=registry.get(name,agent);
         if(!tool || agent===undefined)return tool;
-        return root(agent) && (always.includes(name)||this.manager.status().enabled) ? tool : undefined;
+        return root(agent) && visible(name,current()) ? tool : undefined;
       },
       getAll:agent=>{
         if(agent===undefined)return registry.getAll();
         if(!root(agent))return [];
-        const entries=registry.getAll(agent);
-        return this.manager.status().enabled ? entries : entries.filter(tool=>always.includes(tool.name));
+        const policy=current();
+        return registry.getAll(agent).filter(tool=>visible(tool.name,policy));
       }
     });
     refreshAll();
@@ -243,17 +284,30 @@ export class SubagentRouterService extends Service {
     this.ctx.on('subagent/start',lifecycle.start);
     this.ctx.on('subagent/end',lifecycle.end);
     this.ctx.effect(()=>()=>lifecycle.clear(), 'delegationRouter.lifecycle');
-    this.ctx.effect(() => mountGuidance(this.ctx,{readConfig:()=>this.configuration(),readAuthorization}), 'delegationRouter.guidance');
+    this.ctx.effect(() => mountGuidance(this.ctx,{readConfig:()=>this.configuration(),readAuthorization,registry}), 'delegationRouter.guidance');
     this.ctx.effect(() => () => this.manager.close(), 'delegationRouter.runtime');
+    this.poolTools = new PoolTools(this, registry, readAuthorization, this.ctx.get('profileContext')?.dir);
+    this.ctx.effect(() => () => this.poolTools.close(), 'delegationRouter.pool');
+    // Optional: a CLI or an older projection registry must retain the native
+    // approval path even when the conversation Settings surface is absent.
+    if (this.ctx.get('typert') && typeof this.ctx.sessionProjections.register === 'function') {
+      try {
+        const { z } = await import('zod');
+        await this.ctx.sessionProjections.register(reviewProjection(z));
+        this.settingsReviews = new SettingsReviews();
+      } catch { hostDiagnostic(this.ctx, 'REVIEW_UNAVAILABLE', 'Conversation settings review is unavailable.'); }
+    }
     const sessionConfig = new SessionConfig({
       llm: this.ctx.llm,
+      readAuthorization, verifyRouting: (agent, ui) => this.verifyRouting(agent, ui, readAuthorization),
+      reviews: this.settingsReviews,
       // Cordis creates fresh tracing proxies on lookup. Compare backing services,
       // but keep using the traced objects for every operation.
       identity: value => cordis.symbols?.original ? value?.[cordis.symbols.original] ?? value : value,
       accessMode: agent => agent?.session && this.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode,
       getSettings: () => this.ctx.get('settings'),
       getApproval: () => this.ctx.get('approval'),
-      getNamespace: () => this.ctx.fiber.entry?.options?.id,
+      getNamespace: () => this.settingsNamespace(),
       readLiveUi: () => this.readConfigSource().ui,
       assertCaller: exec => {
         this.assertRoot(exec?.agent);
@@ -264,7 +318,7 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(() => () => sessionConfig.close(), 'delegationRouter.sessionConfig');
     registry.register(defineTool({
       name:'delegation_config',
-      description:'Inspect and preview direct role assignments, default and manual models, and shared model descriptions. Show changes before applying; apply only when requested. Does not switch presets, enable routing or create Agents.',
+      description:'Inspect or preview presets, pool creation, routing and shared notes. Show changes, then review in chat for owner save or apply when requested. Pool grants, activation and routing switches always require the owner. No Agent creation.',
       parameters:sessionConfigParameters, output,
       execute:(args,exec)=>sessionConfig.execute(args,exec),
     }));
@@ -277,9 +331,9 @@ export class SubagentRouterService extends Service {
         const state=this.manager.status();
         const capabilities=this.capabilities(exec,registry,state.enabled);
         const health=this.sessionHealth(exec.agent,state,capabilities,readAuthorization);
-        const result={...state,...(state.configuredRevision?{policy_revision:state.configuredRevision}:{}),
+        const result={pluginVersion:manifest.version,...state,...(state.configuredRevision?{policy_revision:state.configuredRevision}:{}),
           parentRoute:parentEvidence(exec.agent),...capabilities,health,
-          decisions:await this.manager.decisions(exec.agent,{limit:args.limit}),
+          decisions:this.poolTools.withAssessments(await this.manager.decisions(exec.agent,{limit:args.limit}),exec),
           evidenceLegend:'selected is policy intent; accepted is a creation receipt; observed is the first child-owned request only. firstRequestMatches is null without evidence. settled is lifecycle end, not verification success; unknown must never be automatically replayed.'};
         if(args.child_id!==undefined) {
           return {...result,childId:args.child_id,observedChildRequestRoute:await readChildRoute(exec.agent,args.child_id,exec.signal)};
@@ -289,24 +343,34 @@ export class SubagentRouterService extends Service {
     }));
     registry.register(defineTool({
       name:'router_reconcile',
-      description:'Reconcile one previously accepted routed child using its owned, persisted terminal turn. Never creates or resumes an Agent, never clears unknown creation outcomes, and never deletes audit or locks. Only use after inspecting the child; settled means activation ended, not task success.',
-      parameters:{child_id:{type:'string',required:true,description:'Exact accepted child Session id to reconcile.'}},output,
+      description:'After inspection, settle one accepted, nonresident child from its final persisted turn. Never resumes a child or resolves unknown creation. Settlement is not task success.',
+      parameters:{
+        child_id:{type:'string',required:true,description:'Exact accepted child Session id.'},
+        expected_error_code:{type:'string',description:'Omit for completed turns. Only with explicit approval, require this exact verified terminal error code (e.g. TRANSPORT) and record failure.'}
+      },output,
       execute:async (args,exec)=>{
         this.assertRoot(exec.agent);
-        const evidence=await readCompletion(exec.agent,args.child_id,exec.signal);
+        if(!args || Object.getPrototypeOf(args)!==Object.prototype || !Object.hasOwn(args,'child_id') ||
+           Reflect.ownKeys(args).some(key=>!['child_id','expected_error_code'].includes(key) || !Object.hasOwn(Object.getOwnPropertyDescriptor(args,key),'value'))) fail('INVALID_REQUEST','Expected a child_id and optional expected_error_code');
+        const childId=args.child_id, hasCode=Object.hasOwn(args,'expected_error_code');
+        const expectedErrorCode=hasCode?args.expected_error_code:undefined;
+        if(hasCode && !isTerminalErrorCode(expectedErrorCode)) fail('INVALID_REQUEST','Expected a bounded uppercase error code');
+        const evidence=await readCompletion(exec.agent,childId,exec.signal,expectedErrorCode);
         this.assertRoot(exec.agent); exec.signal?.throwIfAborted();
-        if(this.ctx.agents.get(args.child_id) || this.ctx.get('sessions')?.get(args.child_id)) fail('CHILD_NOT_SETTLED','Child became resident during reconciliation');
-        return this.manager.reconcile(exec.agent.id,args.child_id,evidence);
+        const sessions=this.ctx.get('sessions');
+        if(hasCode && typeof sessions?.get!=='function') fail('CHILD_NOT_SETTLED','Cannot verify child Session residency');
+        if(this.ctx.agents.get(childId) || sessions?.get(childId)) fail('CHILD_NOT_SETTLED','Child became resident during reconciliation');
+        return this.manager.reconcile(exec.agent.id,childId,evidence,expectedErrorCode);
       }
     }));
     registry.register(defineTool({
       name: 'delegation_routes',
-      description: 'List authorized preset models, default, role levels and shared descriptions. Use roles[].id as role_id. Unavailable levels have no target; do not substitute. Discovery is not preflight or authorization.',
+      description: 'List authorized exact choices. For a pool select target and policy_revision by capability, cost and preference. Classic presets can also list a default and roles. Never substitute an unavailable choice. Listing is not preflight.',
       parameters: {},
       output: {...output, schema:{type:'object',additionalProperties:false,properties:{
         policy_revision:{type:'string'}, defaultModel:{oneOf:[output.schema.properties.selected,{type:'null'}]},
         models:{type:'array',items:output.schema.properties.selected}, roles:{type:'array',items:{type:'object',additionalProperties:true}},
-        capabilities:{type:'array',items:{type:'object',additionalProperties:true}}, eligibility:{type:'string'}
+        capabilities:{type:'array',items:{type:'object',additionalProperties:true}}, pool:{type:'object',additionalProperties:true}, eligibility:{type:'string'}
       }}},
       execute: async (args, exec) => {
         this.assertRoot(exec.agent); assertActive(exec.signal);
@@ -326,15 +390,17 @@ export class SubagentRouterService extends Service {
     }));
     registry.register(defineTool({
       name: 'routed_subagent',
-      description: 'Create a fresh text-only child through the admitted native subagent tool. Select by target, by role_id + level + policy_revision, or omit selectors for the default. Never bypass rejection, scope or authorization. Do not replay unknown creation outcomes.',
+      description: 'Create a fresh text-only child through the admitted native tool. Pools require target + policy_revision; reselect only for a new child. Classic presets also support role_id + level + policy_revision or the configured default. Never bypass rejection, scope or authorization. Do not replay unknown outcomes.',
       parameters: requestParameters,
       output,
       execute: (args, exec) => this.runWithParentEvidence(args, exec)
     }));
+    for (const definition of this.poolTools.definitions(requestParameters.target,output)) registry.register(defineTool(definition));
     this.mountRegistry(registry);
     // The browser settings RPC is optional; problems there must not take down routing.
     try { await mountCatalogRemote(this); }
     catch { hostDiagnostic(this.ctx, 'SETTINGS_RPC_UNAVAILABLE', 'Could not mount configuration RPCs; delegation routing is unchanged.'); }
+    if (!this.catalogRemoteError) sessionConfig.reviews = undefined;
   }
 }
 

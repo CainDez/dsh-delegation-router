@@ -17,7 +17,7 @@ function run(command,args,cwd) {
 const members=run('tar',['-tf',archive],root).trim().split(/\r?\n/);
 if(members.some(p=>!p.startsWith('package/') || p.split('/').includes('..') || p.includes('\\'))) throw new Error('Unexpected archive member path');
 const files = (dir,suffix) => readdirSync(join(root,dir)).filter(name=>name.endsWith(suffix)).map(name=>dir+'/'+name);
-const expected = [...files('src','.js'), ...files('locale','.json'), 'assets/icon.svg','examples/candidates.json',
+const expected = [...files('src','.js'), ...files('locale','.json'), 'assets/icon.svg','examples/candidates.json','examples/pool.json',
   'package.json','cordis.patch.yml','client.js','README.md','LICENSE'];
 assert.deepEqual(members.map(member=>member.slice('package/'.length)).sort(),expected.sort(),'Production package has missing or unexpected files');
 const temp=mkdtempSync(join(tmpdir(),'dsh-router-pack-check-'));

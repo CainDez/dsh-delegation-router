@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url';
 
 /** Run the registered tool against shipped Settings, approval, and tool pipeline.
  * No real profile, model adapter, or Session is opened. */
-export async function verifySessionConfig({hostRequire, Router, RouterConfig, compilePluginConfig, createVolatile, Service, ToolExecutionPipeline, cleanup}) {
+export async function verifySessionConfig({hostRequire, Router, RouterConfig, compilePluginConfig, createVolatile, Service, ToolExecutionPipeline, cleanup, tmp}) {
   const {SettingsForms} = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-settings')).href);
   const {ApprovalService} = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-user-approval')).href);
   const original = { provider:'local', model:'configured-model', effort:null };
@@ -35,7 +35,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   });
   const parent = { id:'config-parent', session:{header:{origin:'user'},append:(event,data)=>state.audit.push([event,data])} };
   const ctx = {
-    fiber:{entry}, get:key=>({settings,approval})[key],
+    fiber:{entry}, get:key=>({settings,approval,subagentModelSelection:{allowedRoutes:()=>[original,target]}})[key],
     llm:{listProviders:()=>[{id:'local'}], listModels:()=>[{id:original.model},{id:target.model}],
       async resolveModelInfo(provider,id){return {provider,id};}, resolveCallConfig(){assert.fail('No inference preflight');}},
     agents:{get:id=>id===parent.id?parent:undefined,list:()=>[parent]},
@@ -46,7 +46,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
     events:{dispatch:()=>[]}, async waterfall(_target,event,...args){
       if(event==='approval/request'){
         assert.equal(args[0].agent,parent);
-        assert.match(args[0].reason,state.writes===0 ? /"toSchemaVersion":7/ : /"levels":\[\{"name":"Single level"/);
+        assert.match(args[0].reason,state.writes===0 ? /"toSchemaVersion":7/ : state.writes===1 ? /"levels":\[\{"name":"Single level"/ : /"routing":\{"before":/);
         return 'allowed-once';
       }
       return args.at(-1)();
@@ -54,7 +54,9 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   };
   Object.defineProperty(approval,'ctx',{value:ctx});
   const instance = Object.create(Router.prototype);
-  Object.defineProperties(instance,{ctx:{value:ctx},configSource:{value:state.source},policy:{value:compilePluginConfig({ui:legacy}).policy}});
+  const {join} = await import('node:path');
+  Object.defineProperties(instance,{ctx:{value:ctx},configSource:{value:state.source},policy:{value:compilePluginConfig({ui:legacy}).policy},
+    defaultAuditFile:{value:join(tmp,'config-review.jsonl')}});
   await instance[Service.init]();
   const pipeline = new ToolExecutionPipeline(ctx,ctx.tools);
   let sequence = 0;
@@ -112,5 +114,29 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   assert.deepEqual((await success({action:'inspect'})).preset,{...before,roles});
   assert.deepEqual(compilePluginConfig(instance.readConfigSource()).policy.roles,roles);
   assert.deepEqual(state.audit.slice(-2).map(([event,data])=>[event,data.outcome]),[['approval/asked',undefined],['approval/decided','allowed-once']]);
-  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,rolesOnlyRoundTrip:true,v6MigrationRoundTrip:true,capabilitySourcesPreserved:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
+  const previous = structuredClone(entry.options.config.ui);
+  const launch = { action:'preview', create_pool:{id:'new',name:'Selected',source_ids:['config-1']},activate_preset_id:'new',routing_enabled:true };
+  state.canApprove=false;
+  preview=await success(launch);
+  assert.equal(preview.requiresUserApproval,true);
+  assert.match(JSON.stringify(await run({action:'apply',preview_id:preview.previewId})),/did not grant/);
+  assert.deepEqual(entry.options.config.ui,previous); assert.equal(state.writes,2);
+  state.canApprove=true;
+  preview=await success(launch);
+  const active=await success({action:'apply',preview_id:preview.previewId});
+  assert.equal(active.state,'saved'); assert.equal(active.routing.state,'active',JSON.stringify(active));
+  assert.equal(active.routing.authorizedCount,2);
+  assert.equal(active.routing.expectedRevision,instance.manager.status().activeRevision);
+  assert.equal(active.routing.configuredRevision,active.routing.activeRevision);
+  assert.equal(active.routing.preflighted,false);assert.equal(state.writes,3);
+  const savedUi=entry.options.config.ui;
+  assert.equal(savedUi.activeConfigId,'new'); assert.equal(savedUi.enabled,true);
+  assert.deepEqual(savedUi.configs.slice(0,-1),previous.configs);assert.deepEqual(savedUi.capabilities,previous.capabilities);
+  for (const [args,expected] of [[{activate_preset_id:'config-2'},'active'],[{routing_enabled:false},'disabled']]) {
+    preview=await success({action:'preview',...args});
+    assert.equal((await success({action:'apply',preview_id:preview.previewId})).routing.state,expected);
+  }
+  assert.equal(state.writes,5); assert.equal(instance.manager.status().enabled,false);
+  assert.equal(entry.options.config.ui.activeConfigId,'config-2');
+  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,rolesOnlyRoundTrip:true,v6MigrationRoundTrip:true,capabilitySourcesPreserved:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
 }

@@ -30,6 +30,9 @@ export function authorized(candidate, routes) {
 export function selectRoute(config, target, roleId, level) {
   if (!config.enabled) fail('ROUTER_DISABLED', 'Child-agent model routing is disabled');
   const byRole = roleId !== undefined || level !== undefined;
+  if (config.pool && (byRole || target === undefined)) {
+    fail('INVALID_REQUEST', 'Pool selection requires an exact target; no roles, levels or default');
+  }
   if (byRole && target !== undefined) {
     fail('INVALID_REQUEST', 'Choose one model target or a role and level, not both');
   }

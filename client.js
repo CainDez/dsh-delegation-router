@@ -95,6 +95,9 @@ window.__ModuleLoader__.load({
       const targetKey = ({provider, model, effort}) => JSON.stringify([provider, model, effort]);
       const modelTarget = ({provider, model, effort}) => ({provider, model, effort});
       const targetFields = ['provider', 'model', 'effort'];
+      const POOL_PREFERENCES = Object.freeze(['balanced', 'quality', 'economy', 'custom']);
+      const POOL_BILLING = Object.freeze(['api', 'subscription', 'free', 'local', 'unknown']);
+      const POOL_COST = Object.freeze(['low', 'medium', 'high', 'unknown']);
 
       function exactEffort(value) {
         if (value === null) return null;
@@ -107,6 +110,48 @@ window.__ModuleLoader__.load({
       function normalizeTarget(item) {
         keys(item, targetFields, 'model target');
         return Object.freeze(targetFieldsOf(item));
+      }
+
+      function normalizePricing(raw) {
+        keys(raw, ['currency', 'input', 'output', 'cacheRead', 'cacheWrite'], 'pricing');
+        if (typeof raw.currency !== 'string' || !/^[A-Z]{3}$/.test(raw.currency)) invalid('Invalid pricing currency');
+        const result = { currency: raw.currency };
+        for (const field of ['input', 'output', 'cacheRead', 'cacheWrite']) {
+          if (field.startsWith('cache') && raw[field] === undefined) continue;
+          if (!Number.isFinite(raw[field]) || raw[field] < 0) invalid('Invalid per-million price: ' + field);
+          result[field] = raw[field];
+        }
+        return Object.freeze(result);
+      }
+
+      function normalizePool(raw, enabled) {
+        keys(raw, ['targets', 'preference', 'instruction', 'experience', 'retentionDays'], 'pool');
+        if (!POOL_PREFERENCES.includes(raw.preference)) invalid('Invalid pool preference');
+        if (!Array.isArray(raw.targets)) invalid('Expected a list of pool targets');
+        const seen = new Set();
+        const targets = raw.targets.map(item => {
+          keys(item, [...targetFields, 'enabled', 'billing', 'cost', 'note', 'pricing'], 'pool target');
+          const target = { ...targetFieldsOf(item), enabled: item.enabled === undefined ? true : item.enabled };
+          if (typeof target.enabled !== 'boolean') invalid('Invalid pool target enabled');
+          const key = targetKey(target);
+          if (seen.has(key)) invalid('Duplicate pool model and effort');
+          seen.add(key);
+          for (const [field, choices] of [['billing', POOL_BILLING], ['cost', POOL_COST]]) {
+            if (item[field] === undefined) continue;
+            if (!choices.includes(item[field])) invalid('Invalid pool target ' + field);
+            target[field] = item[field];
+          }
+          if (item.note !== undefined) target.note = item.note === '' ? '' : text(item.note, 'pool target note', 500);
+          if (item.pricing !== undefined) target.pricing = normalizePricing(item.pricing);
+          return Object.freeze(target);
+        });
+        if (enabled && !targets.some(item => item.enabled)) invalid('An enabled active pool requires at least one enabled target');
+        const { experience = false } = raw;
+        if (typeof experience !== 'boolean') invalid('Invalid pool experience');
+        const pool = { targets: Object.freeze(targets), preference: raw.preference, experience,
+          retentionDays: integer(raw.retentionDays, 'pool retentionDays', 90, 365) };
+        if (raw.instruction !== undefined) pool.instruction = raw.instruction === '' ? '' : text(raw.instruction, 'pool instruction', 500);
+        return Object.freeze(pool);
       }
 
       // Levels are ordinal within a role. Storing an ordered array rather than a
@@ -180,13 +225,17 @@ window.__ModuleLoader__.load({
         return result;
       }
 
-      function normalizeCapabilities(rows = [], allowSources = true) {
+      function normalizeCapabilities(rows = [], { allowSources = true, layers = false } = {}) {
         if (!Array.isArray(rows) || rows.length > MAX_SOURCES) invalid('Invalid capability list');
         const models = new Set(), archived = new Set();
+        const fields = ['provider', 'model', 'description', ...(allowSources ? ['sources'] : []), ...(layers ? ['generated', 'basis'] : [])];
         return Object.freeze(rows.map(item => {
-          keys(item, allowSources ? ['provider','model','description','sources'] : ['provider','model','description'], 'model capability');
+          keys(item, fields, 'model capability');
           const row = {provider: text(item.provider, 'provider'), model: text(item.model, 'model'),
             description: item.description === '' ? '' : text(item.description, 'capability description', 1000)};
+          for (const field of ['generated', 'basis']) {
+            if (item[field] !== undefined) row[field] = item[field] === '' ? '' : text(item[field], 'capability ' + field, field === 'basis' ? 500 : 1000);
+          }
           const key = modelKey(row);
           if (models.has(key)) invalid('Duplicate capability for this provider and model');
           models.add(key);
@@ -214,8 +263,8 @@ window.__ModuleLoader__.load({
       function namedConfigs(raw) {
         plain(raw, 'Configuration sets');
         const version = raw.schemaVersion;
-        if (version !== 6 && version !== 7) invalid('Expected schemaVersion 7 or a valid v6 preset collection');
-        const direct = version === 7;
+        if (![6, 7, 8].includes(version)) invalid('Expected a valid v6, v7 or v8 preset collection');
+        const direct = version >= 7;
         keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs', ...(direct ? ['capabilities'] : [])], 'configuration sets');
         const activeConfigId = configId(raw.activeConfigId, 'activeConfigId');
         if (!Array.isArray(raw.configs) || !raw.configs.length || raw.configs.length > MAX_CONFIGS) invalid('Configuration sets must contain between 1 and 32 configurations');
@@ -223,17 +272,21 @@ window.__ModuleLoader__.load({
         if (typeof enabled !== 'boolean') invalid('Invalid enabled');
         const ids = new Set(), names = new Set();
         const configs = raw.configs.map(entry => {
-          keys(entry, ['id', 'name', 'roles', ...(direct ? ['defaultModel','manualModels'] : ['defaultCandidateId','candidates'])], 'configuration preset');
+          const pooled = version === 8 && Object.hasOwn(entry ?? {}, 'pool');
+          const fields = pooled ? ['pool'] : ['roles', ...(direct ? ['defaultModel','manualModels'] : ['defaultCandidateId','candidates'])];
+          keys(entry, ['id', 'name', ...fields], 'configuration preset');
           const id = configId(entry.id, 'configuration id'), name = configName(entry.name);
           if (ids.has(id)) invalid('Duplicate configuration id: ' + id);
           if (names.has(name.toLowerCase())) invalid('Duplicate configuration name: ' + name);
           ids.add(id); names.add(name.toLowerCase());
+          const active = enabled && id === activeConfigId;
+          if (pooled) return Object.freeze({ id, name, pool: normalizePool(entry.pool, active) });
           const read = direct ? directModels : profiles;
-          return Object.freeze({ id, name, ...read(entry, enabled && id === activeConfigId) });
+          return Object.freeze({ id, name, ...read(entry, active) });
         });
         if (!ids.has(activeConfigId)) invalid('activeConfigId must explicitly reference a configuration id');
         return Object.freeze({ schemaVersion: version, enabled, limits: normalizeLimits(raw.limits), activeConfigId, configs: Object.freeze(configs),
-          ...(direct ? { capabilities: normalizeCapabilities(raw.capabilities) } : {}) });
+          ...(direct ? { capabilities: normalizeCapabilities(raw.capabilities, { layers: version === 8 }) } : {}) });
       }
 
       function normalizeConfigSets(raw = initialConfig()) {
@@ -245,7 +298,7 @@ window.__ModuleLoader__.load({
       // including inactive presets, aliases of the same target and unused models.
       function toDirectConfig(raw = initialConfig()) {
         const valid = normalizeConfigSets(raw);
-        if (valid.schemaVersion === 7) return raw;
+        if (valid.schemaVersion !== 6) return raw;
         const library = new Map();
         const configs = valid.configs.map((preset, index) => {
           const result = { id: preset.id, name: raw.configs[index].name };
@@ -278,7 +331,41 @@ window.__ModuleLoader__.load({
         normalizeConfigSets(next);
         return next;
       }
-      return { normalizeConfigSets, toDirectConfig, initialConfig };
+
+      // Build a detached, editable draft. Manual-only entries are not grants for
+      // autonomous selection; an explicit pool exclusion wins in either merge order.
+      function poolDraft(sets, ids) {
+        safeData(ids);
+        if (!Array.isArray(ids)) invalid('Expected source preset IDs');
+        const direct = toDirectConfig(sets);
+        const presets = new Map(direct.configs.map(preset => [preset.id, preset]));
+        const selected = [...new Set(ids)].map(id => {
+          if (!presets.has(id)) invalid('Unknown source preset ID');
+          return presets.get(id);
+        });
+        const targets = new Map(), excluded = new Set();
+        function add(target, automatic, metadata) {
+          const key = targetKey(target);
+          if (metadata?.enabled === false) excluded.add(key);
+          const prev = targets.get(key);
+          const row = { ...modelTarget(target), ...metadata, ...prev, enabled: !excluded.has(key) && (automatic || !!prev?.enabled) };
+          if (row.pricing) row.pricing = { ...row.pricing };
+          targets.set(key, row);
+        }
+        for (const preset of selected) {
+          if (preset.pool) {
+            for (const item of preset.pool.targets) add(item, item.enabled !== false, item);
+          } else {
+            if (preset.defaultModel) add(preset.defaultModel, true);
+            for (const role of preset.roles ?? []) for (const level of role.levels) add(level, true);
+            for (const item of preset.manualModels ?? []) add(item, false);
+          }
+        }
+        if (targets.size > MAX_SOURCES) invalid('Too many merged targets; select fewer presets');
+        const source = selected.length === 1 ? selected[0].pool : undefined;
+        return { preference: 'balanced', experience: false, retentionDays: 90, ...source, targets: [...targets.values()] };
+      }
+      return { normalizeConfigSets, toDirectConfig, initialConfig, poolDraft };
     })();
     // END GENERATED PRESET SCHEMA
     // Re-home cross-realm input without JSON.stringify silently dropping bad
@@ -301,8 +388,39 @@ window.__ModuleLoader__.load({
     const stable = value => JSON.stringify(value, (_key, item) => item && !Array.isArray(item) && typeof item === 'object' ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
     const zh = {
   "nav": "委派路由",
+  "chatTitle": "确认委派路由变更",
+  "chatScope": "适用当前 Profile 的所有会话，仅影响后续委派。主模型不变。",
+  "chatCreate": "创建并激活模型池",
+  "chatCopy": "创建副本，不切换预设",
+  "chatSave": "确认保存",
+  "chatActivate": "保存并激活",
+  "chatKeep": "保留原预设，复制来源",
+  "chatBlank": "新建空池",
+  "chatOn": "路由开",
+  "chatOff": "路由关",
+  "chatEnabled": "可选组合",
+  "chatDetails": "查看完整差异",
+  "chatAllow": "在此池中新增或解禁的组合",
+  "chatOptIn": "将开启本地经验记录",
+  "chatExtend": "将延长经验留存期（天）",
+  "chatRemaining": "确认剩余时间",
+  "chatEnded": "本次确认已结束。请核对当前设置，需要修改时重新预览。",
+  "chatDisabled": "已保存，插件选模已关闭。原生委派不受影响。",
+  "chatRestricted": "已保存，但部分组合或当前会话的路由受限。请核对路由状态。",
+  "chatDenied": "未保存。请核对当前模型目录、推理档位和 DSH 选模权限。",
+  "chatMigrate": "配置格式升级，保留原预设和说明来源",
+  "chatMore": "其他变更见完整差异",
+  "chatCancel": "不保存",
+  "chatCancelled": "已取消，未保存。",
+  "chatUnavailable": "无法打开此预览。请检查连接或重新预览。",
+  "chatReload": "重新读取",
+  "chatStale": "预览已失效，未保存。请核对最新设置后重新预览。",
+  "chatUnknown": "未能核实保存结果，请先核对当前配置，不要重复提交。",
+  "chatLive": "已保存，路由配置已生效。",
+  "chatPending": "已保存，尚未确认路由完整生效。请核对路由状态。",
+  "chatDismiss": "关闭提示",
   "title": "委派路由",
-  "workspaceIntro": "按任务分工为 routed_subagent 新建的文本子会话选模。不决定是否委派，也不切换主模型或已有子会话的模型。",
+  "workspaceIntro": "为 routed_subagent 新建的文本子会话选模。不决定是否委派，也不切换主模型或已有子会话的模型。",
   "workspaceStatus": "保存状态",
   "enabled": "启用创建路由",
   "routingOff": "插件选模已关闭，不影响 DSH 原生委派。",
@@ -320,6 +438,7 @@ window.__ModuleLoader__.load({
   "nativeScope": "DSH 原生默认与本预设默认互不覆盖，默认值不代表授权。",
   "authList": "按 DSH 允许列表选模，请在目标会话用 router_status 核对。",
   "defaultDenied": "预设默认模型未获授权。请改选模型或检查 DSH 子智能体选模设置。",
+  "poolDenied": "当前池已启用的组合都不在 DSH 允许列表内。请核对模型、推理档位和子智能体选模权限。",
   "authParent": "仅允许父会话当前模型，请在目标会话用 router_status 核对。",
   "authUnavailable": "未能读取授权，请检查 DSH 子智能体选模设置。",
   "routeAllowed": "在允许列表内",
@@ -357,7 +476,7 @@ window.__ModuleLoader__.load({
   "closeRename": "结束编辑",
   "configNotConfirmed": "当前更改尚未确认生效，实际委派仍以宿主已保存的有效配置为准。",
   "invalidSourceTitle": "无效配置",
-  "invalidSource": "仅支持有效的 v6 或 v7 预设。请在原生设置中检查配置；本页不会覆盖原始数据。",
+  "invalidSource": "仅支持有效的 v6、v7 或 v8 预设。请在原生设置中检查配置；本页不会覆盖原始数据。",
   "activeConfig": "预设",
   "managePresetOps": "管理预设",
   "configSetProtected": "当前修改尚未确认，暂时不能管理或切换预设。",
@@ -396,7 +515,7 @@ window.__ModuleLoader__.load({
   "defaultBadge": "默认",
   "advancedLink": "配额与超时",
   "executionEvidence": "保存或列出模型不会执行委派，也不能证明实际路由。用 router_status 查询当前会话的路由能力及子会话首条请求，不跟踪后续换模。",
-  "sessionToolHint": "需要 AI 帮忙整理配置时，请在会话中让主智能体使用 delegation_config 工具；本页只提供手动编辑。",
+  "sessionToolHint": "也可以在会话中让主智能体使用 delegation_config 工具预览配置变更。",
   "chooseModel": "模型",
   "chooseModelPlaceholder": "选择模型",
   "effort": "推理档位",
@@ -447,9 +566,9 @@ window.__ModuleLoader__.load({
   "maxActivePerModel": "每模型并发上限（含创建中）",
   "metadataTimeoutMs": "元数据与预检超时（毫秒）",
   "authority": "能力说明仅为选型资料，不授予权限或安排任务。非法提案将被拒绝，不自动换模型。当前创建仅传文本，不转发图片。",
-  "summary": "在设置 → 委派路由 中管理预设、职责与难度、委派模型、配额与超时。",
+  "summary": "在设置 → 委派路由中管理智能模型池、经典预设、能力说明与本地经验。",
   "invalidDraft": "请检查默认模型、手动附加项、能力说明和职责等级后再试。",
-  "migrationPending": "已在本页预览 v6 预设，尚未写入。首次保存有效修改（包括切换预设）时，全部预设将升级为 v7。旧说明保留在全局模型能力说明中。",
+  "migrationPending": "正在预览 v6 预设，尚未写入。首次保存普通修改时升级为 v7，确认创建智能模型池则升级为 v8。旧说明原文保留在全局模型能力说明中。",
   "layerMismatch": "已保存的预设与生效配置不同。为防止覆盖数据，本页已暂停编辑，请先检查配置层级。",
   "defaultModel": "默认委派模型",
   "defaultHelp": "未指定模型或职责等级时使用。启用路由前必须选定。",
@@ -478,12 +597,200 @@ window.__ModuleLoader__.load({
   "archivedNotes": "迁移前的说明（只读）",
   "archiveHelp": "旧文本仅供核对，不是指令。编辑或清空共用说明不会更改这些原文。",
   "emptyNote": "未填写说明",
-  "noEffortLabel": "无档位"
+  "noEffortLabel": "无档位",
+  "poolName": "智能模型池",
+  "poolCreate": "创建智能模型池",
+  "poolWelcome": "从模型目录添加模型和推理档位，按任务需要、能力和成本选模。先预览，创建后仍需手动开启路由。",
+  "poolCreateHint": "可从现有预设复制模型，也可从空池开始。确认前不写入配置，原预设可随时切回。",
+  "poolUseClassic": "使用经典预设",
+  "poolNewClassic": "新建经典预设",
+  "poolCopyHelp": "复制当前池会保留选模偏好、模型与费用设置。新建空白经典预设前请先关闭创建路由。能力说明全局共用。",
+  "poolPresetLimit": "已达到 32 套预设的上限。请先到管理预设中腾出位置。",
+  "poolPreviewHelp": "此处仅预览。确认后将新建并切换到智能模型池（v8），保留已有预设和说明来源。",
+  "poolNewName": "新模型池名称",
+  "poolSources": "从预设复制（可多选）",
+  "poolSourcesHelp": "默认仅复制当前预设。取消全部勾选可从空池开始。下方手动添加的组合会保留在预览里。",
+  "poolMergeHelp": "相同组合会合并；仅手动附加或在池中停用的组合默认不勾选。多套预设合并后偏好为均衡，经验关闭。",
+  "poolReviewScope": "勾选项可参与整个池的自动选模，不再按原职责或难度分配。更换来源后请重新核对勾选项。",
+  "poolPreview": "与当前自动选模范围对比",
+  "poolEnabled": "已启用",
+  "poolExcluded": "未启用",
+  "poolRetained": "保留",
+  "poolNewTarget": "新增可选组合",
+  "poolOmitted": "不再参与自动选模",
+  "poolEmpty": "池中还没有模型。可在下方添加，或在创建后再配置。",
+  "poolAfterOn": "创建路由保持开启。确认后，新委派可在上方已启用的组合中选模，仍受 DSH 授权限制。",
+  "poolAfterOff": "创建路由保持关闭。新池将设为当前预设，不会自动开启选模。",
+  "poolConfirmCreate": "确认创建并设为当前",
+  "poolNeedsModel": "开启创建路由前，模型池中至少要有一个已启用的模型与档位组合。",
+  "poolTooMany": "每个池最多 4096 个组合。请减少来源或移除部分组合。",
+  "poolDuplicate": "该模型和档位已在池中。",
+  "poolAdd": "加入模型池",
+  "poolRemove": "移除组合",
+  "poolRemoveWarn": "仅从当前池移除此组合，保留共用能力说明与经验记录。",
+  "poolEnableTarget": "允许选用",
+  "poolLast": "这是最后一个启用的组合。请先启用其他组合，或关闭创建路由。",
+  "poolNativeScope": "原生默认不决定本池选模，也不代表授权。",
+  "poolHomeHelp": "主智能体在已启用且获授权的组合中按任务自主选模。偏好、费用和经验只作参考，不会弹出升降级请求。",
+  "poolPreference": "选模偏好",
+  "preference_balanced": "均衡",
+  "preference_quality": "质量优先",
+  "preference_economy": "节省成本",
+  "preference_custom": "自定义",
+  "poolInstruction": "自定义选模提示（可选）",
+  "poolInstructionHint": "例如：简单整理优先低成本，复杂核对优先准确性。",
+  "poolExperience": "使用本地经验",
+  "poolExperienceHelp": "开启后，验收结果可供同一项目的后续选模参考。关闭后不再记录或检索，仍可管理已有记录。",
+  "poolExperienceOn": "经验已开启",
+  "poolExperienceOff": "经验已关闭",
+  "poolDays": "保留天数（1–365）",
+  "poolDaysInvalid": "保留天数须为 1–365 的整数。",
+  "poolInvalid": "请检查模型池设置。提示和备注限 500 字，不能有首尾空白或换行。",
+  "poolModels": "模型与推理档位",
+  "poolContext": "上下文窗口",
+  "poolText": "文本",
+  "poolImage": "图像",
+  "poolCatalogChanged": "新增组合未通过当前目录核对。请刷新模型，或移除未匹配的新增组合。",
+  "poolCostEdit": "费用与备注",
+  "poolBilling": "计费方式",
+  "billing_unknown": "计费方式未知",
+  "billing_api": "API 按量计费",
+  "billing_subscription": "订阅",
+  "billing_free": "免费",
+  "billing_local": "本地运行",
+  "poolCost": "相对成本",
+  "cost_unknown": "成本未知",
+  "cost_low": "低成本",
+  "cost_medium": "中等成本",
+  "cost_high": "高成本",
+  "poolNote": "该档位的备注（可选）",
+  "poolPrices": "每百万 token 单价",
+  "poolPriceHelp": "仅用来估算 API 费用，不是实际账单。未填的缓存单价视为未知，不按零计。",
+  "poolClearPrice": "移除价格",
+  "poolAddPrice": "填写价格",
+  "poolCurrency": "币种（如 CNY、USD）",
+  "price_input": "输入",
+  "price_output": "输出",
+  "price_cacheRead": "缓存读取（可选）",
+  "price_cacheWrite": "缓存写入（可选）",
+  "poolPriceInvalid": "币种为三个大写英文字母；输入和输出单价必填，所有单价均不能为负。",
+  "draftLanguage": "zh",
+  "poolDraft": "生成能力草稿",
+  "poolDraftScope": "选择要整理的模型",
+  "poolDraftHelp": "同一模型的不同档位合并为一条草稿。生成和编辑草稿都不会写入配置，返回时丢弃未采纳的内容。",
+  "poolSelectAll": "全选",
+  "poolDeselect": "取消全选",
+  "poolMethod": "生成方式",
+  "method_offline": "仅整理公开规格（默认）",
+  "method_ai": "AI 辅助整理",
+  "poolOfflineHint": "从 DSH 模型元数据整理，不发起模型推理，不是能力实测。",
+  "poolAIHint": "点击生成后，将向所选生成模型发送临时编号和公开规格，可能产生费用。不发送原始模型标识、私人说明、经验或任务。AI 只建议待验证方向，不代表实测结果。",
+  "poolGenerator": "选择池内生成模型与档位",
+  "poolNoGenerator": "当前没有可用的生成模型。仅可选择目录匹配、池中已启用且由 DSH 明确允许的组合。",
+  "poolDraftLimit": "一次最多整理 512 个模型与档位组合，请减少选择。",
+  "poolGenerate": "生成本地草稿",
+  "poolGenerateAI": "使用所选 AI 生成草稿",
+  "poolReview": "核对能力草稿",
+  "poolAdoptHelp": "只采纳勾选项，替换其已采纳的草稿与依据。所有预设共用；不会覆盖手写说明或旧说明原文。",
+  "poolPreviewNote": "能力草稿（可编辑）",
+  "poolDraftInvalid": "请填写 1–1000 个字符，不含首尾空白或换行。",
+  "poolAdopt": "采纳勾选的草稿",
+  "poolDiscard": "放弃本批草稿",
+  "poolGenerated": "已采纳的草稿",
+  "poolRemoveGenerated": "移除已采纳的草稿",
+  "poolBasis": "生成依据",
+  "poolLoading": "正在处理…",
+  "poolDraftFailed": "未获得可核对的完整草稿。未自动重试，配置未更改。",
+  "POOL_STALE": "当前预设或版本已变化。请返回设置页，核对当前池后重新打开。",
+  "POOL_UNAVAILABLE": "当前模型池服务不可用。请核对已保存的当前池和服务状态。",
+  "DRAFT_AUTHORIZATION": "未能确认生成模型的授权。请检查 DSH 允许列表。",
+  "DRAFT_PREPARE": "所选生成模型准备失败。未发起生成请求。",
+  "DRAFT_BUSY": "已有一批草稿正在生成。请等待完成，不会自动重试。",
+  "DRAFT_OUTPUT": "AI 返回结果不完整或无法核对。未自动重试，配置未更改。",
+  "DRAFT_METADATA": "无法核对所选模型与档位的规格。请刷新目录后检查选择。",
+  "DRAFT_TIMEOUT": "草稿生成超时。未自动重试，配置未更改。",
+  "DRAFT_GENERATION": "所选生成模型未完成请求。未重试或换用其他模型。",
+  "poolHistory": "经验记录与建议",
+  "poolHistoryHelp": "显示本机所有项目在保留期内的记录，按当前池的提供商、模型和推理档位精确匹配，含未启用组合。项目代号仅用于区分来源，不显示目录。管理记录不会改动委派审计日志。",
+  "poolProject": "项目代号",
+  "poolHistoryRefresh": "刷新记录与建议",
+  "poolSuggestions": "长期优化建议（只读）",
+  "poolSuggestionsHelp": "仅在此页展示，不会自动修改设置或在委派时弹出。",
+  "poolNoSuggestions": "目前没有可展示的建议。",
+  "suggest_missing": "缺少能力说明，可补充适用任务和局限。",
+  "suggest_conflict": "说明来源存在差异，建议核对原文。",
+  "suggest_cost": "建议核对计费方式、单价与实际用量。",
+  "suggest_review": "建议复核近期验收结果及适用场景。",
+  "poolSamples": "记录数",
+  "poolRecords": "经验记录",
+  "poolNoRecords": "当前范围内暂无记录。",
+  "poolSummaryFailed": "无法读取经验记录。请检查本地服务状态，稍后刷新。",
+  "poolRecordUnconfirmed": "未确认记录是否已更新。请先刷新查看实际结果；不会自动重试。",
+  "poolRecordsUpdated": "经验记录已更新，审计日志未改动。",
+  "poolRecordDisabled": "已停用，不参与检索",
+  "poolRecordManage": "管理记录",
+  "poolCorrect": "更正验收结果",
+  "poolSaveCorrection": "保存更正",
+  "poolCorrected": "已由用户更正",
+  "record_disable": "停用",
+  "record_remove": "删除记录",
+  "record_clear": "清空记录",
+  "recordWarn_disable": "确认停用此记录？保留原记录，但不再用于选模。",
+  "recordWarn_remove": "此记录将永久删除，不影响审计日志。",
+  "recordWarn_clear": "将永久清空本机所有项目在保留期内、与当前池组合精确匹配的记录，包括未启用组合和已停用记录。审计日志不受影响。",
+  "recordConfirm_disable": "确认停用",
+  "recordConfirm_remove": "确认删除记录",
+  "recordConfirm_clear": "确认清空记录",
+  "outcome_first_pass": "一次通过",
+  "outcome_corrected": "修正后通过",
+  "outcome_partial": "部分完成",
+  "outcome_insufficient": "未达要求",
+  "outcome_environment": "环境限制",
+  "outcome_cancelled": "已取消",
+  "outcome_unknown": "无法判定",
+  "inputTokens": "未缓存输入",
+  "outputTokens": "输出",
+  "cacheReadTokens": "缓存读取",
+  "cacheWriteTokens": "缓存写入",
+  "poolUsagePartial": "仅部分用量可用",
+  "poolEstimate": "估算费用",
+  "poolNoEstimate": "费用未估算"
     };
     const en = {
   "nav": "Delegation Router",
+  "chatTitle": "Review delegation changes",
+  "chatScope": "All sessions in this profile. Future delegations only. The parent model stays unchanged.",
+  "chatCreate": "Create and activate pool",
+  "chatCopy": "Create an inactive copy",
+  "chatSave": "Confirm save",
+  "chatActivate": "Save and activate",
+  "chatKeep": "Keep original presets. Copy from",
+  "chatBlank": "New empty pool",
+  "chatOn": "Routing on",
+  "chatOff": "Routing off",
+  "chatEnabled": "Selectable combinations",
+  "chatDetails": "View exact changes",
+  "chatAllow": "Newly allowed combinations in this pool",
+  "chatOptIn": "This enables local experience recording",
+  "chatExtend": "This extends experience retention (days)",
+  "chatRemaining": "Time to confirm",
+  "chatEnded": "Review closed. Check current settings before preparing another preview.",
+  "chatDisabled": "Saved. Router selection is off. Native delegation is unaffected.",
+  "chatRestricted": "Saved, but some choices or this session are restricted. Check router status.",
+  "chatDenied": "Not saved. Check the catalog, effort and DSH model-selection permissions.",
+  "chatMigrate": "Format upgrade keeps presets and source notes",
+  "chatMore": "Additional edits in the full diff",
+  "chatCancel": "Do not save",
+  "chatCancelled": "Cancelled without saving.",
+  "chatUnavailable": "Could not open this preview. Check the connection or preview again.",
+  "chatReload": "Reload preview",
+  "chatStale": "Preview no longer valid. Nothing saved. Check current settings before previewing again.",
+  "chatUnknown": "Save unverified. Check settings before doing anything else. Do not submit again.",
+  "chatLive": "Saved and verified in the router.",
+  "chatPending": "Saved, but routing is not fully verified. Check router status.",
+  "chatDismiss": "Dismiss notice",
   "title": "Delegation Router",
-  "workspaceIntro": "Choose a model by role for new text-only children started via routed_subagent. This does not decide when to delegate or switch the parent or existing children.",
+  "workspaceIntro": "Choose models for new text-only children started via routed_subagent. This does not decide when to delegate or switch the parent or existing children.",
   "workspaceStatus": "Save status",
   "enabled": "Enable creation routing",
   "routingOff": "Router selection is off. Native DSH delegation is unaffected.",
@@ -501,6 +808,7 @@ window.__ModuleLoader__.load({
   "nativeScope": "The native and preset defaults are independent. Neither grants authorization.",
   "authList": "DSH allowlist applies. Check router_status in the target session.",
   "defaultDenied": "The preset default is not authorized. Choose another model or check DSH subagent permissions.",
+  "poolDenied": "No enabled combination in this pool is on the DSH allowlist. Check the model, effort and subagent permissions.",
   "authParent": "Only the current parent model is allowed. Check router_status in the target session.",
   "authUnavailable": "Authorization unavailable. Check DSH subagent model selection settings.",
   "routeAllowed": "On allowlist",
@@ -538,7 +846,7 @@ window.__ModuleLoader__.load({
   "closeRename": "Finish editing",
   "configNotConfirmed": "These changes are not confirmed effective. Delegation still follows the host’s saved effective configuration.",
   "invalidSourceTitle": "Invalid configuration",
-  "invalidSource": "Only valid v6 and v7 presets are supported. Check native settings. This page will not overwrite the original data.",
+  "invalidSource": "Only valid v6, v7 and v8 presets are supported. Check native settings. This page will not overwrite the original data.",
   "activeConfig": "Presets",
   "managePresetOps": "Manage presets",
   "configSetProtected": "Current changes are not confirmed; presets cannot be managed or switched yet.",
@@ -577,7 +885,7 @@ window.__ModuleLoader__.load({
   "defaultBadge": "Default",
   "advancedLink": "Quotas and timeouts",
   "executionEvidence": "Saving or listing models does not execute delegation or prove actual child routing. Check router_status for session capabilities and the first child request, not later switches.",
-  "sessionToolHint": "To have AI help draft a configuration, ask the parent agent in a session to use the delegation_config tool; this page offers manual editing only.",
+  "sessionToolHint": "You can also ask the parent agent to preview changes with the delegation_config tool in a session.",
   "chooseModel": "Model",
   "chooseModelPlaceholder": "Select a model",
   "effort": "Reasoning effort",
@@ -628,9 +936,9 @@ window.__ModuleLoader__.load({
   "maxActivePerModel": "Maximum active children per model (including starts)",
   "metadataTimeoutMs": "Metadata and preflight timeout (milliseconds)",
   "authority": "Capability notes guide selection, not authorization or task assignment. Invalid proposals are rejected without switching models. Creation is text-only and does not forward images.",
-  "summary": "Manage presets, roles, difficulty levels, delegation models, quotas and timeouts in Settings → Delegation Router.",
+  "summary": "Manage smart model pools, classic presets, model capabilities and local experience in Settings → Delegation Router.",
   "invalidDraft": "Check the default, manual options, capability notes and role levels.",
-  "migrationPending": "Previewing v6 without writing it. The first valid edit, including a preset switch, upgrades all presets to v7. Original notes are retained under global model capabilities.",
+  "migrationPending": "Previewing v6 without writing it. A regular save upgrades to v7; confirming a new smart model pool upgrades to v8. Original notes are retained under global model capabilities.",
   "layerMismatch": "Saved and effective presets differ. Editing is paused to protect your data. Check higher-priority settings.",
   "defaultModel": "Default delegation model",
   "defaultHelp": "Used when no model or role level is specified. Required to enable routing.",
@@ -659,13 +967,170 @@ window.__ModuleLoader__.load({
   "archivedNotes": "Original notes (read-only)",
   "archiveHelp": "For reference only, not instructions. Editing or clearing the shared note does not change the originals.",
   "emptyNote": "No note",
-  "noEffortLabel": "No effort"
+  "noEffortLabel": "No effort",
+  "poolName": "Smart model pool",
+  "poolCreate": "Create smart model pool",
+  "poolWelcome": "Add models and reasoning efforts from the catalog. Selection considers task needs, capabilities and cost. Preview first, then turn on routing when ready.",
+  "poolCreateHint": "Copy models from existing presets or start from scratch. Nothing changes until you confirm. You can switch back to the original preset.",
+  "poolUseClassic": "Use classic preset",
+  "poolNewClassic": "New classic preset",
+  "poolCopyHelp": "Copying the current pool keeps its preferences, models and costs. Turn off creation routing to make a blank classic preset. Model notes are shared.",
+  "poolPresetLimit": "The 32-preset limit has been reached. Make space in Manage presets first.",
+  "poolPreviewHelp": "Preview only. Confirming creates and activates a smart pool (v8), preserving existing presets and original notes.",
+  "poolNewName": "New pool name",
+  "poolSources": "Copy from one or more presets",
+  "poolSourcesHelp": "Only the current preset is selected by default. Deselect all to start from scratch. Combinations added below stay in the preview.",
+  "poolMergeHelp": "Duplicates merge. Manual-only and disabled options start unchecked. Combining presets resets the preference to balanced and turns off experience.",
+  "poolReviewScope": "Checked combinations can be chosen across the pool, regardless of former role or difficulty. Review the selections after changing sources.",
+  "poolPreview": "Changes to automatic selection",
+  "poolEnabled": "Enabled",
+  "poolExcluded": "Disabled",
+  "poolRetained": "Retained",
+  "poolNewTarget": "Newly selectable",
+  "poolOmitted": "No longer selected automatically",
+  "poolEmpty": "No models yet. Add one below or configure the pool after creation.",
+  "poolAfterOn": "Creation routing will stay on. New delegations can use the enabled combinations above, subject to DSH authorization.",
+  "poolAfterOff": "Creation routing will stay off. Making this the current preset does not enable routing.",
+  "poolConfirmCreate": "Create and make current",
+  "poolNeedsModel": "Enable at least one model and effort combination before turning on creation routing.",
+  "poolTooMany": "Each pool can hold up to 4096 combinations. Select fewer sources or remove some combinations.",
+  "poolDuplicate": "This model and effort are already in the pool.",
+  "poolAdd": "Add to pool",
+  "poolRemove": "Remove combination",
+  "poolRemoveWarn": "Remove only this combination from this pool. Shared model notes and experience records are kept.",
+  "poolEnableTarget": "Allow selection",
+  "poolLast": "This is the last enabled combination. Enable another one or turn off creation routing first.",
+  "poolNativeScope": "The native default neither controls pool selection nor grants authorization.",
+  "poolHomeHelp": "The parent agent chooses an enabled, authorized combination for the task. Preferences, costs and experience guide the choice without upgrade or downgrade prompts.",
+  "poolPreference": "Selection preference",
+  "preference_balanced": "Balanced",
+  "preference_quality": "Prioritize quality",
+  "preference_economy": "Minimize cost",
+  "preference_custom": "Custom",
+  "poolInstruction": "Custom selection guidance (optional)",
+  "poolInstructionHint": "For example, favor low cost for sorting and accuracy for complex reviews.",
+  "poolExperience": "Use local experience",
+  "poolExperienceHelp": "Use evaluations to inform future choices in the same project. Turning this off stops recording and retrieval. Existing records remain manageable.",
+  "poolExperienceOn": "Experience on",
+  "poolExperienceOff": "Experience off",
+  "poolDays": "Retention in days (1–365)",
+  "poolDaysInvalid": "Retention must be a whole number from 1 to 365 days.",
+  "poolInvalid": "Check the pool settings. Guidance and notes allow up to 500 characters, without surrounding spaces or line breaks.",
+  "poolModels": "Models and reasoning efforts",
+  "poolContext": "Context window",
+  "poolText": "Text",
+  "poolImage": "Image",
+  "poolCatalogChanged": "A new combination could not be verified against the catalog. Refresh the catalog or remove the unmatched addition.",
+  "poolCostEdit": "Costs and notes",
+  "poolBilling": "Billing method",
+  "billing_unknown": "Billing unknown",
+  "billing_api": "Metered API",
+  "billing_subscription": "Subscription",
+  "billing_free": "Free",
+  "billing_local": "Local",
+  "poolCost": "Relative cost",
+  "cost_unknown": "Cost unknown",
+  "cost_low": "Low cost",
+  "cost_medium": "Medium cost",
+  "cost_high": "High cost",
+  "poolNote": "Note for this effort (optional)",
+  "poolPrices": "Prices per million tokens",
+  "poolPriceHelp": "For API estimates only, not an invoice. Missing cache prices are unknown, not zero.",
+  "poolClearPrice": "Remove prices",
+  "poolAddPrice": "Enter prices",
+  "poolCurrency": "Currency (e.g. USD, CNY)",
+  "price_input": "Input",
+  "price_output": "Output",
+  "price_cacheRead": "Cache read (optional)",
+  "price_cacheWrite": "Cache write (optional)",
+  "poolPriceInvalid": "Use a three-letter uppercase currency code and provide both input and output prices. No price can be negative.",
+  "draftLanguage": "en",
+  "poolDraft": "Draft capability notes",
+  "poolDraftScope": "Choose models to describe",
+  "poolDraftHelp": "All efforts for one model share one draft. Generating or editing drafts changes no settings. Going back discards unaccepted drafts.",
+  "poolSelectAll": "Select all",
+  "poolDeselect": "Deselect all",
+  "poolMethod": "Drafting method",
+  "method_offline": "Public specifications only (default)",
+  "method_ai": "AI-assisted review",
+  "poolOfflineHint": "Uses DSH model metadata without running inference. Specifications are not performance tests.",
+  "poolAIHint": "Generating sends temporary labels and public specifications to the selected model and may incur charges. Original model IDs, private notes, experience and tasks are excluded. AI suggests what to test, not verified capabilities.",
+  "poolGenerator": "Choose a generator and effort from this pool",
+  "poolNoGenerator": "No eligible generator. Choose a catalog-matched combination enabled in this pool and explicitly allowed by DSH.",
+  "poolDraftLimit": "Select at most 512 model and effort combinations per batch.",
+  "poolGenerate": "Generate local drafts",
+  "poolGenerateAI": "Generate with selected AI",
+  "poolReview": "Review capability drafts",
+  "poolAdoptHelp": "Accept only checked drafts, replacing their previous generated notes and sources across presets. Your own notes and archived originals stay intact.",
+  "poolPreviewNote": "Editable draft",
+  "poolDraftInvalid": "Enter 1–1000 characters without surrounding whitespace or line breaks.",
+  "poolAdopt": "Accept checked drafts",
+  "poolDiscard": "Discard batch",
+  "poolGenerated": "Accepted draft",
+  "poolRemoveGenerated": "Remove accepted draft",
+  "poolBasis": "Evidence",
+  "poolLoading": "Working…",
+  "poolDraftFailed": "Could not verify the complete batch. No automatic retry or settings change.",
+  "POOL_STALE": "The preset or revision changed. Go back, check the current pool and reopen this page.",
+  "POOL_UNAVAILABLE": "The pool service is unavailable. Verify the saved active pool and service status.",
+  "DRAFT_AUTHORIZATION": "Could not verify generator authorization. Check the DSH allowlist.",
+  "DRAFT_PREPARE": "Could not prepare the selected generator. No generation request was made.",
+  "DRAFT_BUSY": "Another batch is being drafted. Wait for completion. There is no automatic retry.",
+  "DRAFT_OUTPUT": "The AI result was incomplete or could not be verified. No automatic retry or settings change.",
+  "DRAFT_METADATA": "Could not verify the selected model specifications and efforts. Refresh the catalog and check the selection.",
+  "DRAFT_TIMEOUT": "Drafting timed out. No automatic retry or settings change.",
+  "DRAFT_GENERATION": "The chosen generator did not complete the request. No retry or model substitution was attempted.",
+  "poolHistory": "Experience and suggestions",
+  "poolHistoryHelp": "Shows retained records from all local projects for the exact combinations in this pool, including disabled ones. Project codes distinguish sources without showing paths. Managing records does not change the delegation audit log.",
+  "poolProject": "Project code",
+  "poolHistoryRefresh": "Refresh records and suggestions",
+  "poolSuggestions": "Long-term optimization suggestions (read-only)",
+  "poolSuggestionsHelp": "Shown only on this page. Suggestions never change settings or prompt during delegation.",
+  "poolNoSuggestions": "No suggestions to show yet.",
+  "suggest_missing": "Consider describing suitable tasks and limitations for this model.",
+  "suggest_conflict": "Notes differ between sources. Review the originals.",
+  "suggest_cost": "Check the billing method, prices and observed usage.",
+  "suggest_review": "Review recent evaluations and the tasks this model suits.",
+  "poolSamples": "Records",
+  "poolRecords": "Experience records",
+  "poolNoRecords": "No records in this scope.",
+  "poolSummaryFailed": "Could not read experience records. Check the local service and refresh later.",
+  "poolRecordUnconfirmed": "The update is unconfirmed. Refresh to check the result. No automatic retry will occur.",
+  "poolRecordsUpdated": "Experience updated. The audit log was not changed.",
+  "poolRecordDisabled": "Disabled and excluded from retrieval",
+  "poolRecordManage": "Manage record",
+  "poolCorrect": "Correct evaluation",
+  "poolSaveCorrection": "Save correction",
+  "poolCorrected": "Corrected by user",
+  "record_disable": "Disable",
+  "record_remove": "Delete record",
+  "record_clear": "Clear records",
+  "recordWarn_disable": "Disable this record? It will be kept but no longer inform model selection.",
+  "recordWarn_remove": "This permanently deletes the record without changing the audit log.",
+  "recordWarn_clear": "Permanently clear records matching the current pool’s exact combinations within the retention period across all local projects, including disabled combinations and records. The audit log is unaffected.",
+  "recordConfirm_disable": "Confirm disable",
+  "recordConfirm_remove": "Confirm record deletion",
+  "recordConfirm_clear": "Confirm clearing records",
+  "outcome_first_pass": "Passed on first attempt",
+  "outcome_corrected": "Passed after corrections",
+  "outcome_partial": "Partially completed",
+  "outcome_insufficient": "Below requirements",
+  "outcome_environment": "Environment limitation",
+  "outcome_cancelled": "Cancelled",
+  "outcome_unknown": "Undetermined",
+  "inputTokens": "Uncached input",
+  "outputTokens": "Output",
+  "cacheReadTokens": "Cache read",
+  "cacheWriteTokens": "Cache write",
+  "poolUsagePartial": "Partial usage only",
+  "poolEstimate": "Estimated cost",
+  "poolNoEstimate": "No cost estimate"
     };
 
     const defaultLimits = { maxActivePerModel: 8, metadataTimeoutMs: 5000 };
     const emptyDraft = () => ({ enabled: false, manualModels: [], capabilities: [], limits: { ...defaultLimits } });
     const PLUGIN_KEYS = ['ui', 'auditFile'];
-    const UI_KEYS = ['enabled', 'defaultModel', 'manualModels', 'roles', 'limits', 'capabilities'];
+    const UI_KEYS = ['enabled', 'defaultModel', 'manualModels', 'roles', 'pool', 'limits', 'capabilities'];
     const LIMIT_KEYS = Object.keys(defaultLimits);
     const ROLE_KEYS = ['id', 'name', 'description', 'handoff', 'levels'];
     const LEVEL_KEYS = ['name', 'criteria', 'provider', 'model', 'effort'];
@@ -735,31 +1200,33 @@ window.__ModuleLoader__.load({
       }
     }
     function sourceRoleIssue(ui) {
-      if (![6, 7].includes(ui?.schemaVersion) || !Array.isArray(ui.configs) || ui.configs.length > 32) return;
+      if (![6, 7, 8].includes(ui?.schemaVersion) || !Array.isArray(ui.configs) || ui.configs.length > 32) return;
       for (const [presetIndex, row] of ui.configs.entries()) {
         if (row?.roles === undefined || ui.schemaVersion === 6 && (!Array.isArray(row.candidates) || row.candidates.length > 128)) continue;
         const issue = roleIssue(row.roles, ui.schemaVersion === 6 ? new Set(row.candidates.map(item => item?.id)) : undefined);
         if (issue) return { ...issue, presetIndex };
       }
     }
-    function validDraft(ui) {
+    function validDraft(ui, schemaVersion) {
       try {
         const data = clone(ui);
         if (!supportedFields(data, UI_KEYS)) return false;
         const { enabled, limits, capabilities, ...preset } = data;
-        configSchema.normalizeConfigSets({ schemaVersion: 7, enabled, limits, capabilities,
+        configSchema.normalizeConfigSets({ schemaVersion: schemaVersion ?? (preset.pool ? 8 : 7), enabled, limits, capabilities,
           activeConfigId: 'draft', configs: [{ id: 'draft', name: 'Draft', ...preset }] });
         return true;
       } catch { return false; }
     }
     function projectConfigSet(value) {
-      const { defaultModel, manualModels, roles } = value.configs.find(row => row.id === value.activeConfigId);
-      return { enabled: value.enabled ?? false, manualModels: clone(manualModels ?? []), capabilities: clone(value.capabilities ?? []), limits: { ...defaultLimits, ...value.limits },
+      const { defaultModel, manualModels, roles, pool } = value.configs.find(row => row.id === value.activeConfigId);
+      const shared = { enabled: value.enabled ?? false, capabilities: clone(value.capabilities ?? []), limits: { ...defaultLimits, ...value.limits } };
+      if (pool) return { ...shared, pool: clone(pool) };
+      return { ...shared, manualModels: clone(manualModels ?? []),
         ...(roles === undefined ? {} : { roles: clone(roles) }),
         ...(defaultModel === undefined ? {} : { defaultModel: clone(defaultModel) }) };
     }
     function validConfigSets(value) {
-      try { return configSchema.normalizeConfigSets(clone(value)).schemaVersion === 7; } catch { return false; }
+      try { return [7, 8].includes(configSchema.normalizeConfigSets(clone(value)).schemaVersion); } catch { return false; }
     }
     function configSetFrom(value, initialName) {
       const checked = readSource(value);
@@ -772,6 +1239,16 @@ window.__ModuleLoader__.load({
     const modelKey = model => JSON.stringify([model.provider, model.model]);
     const targetKey = target => JSON.stringify([target.provider, target.model, target.effort]);
     const targetOf = ({ provider, model, effort }) => ({ provider, model, effort });
+    const isEnabled = target => target.enabled !== false;
+    const groupModels = targets => {
+      const groups = new Map();
+      for (const row of targets) {
+        const key = modelKey(row);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+      return groups;
+    };
     const archived = rows => (rows ?? []).filter(row => row.sources !== undefined).map(row => [modelKey(row), row.sources]);
     // Usage and replacement share one identity: a provider/model pair alone
     // identifies a capability, but never a replaceable reasoning selection.
@@ -787,6 +1264,7 @@ window.__ModuleLoader__.load({
         if (level.model) add(level).references.push({ role, index });
       });
       for (const target of preset.manualModels ?? []) add(target).manual = true;
+      for (const target of preset.pool?.targets ?? []) add(target);
       return [...rows.values()];
     }
     function replaceTarget(preset, key, replacement) {
@@ -812,6 +1290,10 @@ window.__ModuleLoader__.load({
         return { id: group.id, name: text(group.name) ? group.name : group.id, models: group.models.map(model => {
           if (!model || !text(model.id) || models.has(model.id)) invalid();
           models.add(model.id); const output = { id: model.id, name: text(model.name) ? model.name : model.id };
+          if (Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0) output.contextWindow = model.contextWindow;
+          if (Array.isArray(model.inputModalities) && model.inputModalities.length <= 2 && model.inputModalities.every(item => ['text', 'image'].includes(item))) {
+            output.inputModalities = [...model.inputModalities];
+          }
           if (model.reasoning !== undefined) {
             if (!model.reasoning || !Array.isArray(model.reasoning.efforts)) invalid();
             const efforts = new Set();
@@ -840,7 +1322,19 @@ window.__ModuleLoader__.load({
       if (value?.service !== 'mounted' || !['valid', 'invalid'].includes(value.configuration) || typeof value.enabled !== 'boolean' ||
           !['allowlist', 'parent-only', 'unavailable'].includes(value.authorization) || !Array.isArray(value.allowedRoutes)) return;
       const nativeDefault = value.nativeDefault === null ? null : route(value.nativeDefault);
-      const allowedRoutes = value.allowedRoutes.map(route);
+      const allowedRoutes = value.allowedRoutes.map(item => {
+        const grant = route(item);
+        if (!grant) return;
+        if (Object.hasOwn(item, 'effort')) {
+          if (!targetComplete(item)) return;
+          grant.effort = item.effort;
+        }
+        if (Object.hasOwn(item, 'efforts')) {
+          if (!Array.isArray(item.efforts) || item.efforts.length > 4096 || !item.efforts.every(effort => targetComplete({ ...grant, effort }))) return;
+          grant.efforts = [...item.efforts];
+        }
+        return grant;
+      });
       if (nativeDefault === undefined || allowedRoutes.includes(undefined) || (value.authorization === 'allowlist') !== (allowedRoutes.length > 0) ||
           new Set(allowedRoutes.map(modelKey)).size !== allowedRoutes.length) return;
       return { service: 'mounted', configuration: value.configuration, enabled: value.enabled,
@@ -1109,7 +1603,7 @@ window.__ModuleLoader__.load({
         const next = clone(this.configSet);
         next.enabled = this.draft.enabled; next.limits = clone(this.draft.limits);
         const current = next.configs.find(item => item.id === next.activeConfigId);
-        for (const key of ['roles', 'defaultModel']) {
+        for (const key of ['roles', 'defaultModel', 'pool']) {
           if (this.draft[key] === undefined) delete current[key]; else current[key] = clone(this.draft[key]);
         }
         // Keep absent optional lists absent on unrelated edits.
@@ -1118,7 +1612,7 @@ window.__ModuleLoader__.load({
         return next;
       }
       draftComplete() {
-        return validDraft(this.draft) && stable(archived(this.draft.capabilities)) === this.provenance;
+        return validDraft(this.draft, this.configSet.schemaVersion) && stable(archived(this.draft.capabilities)) === this.provenance;
       }
       canRenameConfig() {
         return this.editable() && !this.dirty && !this.composing && !this.autosavePaused && !this.savedButNotLive && this.draftComplete();
@@ -1144,10 +1638,24 @@ window.__ModuleLoader__.load({
           let index = 1; while (next.configs.some(row => row.id === 'config-' + index)) index++;
           const id = 'config-' + index;
           const source = next.configs.find(row => row.id === next.activeConfigId);
+          if (source.pool && !copyCurrent && next.enabled) return false;
           const fields = copyCurrent ? clone(source) : source.defaultModel ? { defaultModel: clone(source.defaultModel) } : {};
           next.configs.push({ ...fields, id, name: configName(name) });
           next.activeConfigId = id;
         });
+      }
+      createPool(name, pool, token) {
+        if (!this.matchesView(token) || !this.availableConfigName(name) || this.configSet.configs.length >= 32) return Promise.resolve(false);
+        return this.changeConfigSet(next => {
+          let index = 1; while (next.configs.some(row => row.id === 'pool-' + index)) index++;
+          const id = 'pool-' + index;
+          // The empty profile's placeholder was never a saved preset. Never
+          // remove even a blank preset when the user already has a document.
+          if (this.checked.source?.ui === undefined) next.configs = [];
+          next.schemaVersion = 8;
+          next.configs.push({ id, name: configName(name), pool: clone(pool) });
+          next.activeConfigId = id;
+        }, 'switch');
       }
       renameConfig(name) {
         const activeId = this.configSet.activeConfigId;
@@ -1162,7 +1670,9 @@ window.__ModuleLoader__.load({
         return this.changeConfigSet(next => {
           const target = next.configs.find(row => row.id === id);
           if (!target || id === next.activeConfigId) return false;
-          if (next.enabled && !target.defaultModel) { this.error = this.t('switchNeedsDefault'); this.publish(); return false; }
+          if (next.enabled && !(target.pool ? target.pool.targets.some(isEnabled) : target.defaultModel)) {
+            this.error = this.t(target.pool ? 'poolNeedsModel' : 'switchNeedsDefault'); this.publish(); return false;
+          }
           next.activeConfigId = id;
         }, 'switch');
       }
@@ -1325,6 +1835,7 @@ window.__ModuleLoader__.load({
       '.dr-root :where(button, input, select, textarea) { font: inherit; color: inherit; }',
       '.dr-i { width: 16px; height: 16px; flex: none; }',
       '.dr-page { display: grid; gap: 20px; min-width: 0; padding-bottom: 8px; }',
+      '.dr-page[hidden] { display: none; }',
       '.dr-head, .dr-sec, .dr-sub-head { display: grid; gap: 8px; min-width: 0; }',
       '.dr-head-top, .dr-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }',
       '.dr-sec-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
@@ -1395,6 +1906,11 @@ window.__ModuleLoader__.load({
       '.dr-input:disabled { opacity: .55; cursor: not-allowed; }',
       '.dr-input:focus-visible, .dr-btn:focus-visible, .dr-link:focus-visible, .dr-back:focus-visible, .dr-chip:focus-visible, .dr-switch:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: 2px; }',
       '.dr-card { display: grid; min-width: 0; overflow-wrap: anywhere; gap: 10px; padding: 14px 16px; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); }',
+      '.dr-chat-card { margin-block: 4px; padding: 10px 12px; font-size: 13px; gap: 6px; }',
+      '.dr-chat-body { min-width: 0; max-height: min(26vh, 216px); overflow: auto; overscroll-behavior: contain; }',
+      '.dr-chat-body pre { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }',
+      '.dr-chat-body ul { padding-inline-start: 18px; margin: 2px 0; }',
+      '.dr-chat-card button:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: 2px; }',
       '.dr-list-plain { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }',
       '.dr-list-plain li { overflow-wrap: anywhere; }',
       '.dr-preset-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 12px 10px 16px; border-top: 1px solid var(--dr-border-soft); }',
@@ -1411,6 +1927,17 @@ window.__ModuleLoader__.load({
       '.dr-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; }',
       '.dr-catalog { display: grid; min-width: 0; gap: 6px; }',
       '.dr-catalog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--dr-text-2); font-size: 12px; }',
+      '.dr-pool-entry { border-color: color-mix(in srgb, var(--dr-accent) 40%, var(--dr-border-soft)); }',
+      '.dr-pool-entry .dr-btn, .dr-pool .dr-btn { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }',
+      '.dr-pool .dr-btn-danger { border-color: color-mix(in srgb, var(--dr-error) 45%, var(--dr-border)); }',
+      '.dr-pool .dr-switch-row { white-space: normal; flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }',
+      '.dr-pool .dr-tag { max-width: 100%; overflow-wrap: anywhere; }',
+      '.dr-pool summary { cursor: pointer; color: var(--dr-link); font-size: 13px; }',
+      '.dr-pool summary:focus-visible, .dr-choice input:focus-visible { outline: 2px solid var(--dr-accent); outline-offset: 2px; }',
+      '.dr-pool details[open] > summary { margin-bottom: 8px; }',
+      '.dr-pool progress { width: 100%; accent-color: var(--dr-accent); }',
+      '.dr-choice { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; min-width: 0; cursor: pointer; }',
+      '.dr-choice input { flex: none; margin: 0; accent-color: var(--dr-accent); }',
       '.dr-footer { display: grid; gap: 6px; padding-top: 4px; border-top: 1px solid var(--dr-border-soft); }',
       '@media (prefers-reduced-motion: reduce) { .dr-root * { transition: none !important; } }'
     ].join('\n');
@@ -1419,15 +1946,105 @@ window.__ModuleLoader__.load({
     const routeLabel = (row, t) => [row.provider, row.model, row.effort === null ? t('noEffortLabel') : row.effort].filter(Boolean).join(' / ');
     const differentNotes = row => new Set((row.sources ?? []).map(source => source.description ?? '')).size > 1;
     const needsReview = row => !row.description && differentNotes(row);
+    const validDays = value => Number.isSafeInteger(value) && value >= 1 && value <= 365;
+    const nonnegative = value => Number.isFinite(value) && value >= 0;
+    const validPrices = prices => /^[A-Z]{3}$/.test(prices.currency) && nonnegative(prices.input) && nonnegative(prices.output) &&
+      ['cacheRead', 'cacheWrite'].every(key => prices[key] === undefined || nonnegative(prices[key]));
+    const outcomes = ['first_pass', 'corrected', 'partial', 'insufficient', 'environment', 'cancelled', 'unknown'];
+    const suggestions = ['missing', 'conflict', 'cost', 'review'];
+    const MAX_DRAFT_TARGETS = 512;
+    function checkPoolRequest(request) {
+      const invalid = () => { throw Error('Invalid pool request'); };
+      if (!request || !Number.isSafeInteger(request.revision) || request.revision < 0 || !validText(request.activeConfigId, 120) ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(request.activeConfigId)) invalid();
+      const keys = ['activeConfigId', 'revision', 'action'];
+      const exact = row => supportedFields(row, ['provider', 'model', 'effort']) && targetComplete(row);
+      if (request.action === 'draft') {
+        keys.push('targets', 'generator', 'language');
+        if (!Array.isArray(request.targets) || !request.targets.length || request.targets.length > MAX_DRAFT_TARGETS || !request.targets.every(exact) ||
+          request.language !== undefined && !['zh', 'en'].includes(request.language) ||
+          new Set(request.targets.map(targetKey)).size !== request.targets.length || request.generator !== undefined && !exact(request.generator)) invalid();
+      } else if (['disable', 'remove', 'correct'].includes(request.action)) {
+        keys.push('id');
+        if (!validText(request.id, 128) || !/^[a-zA-Z0-9_-]+$/.test(request.id)) invalid();
+        if (request.action === 'correct') {
+          keys.push('outcome');
+          if (!outcomes.slice(0, 4).includes(request.outcome)) invalid();
+        }
+      } else if (!['clear', 'summary'].includes(request.action)) invalid();
+      if (!supportedFields(request, keys)) invalid();
+      return request;
+    }
+    // Keep only typed display fields. In particular, a malformed summary is
+    // not an empty history, and a duplicate model is not a second proposal.
+    function normalizePoolResult(value) {
+      const invalid = () => { throw Error('Invalid pool response'); };
+      const seen = new Set();
+      if (Array.isArray(value?.drafts)) {
+        if (!value.drafts.length || value.drafts.length > MAX_DRAFT_TARGETS || value.records || value.suggestions) invalid();
+        return { drafts: value.drafts.map(row => {
+          if (!validText(row?.provider, 200) || !validText(row.model, 200) || seen.has(modelKey(row)) ||
+            !validText(row.generated, 1000) || !validText(row.basis, 500)) invalid();
+          seen.add(modelKey(row));
+          return { provider: row.provider, model: row.model, generated: row.generated, basis: row.basis };
+        }) };
+      }
+      if (!Array.isArray(value?.records) || value.records.length > 500 || !Array.isArray(value.suggestions) ||
+        value.experienceUnavailable !== undefined && typeof value.experienceUnavailable !== 'boolean') invalid();
+      const records = value.records.map(row => {
+        if (!targetComplete(row) || !validText(row.id, 128) || !/^[a-zA-Z0-9_-]+$/.test(row.id) || seen.has(row.id) ||
+          !Number.isSafeInteger(row.time) || row.time < 0 || !Number.isFinite(new Date(row.time).getTime()) ||
+          !outcomes.includes(row.outcome) || typeof row.disabled !== 'boolean' || !Array.isArray(row.tags) || row.tags.length > 8 ||
+          !row.tags.every(tag => validText(tag, 32)) || row.lesson !== undefined && !validText(row.lesson, 240)) invalid();
+        seen.add(row.id);
+        const record = { ...targetOf(row), id: row.id, time: row.time, outcome: row.outcome, tags: [...row.tags], disabled: row.disabled, lesson: row.lesson,
+          correctedByOwner: row.correctedByOwner === true };
+        if (row.projectRef !== undefined) {
+          if (typeof row.projectRef !== 'string' || !/^[a-f0-9]{12}$/.test(row.projectRef)) invalid();
+          record.projectRef = row.projectRef;
+        }
+        if (row.usage) {
+          record.usage = { partial: row.usage.partial === true };
+          for (const field of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) {
+            if (Number.isSafeInteger(row.usage[field]) && row.usage[field] >= 0) record.usage[field] = row.usage[field];
+          }
+        }
+        if (!record.usage?.partial && nonnegative(row.estimatedCost?.amount) && typeof row.estimatedCost.currency === 'string' && /^[A-Z]{3}$/.test(row.estimatedCost.currency)) {
+          record.estimatedCost = { amount: row.estimatedCost.amount, currency: row.estimatedCost.currency };
+        }
+        return record;
+      });
+      return { records, experienceUnavailable: value.experienceUnavailable === true, suggestions: value.suggestions.map(row => {
+        if (!targetComplete(row) || !suggestions.includes(row.kind) || row.count !== undefined && (!Number.isSafeInteger(row.count) || row.count < 0)) invalid();
+        return { ...targetOf(row), kind: row.kind, count: row.count };
+      }) };
+    }
+    function confirmedPool(editor, action, write) {
+      const s = editor.getSnapshot();
+      if (!action?.draft?.pool || s.draft !== action.draft || !editor.matchesView(action.token, write) || s.status !== 'ready' ||
+        s.invalidSource || s.dirty || s.saving || s.reloading || s.savedButNotLive || s.connectionReset || s.receiptUnverified || s.conflicted || s.renamePending) return false;
+      const host = editor.form.getSnapshot();
+      if (host.revision !== s.revision || host.status !== 'ready') return false;
+      if (host === editor.host) return true;
+      const fresh = inspectHost(host);
+      return !fresh.invalid && stable(fresh.source) === stable(editor.checked.source);
+    }
     function icon(name, className, filled) {
       return h('svg', { className: cx('dr-i', className), viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true, fill: filled ? 'currentColor' : 'none',
         stroke: filled ? 'none' : 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' },
         ICONS[name].map((d, index) => h('path', { key: index, d })));
     }
     function incompleteReason(state) {
-      if ((state.draft.enabled || state.draft.defaultModel !== undefined) && !targetComplete(state.draft.defaultModel)) return 'incompleteDefault';
+      const { pool } = state.draft;
+      if (!pool && (state.draft.enabled || state.draft.defaultModel !== undefined) && !targetComplete(state.draft.defaultModel)) return 'incompleteDefault';
       if (state.draft.capabilities?.some(row => !validDescription(row.description))) return 'descriptionInvalid';
       if (LIMIT_KEYS.some(key => !limitValid(key, state.draft.limits?.[key]))) return 'incompleteLimits';
+      if (pool) {
+        if (state.draft.enabled && !pool.targets.some(isEnabled)) return 'poolNeedsModel';
+        if (!validDays(pool.retentionDays ?? 90)) return 'poolDaysInvalid';
+        if (pool.targets.some(row => row.pricing && !validPrices(row.pricing))) return 'poolPriceInvalid';
+        return 'poolInvalid';
+      }
       return state.roleIssue?.key ?? 'invalidDraft';
     }
     function statusInfo(editor, state) {
@@ -1448,8 +2065,11 @@ window.__ModuleLoader__.load({
         : { key: 'autosaveIncomplete', reason: incompleteReason(state) };
       return { key: state.saved ? 'saved' : 'autosave' };
     }
-    function SaveStatus({ editor, state, t }) {
+    function SaveStatus({ editor, state, t, view }) {
       const status = statusInfo(editor, state);
+      // Preview text is local until explicit acceptance. Do not show the
+      // editor's generic autosave message as a receipt for a draft or record.
+      if (view?.poolAction && ['autosave', 'saved'].includes(status.key)) return null;
       const message = t(status.key);
       const showError = state.error && state.error !== message && !state.invalidSource;
       const issue = state.roleIssue;
@@ -1479,8 +2099,53 @@ window.__ModuleLoader__.load({
         this.getSnapshot = () => this.snapshot;
       }
       update(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const listener of this.listeners) listener(); }
-      go(view) { this.update({ view, action: undefined, capability: undefined, role: undefined, newName: '', renameId: undefined, renameName: '', deletion: undefined }); }
+      go(view, fields) {
+        this.cancelPoolRequest();
+        this.update({ view, action: undefined, poolAction: undefined, poolDetail: undefined, capability: undefined, role: undefined,
+          newName: '', renameId: undefined, renameName: '', deletion: undefined, ...fields });
+      }
       openRole(id, presetId, focusIndex, from = 'main') { this.update({ view: 'role', role: { id, presetId, focusIndex, from }, action: undefined }); }
+      cancelPoolRequest() {
+        this.poolRequest?.controller?.abort();
+        this.poolRequest = undefined;
+      }
+      async requestPool(editor, request) {
+        const action = this.snapshot.poolAction, write = request.action !== 'summary';
+        if (!action || action.busy || !confirmedPool(editor, action, write)) return;
+        this.cancelPoolRequest();
+        const flight = this.poolRequest = { controller: typeof AbortController === 'function' ? new AbortController() : undefined };
+        const pending = { ...action, result: undefined, error: undefined, confirm: undefined, correction: undefined, busy: true };
+        this.update({ poolAction: pending });
+        const live = () => this.poolRequest === flight && this.snapshot.poolAction === pending && confirmedPool(editor, action, write);
+        try {
+          const remote = routerRemote(editor.ctx);
+          const response = await remote.poolData({ ...request, activeConfigId: editor.configSet.activeConfigId, revision: editor.baseRevision }, flight.controller?.signal);
+          if (!live()) return;
+          if (response?.ok !== true) throw response?.error;
+          const result = normalizePoolResult(response.value);
+          if (request.action === 'draft') {
+            const expected = groupModels(request.targets);
+            if (!result.drafts || expected.size !== result.drafts.length || result.drafts.some(row => !expected.has(modelKey(row)))) throw Error('Unexpected draft scope');
+          } else {
+            const scope = new Set(action.draft.pool.targets.map(targetKey));
+            if (!result.records || [...result.records, ...result.suggestions].some(row => !scope.has(targetKey(row)))) throw Error('Unexpected summary scope');
+          }
+          this.update({ poolAction: { ...pending, busy: false, result, selected: result.drafts?.map(modelKey) ?? [], completed: request.action } });
+        } catch (error) {
+          // Never surface transport/provider error text. A lost mutation receipt
+          // calls for refreshing the summary, not resubmitting the mutation.
+          const code = error?.details?.code ?? error?.data?.code;
+          const message = ['POOL_STALE', 'POOL_UNAVAILABLE', 'DRAFT_AUTHORIZATION', 'DRAFT_PREPARE', 'DRAFT_BUSY', 'DRAFT_OUTPUT', 'DRAFT_METADATA', 'DRAFT_TIMEOUT', 'DRAFT_GENERATION'].includes(code)
+            ? code : request.action === 'draft' ? 'poolDraftFailed' : write ? 'poolRecordUnconfirmed' : 'poolSummaryFailed';
+          if (live()) this.update({ poolAction: { ...pending, busy: false,
+            error: message } });
+        } finally {
+          if (this.poolRequest === flight) {
+            this.poolRequest = undefined;
+            if (!editor.disposed && this.snapshot.poolAction === pending) this.go('main');
+          }
+        }
+      }
     }
     function Button({ label, iconName, variant, disabled, ariaLabel, onClick }) {
       return h('button', { type: 'button', className: cx('dr-btn', variant && 'dr-btn-' + variant), disabled: !!disabled, 'aria-label': ariaLabel, onClick }, iconName ? icon(iconName) : null, label);
@@ -1513,7 +2178,8 @@ window.__ModuleLoader__.load({
           h('ul', { className: 'dr-list-plain' }, state.failures.map(failure => h('li', { key: failure.id }, failure.name + ' (' + failure.id + ')')))) : null,
         state.status === 'ready' && count === 0 ? h('p', { role: 'status', className: 'dr-hint' }, t('catalogEmpty')) : null);
     }
-    const onAllowlist = (health, row) => health.allowedRoutes.some(route => route.provider === row.provider && route.model === row.model);
+    const onAllowlist = (health, row) => health.allowedRoutes.some(route => route.provider === row.provider && route.model === row.model &&
+      (route.effort === undefined || route.effort === row.effort) && (!route.efforts || route.efforts.includes(row.effort)));
     function HealthPanel({ catalog, snapshot, state, editing, t }) {
       const loading = snapshot.status === 'loading';
       const health = snapshot.health;
@@ -1521,15 +2187,17 @@ window.__ModuleLoader__.load({
         : state.status !== 'ready' || state.dirty || state.receiptUnverified || state.saving || state.reloading || state.connectionReset || state.savedButNotLive || state.renamePending || state.conflicted ? 'configPending'
         : health?.enabled !== state.draft.enabled ? 'configMismatch' : 'configValid';
       const auth = health?.authorization === 'allowlist' ? 'authList' : health?.authorization === 'parent-only' ? 'authParent' : 'authUnavailable';
-      const target = state.draft.defaultModel;
-      const denied = !loading && config === 'configValid' && health?.enabled && health.authorization === 'allowlist' && target && !onAllowlist(health, target);
+      const { pool, defaultModel } = state.draft;
+      const denied = !loading && config === 'configValid' && health?.enabled && health.authorization === 'allowlist' &&
+        (pool ? !pool.targets.some(row => isEnabled(row) && onAllowlist(health, row)) : defaultModel && !onAllowlist(health, defaultModel));
       const issue = !loading && (!health || config === 'configInvalid' || config === 'configMismatch' || auth === 'authUnavailable' || denied);
       return h('section', { className: cx('dr-status', issue && 'is-error'), 'data-router-health': true },
         h('div', { className: 'dr-status-row' },
-          h('span', { className: 'dr-status-text', role: 'status' }, loading ? t('healthChecking') : !health ? t('serviceUnknown') : [t('serviceMounted'), t(config), t(auth)].join(' · ')),
+          h('span', { className: 'dr-status-text', role: 'status' }, loading ? t('healthChecking') : !health ? t('serviceUnknown') : [t('serviceMounted'), t(config)].join(' · ')),
           !editing && catalog ? h(Button, { label: t('healthRefresh'), variant: 'sm', disabled: loading, onClick: () => catalog.load() }) : null),
-        denied ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, t('defaultDenied')) : null,
-        health ? h('p', { className: 'dr-hint' }, t('nativeDefault') + ': ' + (health.nativeDefault ? routeLabel(health.nativeDefault, t) : t('nativeDefaultNone')) + ' · ' + t('nativeScope')) : null,
+        !loading && health ? h('p', { className: 'dr-hint' }, t(auth)) : null,
+        denied ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, t(pool ? 'poolDenied' : 'defaultDenied')) : null,
+        health ? h('p', { className: 'dr-hint' }, t('nativeDefault') + ': ' + (health.nativeDefault ? routeLabel(health.nativeDefault, t) : t('nativeDefaultNone')) + ' · ' + t(state.draft.pool ? 'poolNativeScope' : 'nativeScope')) : null,
         !editing && snapshot.failures.length ? h('p', { className: 'dr-hint' }, t('catalogPartial')) : null,
         !editing && snapshot.status === 'error' ? h('p', { className: 'dr-hint' }, t(snapshot.errorCode === 'catalog/timeout' ? 'catalogTimeout' : 'catalogFailed')) : null);
     }
@@ -1739,6 +2407,415 @@ window.__ModuleLoader__.load({
             onClick: () => { if (role.levels.length < MAX_LEVELS) changeLevels(items => items.push(blankLevel())); } }))),
         h('div', { className: 'dr-sec-actions' }, removeControl()));
     }
+    const poolKey = ({ editor, state }) => ({ token: editor.viewToken(), draft: state.draft });
+    const samePage = ({ editor, ui, view, state }, token) => ui.getSnapshot() === view && editor.draft === state.draft && editor.matchesView(token);
+    const modelLabel = row => row.provider + ' / ' + row.model;
+    const toggleItem = (list, key) => list.includes(key) ? list.filter(item => item !== key) : [...list, key];
+    function Choice({ label, checked, disabled, onChange, children }) {
+      return h('label', { className: 'dr-choice' }, h('input', { type: 'checkbox', checked, disabled, 'aria-label': label, onChange }),
+        h('span', null, label, children));
+    }
+    function PoolEntry(props) {
+      const { editor, state, ui, t, welcome } = props, { configSet } = state;
+      const anchor = poolKey(props), full = configSet.configs.length >= 32;
+      const open = () => {
+        if (full || !state.canManageConfigs || !samePage(props, anchor.token) || !editor.canManageConfigs()) return;
+        let name = t('poolName'), n = 2;
+        while (!editor.availableConfigName(name)) name = t('poolName') + ' ' + n++;
+        const ids = editor.checked.source?.ui ? [configSet.activeConfigId] : [];
+        ui.go('pool-create', { poolAction: { ...anchor, from: props.view.view === 'presets' ? 'presets' : 'main', ids, name, target: blankTarget(), additions: [], toggled: [] } });
+      };
+      return h('section', { className: 'dr-card dr-pool-entry', 'data-pool-entry': true },
+        h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, t('poolName')),
+          h(Button, { label: t('poolCreate'), variant: 'primary', iconName: 'plus', disabled: full || !state.canManageConfigs, onClick: open })),
+        h('p', { className: 'dr-hint' }, t(full ? 'poolPresetLimit' : welcome ? 'poolWelcome' : 'poolCreateHint')),
+        welcome ? h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => {
+          if (samePage(props, anchor.token)) ui.update({ legacy: anchor.token });
+        } }, t('poolUseClassic'), icon('chevron'))) : null);
+    }
+    // Both creation and regular editing stage a complete catalog identity first.
+    // No catalog refresh or stale picker callback can add a different effort.
+    function PoolPicker(props) {
+      const { t, editor, state, catalog, catalogState, targets, target, onStage, onAdd } = props;
+      const token = editor.viewToken();
+      const duplicate = targets.some(row => targetKey(row) === targetKey(target));
+      const permitted = !duplicate && targets.length < MAX_CAPABILITIES && targetComplete(target) && catalog?.withEffort(target, effortKey(target.effort), t);
+      const add = () => {
+        if (permitted && samePage(props, token) && catalog.getSnapshot() === catalogState && catalog.withEffort(target, effortKey(target.effort), t)) onAdd(targetOf(target));
+      };
+      return h('div', { className: 'dr-sec' },
+        h(TargetPicker, { ...props, staged: target, onStage: row => { if (row) onStage(row); } }),
+        duplicate ? h('p', { className: 'dr-hint dr-text-error', role: 'alert' }, t('poolDuplicate')) : null,
+        targets.length >= MAX_CAPABILITIES ? h('p', { className: 'dr-hint' }, t('poolTooMany')) : null,
+        h('div', { className: 'dr-sec-actions' }, h(Button, { label: t('poolAdd'), iconName: 'plus', disabled: fieldsDisabled(state) || !permitted, onClick: add })),
+        h(CatalogPanel, { catalog, state: catalogState, blocked: fieldsDisabled(state), t }));
+    }
+    function PoolCreatePage(props) {
+      const { editor, state, view, ui, t, catalog, catalogState } = props, { configSet: sets } = state;
+      const action = view.poolAction, { token, ids, name, additions, toggled } = action;
+      const writable = () => state.canManageConfigs && samePage(props, token) && editor.canManageConfigs();
+      const update = patch => { if (writable()) ui.update({ poolAction: { ...action, ...patch } }); };
+      let pool;
+      try { pool = configSchema.poolDraft(sets, ids); } catch { /* Show the limit, never truncate a merge. */ }
+      const current = configSchema.poolDraft(sets, [sets.activeConfigId]);
+      const previous = new Map(current.targets.filter(isEnabled).map(row => [targetKey(row), row]));
+      const copied = new Set(pool?.targets.map(targetKey));
+      const extras = additions.filter(row => !copied.has(targetKey(row)));
+      const changed = new Set(toggled);
+      if (pool) pool.targets = [...pool.targets, ...extras].map(row => changed.has(targetKey(row)) ? { ...row, enabled: !isEnabled(row) } : row);
+      const invalidAddition = extras.some(row => !catalog?.withEffort(row, effortKey(row.effort), t));
+      const targets = pool?.targets ?? [], enabled = new Set(targets.filter(isEnabled).map(targetKey));
+      const omitted = [...previous].filter(([key]) => !enabled.has(key));
+      const invalidName = !editor.availableConfigName(name), missing = sets.enabled && !enabled.size;
+      const allowed = !!pool && !invalidName && !missing && !invalidAddition && targets.length <= MAX_CAPABILITIES && state.canManageConfigs;
+      const create = async () => {
+        if (!allowed || !writable() || extras.length && catalog?.getSnapshot() !== catalogState) return;
+        if (await editor.createPool(name, pool, token) && ui.getSnapshot() === view) ui.go('main');
+      };
+      return h('div', { className: 'dr-page dr-pool', 'data-router-view': 'pool-create' },
+        h(SubHead, { title: t('poolCreate'), desc: t('poolPreviewHelp'), t, onBack: () => { if (ui.getSnapshot() === view) ui.go(action.from); } }),
+        h(SaveStatus, props),
+        h('section', { className: 'dr-card' },
+          h('label', { className: 'dr-field' }, h('span', null, t('poolNewName')),
+            h('input', { className: 'dr-input', 'aria-label': t('poolNewName'), value: name, disabled: !state.canManageConfigs, maxLength: 120,
+              'aria-invalid': invalidName, onChange: event => update({ name: event.target.value }) })),
+          invalidName ? h('p', { className: 'dr-hint dr-text-error' }, t('invalidConfigName')) : null,
+          editor.checked.source?.ui ? h('div', { className: 'dr-sec' },
+            h('h3', { className: 'dr-sec-title' }, t('poolSources')),
+            h('p', { className: 'dr-hint' }, t('poolSourcesHelp')),
+            sets.configs.map(preset => h(Choice, { key: preset.id, label: preset.name, checked: ids.includes(preset.id), disabled: !state.canManageConfigs,
+              onChange: () => update({ ids: toggleItem(ids, preset.id), toggled: [] }) },
+            ' · ', preset.id === sets.activeConfigId ? t('configActiveBadge') + ' · ' : '', modelUsage(preset).length + ' ' + t('modelsUnit')))) : null),
+        !pool || targets.length > MAX_CAPABILITIES ? h('p', { className: 'dr-banner dr-text-error', role: 'alert' }, t('poolTooMany')) :
+          h('section', { className: 'dr-card', 'data-pool-preview': true },
+            h('h3', { className: 'dr-sec-title' }, t('poolPreview'), ' · ', enabled.size + '/' + targets.length + ' ' + t('poolEnabled')),
+            h('p', { className: 'dr-hint' }, [t('preference_' + pool.preference), t(pool.experience ? 'poolExperienceOn' : 'poolExperienceOff'),
+              t('poolDays') + ': ' + pool.retentionDays, pool.instruction].filter(Boolean).join(' · ')),
+            ids.length ? h('p', { className: 'dr-hint' }, t('poolMergeHelp')) : null,
+            ids.length && targets.length ? h('p', { className: 'dr-hint dr-review' }, t('poolReviewScope')) : null,
+            targets.map(row => {
+              const key = targetKey(row), extra = !copied.has(key);
+              return h('div', { key, className: 'dr-level', 'data-pool-preview-target': key },
+                h('div', { className: 'dr-sec-head' },
+                  h(Choice, { label: routeLabel(row, t), checked: isEnabled(row), disabled: !state.canManageConfigs,
+                    onChange: () => update({ toggled: toggleItem(toggled, key) }) }),
+                  h('span', { className: cx('dr-tag', isEnabled(row) && !previous.has(key) && 'dr-tag-strong') },
+                    t(!isEnabled(row) ? 'poolExcluded' : previous.has(key) ? 'poolRetained' : 'poolNewTarget'))),
+                h(TargetHealth, { row, id: key, snapshot: catalogState, t }),
+                extra ? h('div', null, h(Button, { label: t('poolRemove'), variant: 'sm', disabled: !state.canManageConfigs,
+                  onClick: () => update({ additions: additions.filter(item => targetKey(item) !== key), toggled: toggled.filter(id => id !== key) }) })) : null);
+            }),
+            omitted.length ? h('p', { className: 'dr-hint' }, t('poolOmitted') + ': ' + omitted.map(([, row]) => routeLabel(row, t)).join(' · ')) : null,
+            !targets.length ? h('p', { className: 'dr-hint' }, t('poolEmpty')) : null,
+            h(PoolPicker, { ...props, target: action.target, targets, onStage: target => update({ target }),
+              onAdd: target => update({ additions: [...additions, target], target: blankTarget() }) })),
+        h('div', { className: 'dr-sec' },
+          h('p', { className: 'dr-hint' }, t(sets.enabled ? 'poolAfterOn' : 'poolAfterOff')),
+          invalidAddition ? h('p', { className: 'dr-hint dr-text-error' }, t('poolCatalogChanged')) : null,
+          missing ? h('p', { className: 'dr-hint dr-text-error' }, t('poolNeedsModel')) : null,
+          h('div', { className: 'dr-sec-actions' }, h(Button, { label: t('poolConfirmCreate'), variant: 'primary', disabled: !allowed, onClick: create }))));
+    }
+    const poolPreferences = ['balanced', 'quality', 'economy', 'custom'];
+    const poolBilling = ['unknown', 'api', 'subscription', 'free', 'local'];
+    const poolCosts = ['unknown', 'low', 'medium', 'high'];
+    function PoolSelect({ label, options, prefix, value, disabled, onChange, t }) {
+      return h('label', { className: 'dr-field' }, h('span', null, t(label)),
+        h('select', { className: 'dr-input', 'aria-label': t(label), value, disabled,
+          onChange: event => { if (!disabled && options.includes(event.target.value)) onChange(event.target.value); } },
+        options.map(option => h('option', { key: option, value: option }, t(prefix + option)))));
+    }
+    function PoolInput({ editor, state, t, ui, view, label, value, onChange, invalid, ...input }) {
+      const token = editor.viewToken();
+      const composing = value => { if (ui.getSnapshot() === view && editor.matchesView(token)) editor.setComposing(value); };
+      return h('label', { className: 'dr-field' }, h('span', null, t(label)),
+        h('input', { className: 'dr-input', 'aria-label': t(label), disabled: textFieldsDisabled(state), readOnly: state.saving,
+          'aria-invalid': !!invalid, value: value ?? '', ...input, onChange: event => onChange(event.target.value),
+          onCompositionStart: () => composing(true), onCompositionEnd: () => composing(false) }));
+    }
+    function PoolCosts({ editor, state, t, ui, view, row, change }) {
+      const disabled = fieldsDisabled(state), prices = row.pricing, shared = { editor, state, t, ui, view };
+      const update = (field, value) => change(item => { item[field] = value; });
+      return h('div', { className: 'dr-sec', 'data-pool-costs': targetKey(row) },
+        h('div', { className: 'dr-grid-2' },
+          h(PoolSelect, { label: 'poolBilling', options: poolBilling, prefix: 'billing_', value: row.billing ?? 'unknown', disabled, t, onChange: value => update('billing', value) }),
+          h(PoolSelect, { label: 'poolCost', options: poolCosts, prefix: 'cost_', value: row.cost ?? 'unknown', disabled, t, onChange: value => update('cost', value) })),
+        h(PoolInput, { ...shared, label: 'poolNote', maxLength: 500, value: row.note, invalid: row.note && !validText(row.note, 500), onChange: value => update('note', value) }),
+        h('div', { className: 'dr-sec-head' }, h('h4', { className: 'dr-sec-title' }, t('poolPrices')),
+          h(Button, { label: t(prices ? 'poolClearPrice' : 'poolAddPrice'), variant: 'sm', disabled,
+            onClick: () => change(item => { if (prices) delete item.pricing; else item.pricing = { currency: '', input: '', output: '' }; }) })),
+        h('p', { className: 'dr-hint' }, t('poolPriceHelp')),
+        prices ? h('div', { className: 'dr-grid-2' },
+          h(PoolInput, { ...shared, label: 'poolCurrency', maxLength: 3, value: prices.currency, invalid: !/^[A-Z]{3}$/.test(prices.currency),
+            onChange: value => change(item => { item.pricing.currency = value.toUpperCase(); }) }),
+          ['input', 'output', 'cacheRead', 'cacheWrite'].map(key => h(PoolInput, { ...shared, key, label: 'price_' + key, min: 0, type: 'number', step: 'any',
+            inputMode: 'decimal', value: prices[key], invalid: prices[key] !== undefined && !nonnegative(prices[key]), onChange: value => change(item => {
+              if (key.startsWith('cache') && value === '') delete item.pricing[key];
+              else item.pricing[key] = value === '' ? '' : Number(value);
+            }) }))) : null,
+        prices && !validPrices(prices) ? h('p', { className: 'dr-hint dr-text-error' }, t('poolPriceInvalid')) : null);
+    }
+    function PoolEffort(props) {
+      const { editor, state, ui, t, view, row, catalogState, enabledCount } = props;
+      const token = editor.viewToken(), key = targetKey(row), label = routeLabel(row, t), disabled = fieldsDisabled(state);
+      const current = () => !disabled && samePage(props, token);
+      const last = state.draft.enabled && isEnabled(row) && enabledCount === 1;
+      const change = update => {
+        if (current()) editor.edit(next => update(next.pool.targets.find(item => targetKey(item) === key)));
+      };
+      const confirm = view.action?.token === token && view.action.draft === state.draft && view.action.remove === key;
+      const expanded = view.poolDetail?.target === key && view.poolDetail.preset === state.configSet.activeConfigId && view.poolDetail.generation === editor.generation;
+      const invalid = row.pricing && !validPrices(row.pricing) || row.note && !validText(row.note, 500);
+      const remove = () => {
+        if (last || !current() || !confirm) return;
+        if (editor.edit(next => { next.pool.targets = next.pool.targets.filter(item => targetKey(item) !== key); })) ui.update({ action: undefined, poolDetail: undefined });
+      };
+      return h('div', { className: 'dr-level', 'data-pool-target': key },
+        h('div', { className: 'dr-head-top' },
+          h('span', { className: 'dr-switch-row' }, h(Switch, { checked: isEnabled(row), label: t('poolEnableTarget') + ' · ' + label, disabled: disabled || last,
+            onClick: () => { if (!last) change(item => { item.enabled = !isEnabled(item); }); } }),
+          h('strong', null, row.effort ?? t('noEffortLabel')), h('span', { className: 'dr-tag' }, t(isEnabled(row) ? 'poolEnabled' : 'poolExcluded'))),
+          h('div', { className: 'dr-sec-actions' },
+            h('button', { type: 'button', className: cx('dr-link', invalid && 'dr-text-error'), 'aria-expanded': expanded, 'aria-label': t('poolCostEdit') + ' · ' + label,
+              onClick: () => { if (ui.getSnapshot() === view && editor.matchesView(token, false)) ui.update({ action: undefined,
+                poolDetail: expanded ? undefined : { target: key, preset: state.configSet.activeConfigId, generation: editor.generation } }); } },
+            t('poolCostEdit'), icon('chevron')),
+            h(Button, { label: t('poolRemove'), ariaLabel: t('poolRemove') + ' · ' + label, variant: 'danger', disabled: !!(last || disabled || state.autosaveQueued || confirm),
+              onClick: () => { if (!last && current() && !state.autosaveQueued && !confirm) ui.update({ action: { ...poolKey(props), remove: key } }); } }))),
+        h('p', { className: 'dr-hint' }, [t('billing_' + (row.billing ?? 'unknown')), t('cost_' + (row.cost ?? 'unknown')),
+          row.pricing && validPrices(row.pricing) ? row.pricing.currency + ' · ' + t('price_input') + ' ' + row.pricing.input + ' / ' + t('price_output') + ' ' + row.pricing.output : '',
+          row.note].filter(Boolean).join(' · ')),
+        h(TargetHealth, { row, id: key, snapshot: catalogState, t }),
+        last ? h('p', { className: 'dr-hint' }, t('poolLast')) : null,
+        confirm ? h('div', { className: 'dr-confirm' }, h('span', { className: 'dr-confirm-text' }, t('poolRemoveWarn')),
+          h(Button, { label: t('confirmDeleteConfig'), variant: 'danger', disabled, onClick: remove }),
+          h(Button, { label: t('cancelDeleteConfig'), variant: 'sm', onClick: () => { if (current()) ui.update({ action: undefined }); } })) : null,
+        expanded ? h(PoolCosts, { editor, state, t, ui, view, row, change }) : null);
+    }
+    function PoolHome(props) {
+      const { state, editor, catalog, ui, view, t } = props, { pool } = state.draft, { targets } = pool;
+      const groups = groupModels(targets), enabledCount = targets.filter(isEnabled).length;
+      const notes = new Map(state.draft.capabilities.map(row => [modelKey(row), row]));
+      const anchor = poolKey(props), disabled = fieldsDisabled(state);
+      const writable = () => !disabled && samePage(props, anchor.token);
+      const patch = (key, value) => { if (writable()) editor.edit(next => { next.pool[key] = value; }); };
+      const days = pool.retentionDays ?? 90;
+      const staged = view.action?.token === anchor.token && view.action.draft === state.draft ? view.action.target : undefined;
+      const records = () => {
+        if (ui.getSnapshot() !== view || !confirmedPool(editor, anchor, false)) return;
+        ui.go('pool-history', { poolAction: anchor });
+        return ui.requestPool(editor, { action: 'summary' });
+      };
+      const capabilities = key => {
+        if (ui.getSnapshot() === view && editor.matchesView(anchor.token, false)) ui.go('capabilities', { capability: key });
+      };
+      const invalidNote = state.draft.capabilities.find(row => !validDescription(row.description));
+      return h('div', { className: 'dr-page dr-pool', 'data-pool-home': true },
+        h('section', { className: 'dr-card' },
+          h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, t('poolName')),
+            h('span', { className: 'dr-tag dr-tag-strong' }, groups.size + ' ' + t('models') + ' · ' + enabledCount + '/' + targets.length + ' ' + t('poolEnabled'))),
+          h('p', { className: 'dr-hint' }, t('poolHomeHelp')),
+          h(PoolSelect, { label: 'poolPreference', options: poolPreferences, prefix: 'preference_', value: pool.preference, disabled, t, onChange: value => patch('preference', value) }),
+          h(PoolInput, { editor, state, t, ui, view, label: 'poolInstruction', value: pool.instruction, maxLength: 500, placeholder: t('poolInstructionHint'),
+            invalid: pool.instruction && !validText(pool.instruction, 500), onChange: value => patch('instruction', value) }),
+          h('div', { className: 'dr-level' },
+            h('div', { className: 'dr-head-top' },
+              h('span', { className: 'dr-switch-row' }, t('poolExperience'), h(Switch, { checked: pool.experience, label: t('poolExperience'), disabled,
+                onClick: () => patch('experience', !pool.experience) })),
+              h(Button, { label: t('poolHistory'), variant: 'sm', disabled: !confirmedPool(editor, anchor, false), onClick: records })),
+            h('p', { className: 'dr-hint' }, t('poolExperienceHelp')),
+            h(PoolInput, { editor, state, t, ui, view, label: 'poolDays', type: 'number', inputMode: 'numeric', min: 1, max: 365, step: 1, invalid: !validDays(days), value: days,
+              onChange: value => patch('retentionDays', value === '' ? '' : Number(value)) }))),
+        h('section', { className: 'dr-card' },
+          h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, t('poolModels')),
+            h('div', { className: 'dr-sec-actions' }, h('button', { type: 'button', className: 'dr-link', onClick: () => capabilities(invalidNote && modelKey(invalidNote)) }, t('capabilities'), icon('chevron')),
+              h(Button, { label: t('poolDraft'), variant: 'sm', disabled: !enabledCount || !state.canManageConfigs, onClick: () => openDrafts(props) }))),
+          invalidNote ? h('p', { role: 'alert', className: 'dr-hint dr-text-error' }, modelLabel(invalidNote) + ' · ' + t('descriptionInvalid')) : null,
+          !enabledCount ? h('p', { className: 'dr-hint' }, t('poolNeedsModel')) : null,
+          h(PoolPicker, { ...props, target: staged ?? blankTarget(), targets, onStage: target => {
+            if (writable()) ui.update({ action: { ...anchor, target } });
+          }, onAdd: target => {
+            if (writable() && editor.edit(next => next.pool.targets.push(target))) ui.update({ action: undefined });
+          } })),
+        [...groups].map(([key, rows]) => {
+          const model = catalog?.find(rows[0].provider, rows[0].model), note = notes.get(key);
+          const details = [model?.contextWindow && t('poolContext') + ' ' + model.contextWindow,
+            model?.inputModalities?.map(item => t(item === 'text' ? 'poolText' : 'poolImage')).join(' / ')].filter(Boolean);
+          return h('section', { key, className: 'dr-card', 'data-pool-model': key },
+            h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, modelLabel(rows[0])),
+              h('button', { type: 'button', className: 'dr-link', 'aria-label': t('description') + ' · ' + modelLabel(rows[0]),
+                onClick: () => capabilities(key) }, t('description'), icon('chevron'))),
+            details.length ? h('p', { className: 'dr-hint' }, details.join(' · ')) : null,
+            note?.description ? h('p', { className: 'dr-hint' }, note.description) : null,
+            note?.generated ? h('p', { className: 'dr-hint' }, t('poolGenerated') + ': ' + note.generated) : null,
+            note && needsReview(note) ? h('p', { className: 'dr-hint dr-review' }, t('differentNotes')) : null,
+            rows.map(row => h(PoolEffort, { ...props, key: targetKey(row), row, enabledCount })));
+        }));
+    }
+    function openDrafts(props, key) {
+      const { editor, ui, state, view } = props, anchor = poolKey(props);
+      if (ui.getSnapshot() !== view || !confirmedPool(editor, anchor, true)) return;
+      const groups = groupModels(state.draft.pool.targets.filter(isEnabled));
+      if (!groups.size || key && !groups.has(key)) return;
+      const existing = new Set(state.draft.capabilities.filter(row => row.generated).map(modelKey));
+      // Selecting AI is never sticky. The user must pick an exact, enabled
+      // generator and issue a separate request every time they open this page.
+      const selected = key ? [key] : [...groups.keys()].filter(id => !existing.has(id));
+      ui.go('pool-drafts', { poolAction: { ...anchor, fromModel: key, selected, generator: '', mode: 'offline' } });
+    }
+    function PoolFeedback({ action, t }) {
+      if (action.busy) return h('div', { role: 'status', className: 'dr-sec' }, t('poolLoading'), h('progress', { 'aria-label': t('poolLoading') }));
+      return action.error ? h('p', { role: 'alert', className: 'dr-banner dr-text-error' }, t(action.error)) : null;
+    }
+    function DraftsPage(props) {
+      const { editor, state, ui, view, t, catalog, catalogState } = props, action = view.poolAction;
+      const { selected, mode, generator, busy, result } = action, { pool, capabilities } = state.draft;
+      const targets = pool.targets.filter(isEnabled), models = groupModels(targets);
+      const library = new Map(capabilities.map(row => [modelKey(row), row]));
+      const keys = new Set(selected), ai = mode === 'ai';
+      const generators = ai && catalogState.health?.authorization === 'allowlist' ? targets.filter(row =>
+        onAllowlist(catalogState.health, row) && catalog?.withEffort(row, effortKey(row.effort), t)) : [];
+      const chosen = generators.find(row => targetKey(row) === generator);
+      const scope = targets.filter(row => keys.has(modelKey(row)));
+      const overLimit = scope.length > MAX_DRAFT_TARGETS;
+      const ready = !busy && confirmedPool(editor, action, true);
+      const current = () => ready && ui.getSnapshot() === view && confirmedPool(editor, action, true);
+      const update = patch => { if (current()) ui.update({ poolAction: { ...action, ...patch, error: undefined } }); };
+      const canGenerate = ready && !result && !!scope.length && !overLimit && (!ai || !!chosen);
+      const generate = () => {
+        if (!canGenerate || !current() || ai && catalog.getSnapshot() !== catalogState) return;
+        return ui.requestPool(editor, { action: 'draft', language: t('draftLanguage'), targets: scope.map(targetOf), ...(ai ? { generator: targetOf(chosen) } : {}) });
+      };
+      const selectedRows = result?.drafts.filter(row => keys.has(modelKey(row))) ?? [];
+      const overflow = capabilities.length + selectedRows.filter(row => !library.has(modelKey(row))).length > MAX_CAPABILITIES;
+      const canAdopt = ready && !overflow && !!selectedRows.length && selectedRows.every(row => validText(row.generated, 1000));
+      const adopt = () => {
+        if (!canAdopt || !current()) return;
+        editor.edit(next => {
+          const notes = new Map(next.capabilities.map(row => [modelKey(row), row]));
+          for (const row of selectedRows) {
+            const saved = notes.get(modelKey(row));
+            if (saved) { saved.generated = row.generated; saved.basis = row.basis; }
+            else next.capabilities.push({ ...row, description: '' });
+          }
+        });
+        ui.go('capabilities', { capability: modelKey(selectedRows[0]) });
+      };
+      const select = key => update({ selected: toggleItem(selected, key) });
+      const reset = () => update({ result: undefined, generator: '', mode: 'offline' });
+      const back = () => {
+        if (ui.getSnapshot() !== view) return;
+        if (action.fromModel) ui.go('capabilities', { capability: action.fromModel }); else ui.go('main');
+      };
+      return h('div', { className: 'dr-page dr-pool', 'data-router-view': 'pool-drafts' },
+        h(SubHead, { title: t(result ? 'poolReview' : 'poolDraft'), desc: t('poolDraftHelp'), t, onBack: back }),
+        h(SaveStatus, props),
+        !result ? h('section', { className: 'dr-card' },
+          h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, t('poolDraftScope')),
+            h(Button, { label: t(selected.length === models.size ? 'poolDeselect' : 'poolSelectAll'), variant: 'sm', disabled: !ready,
+              onClick: () => update({ selected: selected.length === models.size ? [] : [...models.keys()] }) })),
+          [...models].map(([key, rows]) => h(Choice, { key, label: modelLabel(rows[0]), checked: keys.has(key), disabled: !ready, onChange: () => select(key) },
+            ' · ' + rows.map(row => row.effort ?? t('noEffortLabel')).join(' / '), library.get(key)?.generated ? ' · ' + t('poolGenerated') : '')),
+          overLimit ? h('p', { className: 'dr-hint dr-text-error' }, t('poolDraftLimit')) : null,
+          h(PoolSelect, { label: 'poolMethod', options: ['offline', 'ai'], prefix: 'method_', value: mode, disabled: !ready, t,
+            onChange: value => update({ mode: value, generator: '' }) }),
+          ai ? h('div', { className: 'dr-sec' },
+            h('p', { className: 'dr-hint dr-review' }, t('poolAIHint')),
+            !generators.length ? h('p', { className: 'dr-hint' }, t('poolNoGenerator')) : null,
+            h('label', { className: 'dr-field' }, h('span', null, t('poolGenerator')),
+              h('select', { className: 'dr-input', 'aria-label': t('poolGenerator'), disabled: !ready || !generators.length, value: chosen ? generator : '',
+                onChange: event => { if (catalog?.getSnapshot() === catalogState && generators.some(row => targetKey(row) === event.target.value)) update({ generator: event.target.value }); } },
+              h('option', { value: '', disabled: true }, t('chooseModelPlaceholder')),
+              generators.map(row => h('option', { key: targetKey(row), value: targetKey(row) }, routeLabel(row, t))))),
+            h(CatalogPanel, { catalog, state: catalogState, blocked: !ready, t })) : h('p', { className: 'dr-hint' }, t('poolOfflineHint')),
+          h('div', null, h(Button, { label: t(ai ? 'poolGenerateAI' : 'poolGenerate'), variant: 'primary', disabled: !canGenerate, onClick: generate }))) : null,
+        h(PoolFeedback, { action, t }),
+        result ? h('div', { className: 'dr-page' },
+          h('p', { className: 'dr-banner' }, t('poolAdoptHelp')),
+          result.drafts.map((row, index) => {
+            const key = modelKey(row), old = library.get(key), invalid = !validText(row.generated, 1000);
+            return h('section', { key, className: 'dr-card', 'data-pool-draft': key },
+              h(Choice, { label: modelLabel(row), checked: keys.has(key), disabled: !ready, onChange: () => select(key) }),
+              h('p', { className: 'dr-hint' }, t('description') + ': ' + (old?.description || t('emptyNote'))),
+              old?.generated ? h('p', { className: 'dr-hint' }, t('poolGenerated') + ': ' + old.generated) : null,
+              h('p', { className: 'dr-hint' }, t('poolBasis') + ': ' + row.basis),
+              h('label', { className: 'dr-field' }, h('span', null, t('poolPreviewNote')),
+                h('textarea', { className: 'dr-input dr-textarea', rows: 4, 'aria-label': t('poolPreviewNote') + ' · ' + modelLabel(row), maxLength: 1000,
+                  'aria-invalid': invalid, disabled: !ready, value: row.generated, onChange: event => {
+                    const drafts = result.drafts.slice(); drafts[index] = { ...row, generated: event.target.value }; update({ result: { drafts } });
+                  } })),
+              invalid ? h('p', { className: 'dr-hint dr-text-error' }, t('poolDraftInvalid')) : null);
+          }),
+          overflow ? h('p', { className: 'dr-hint dr-text-error' }, t('capabilityLimit')) : null,
+          h('div', { className: 'dr-sec-actions' }, h(Button, { label: t('poolAdopt'), variant: 'primary', disabled: !canAdopt, onClick: adopt }),
+            h(Button, { label: t('poolDiscard'), disabled: !ready, onClick: reset }))) : null);
+    }
+    function PoolHistory(props) {
+      const { editor, state, ui, view, t } = props, action = view.poolAction;
+      const { result, confirm, busy } = action;
+      const writable = !busy && !result?.experienceUnavailable && confirmedPool(editor, action, true);
+      const current = write => !busy && ui.getSnapshot() === view && confirmedPool(editor, action, write);
+      const invoke = request => { if (current(request.action !== 'summary')) return ui.requestPool(editor, request); };
+      const recordInfo = row => [row.projectRef && t('poolProject') + ': ' + row.projectRef, new Date(row.time).toLocaleString()].filter(Boolean).join(' · ');
+      const correction = row => {
+        if (row.disabled || !outcomes.slice(0, 4).includes(row.outcome)) return null;
+        const outcome = action.correction?.id === row.id ? action.correction.outcome : row.outcome;
+        const enabled = !confirm && writable;
+        return h('div', { className: 'dr-sec-actions' },
+          h(PoolSelect, { label: 'poolCorrect', t, options: outcomes.slice(0, 4), prefix: 'outcome_', disabled: !enabled, value: outcome,
+            onChange: outcome => { if (enabled && current(true)) ui.update({ poolAction: { ...action, correction: { id: row.id, outcome } } }); } }),
+          h(Button, { label: t('poolSaveCorrection'), variant: 'sm', disabled: !enabled || outcome === row.outcome,
+            onClick: () => { if (enabled && outcome !== row.outcome) return invoke({ action: 'correct', id: row.id, outcome }); } }));
+      };
+      const control = (kind, row) => {
+        const label = t('record_' + kind), request = row ? { action: kind, id: row.id } : { action: kind };
+        const identity = stable(request);
+        if (confirm === identity) return h('div', { className: 'dr-confirm' },
+          h('span', { className: 'dr-confirm-text' }, t('recordWarn_' + kind)),
+          h(Button, { label: t('recordConfirm_' + kind), variant: 'danger', disabled: !writable, onClick: () => { if (writable) return invoke(request); } }),
+          h(Button, { label: t('cancelDeleteConfig'), variant: 'sm', onClick: () => { if (current(false)) ui.update({ poolAction: { ...action, confirm: undefined } }); } }));
+        return h(Button, { label, ariaLabel: row ? label + ' · ' + routeLabel(row, t) + ' · ' + recordInfo(row) : label,
+          variant: kind === 'disable' ? 'sm' : 'danger', disabled: !!confirm || !writable, onClick: () => {
+            if (!confirm && writable && current(true)) ui.update({ poolAction: { ...action, confirm: identity } });
+          } });
+      };
+      return h('div', { className: 'dr-page dr-pool', 'data-router-view': 'pool-history' },
+        h(SubHead, { title: t('poolHistory'), desc: t('poolHistoryHelp'), t, onBack: () => { if (ui.getSnapshot() === view) ui.go('main'); } }),
+        h(SaveStatus, props),
+        h('div', { className: 'dr-head-top' },
+          h('span', { className: 'dr-tag' }, t(state.draft.pool.experience ? 'poolExperienceOn' : 'poolExperienceOff')),
+          h(Button, { label: t('poolHistoryRefresh'), variant: 'sm', disabled: !!busy, onClick: () => invoke({ action: 'summary' }) })),
+        h(PoolFeedback, { action, t }),
+        result ? h('section', { className: 'dr-card', 'data-pool-suggestions': true },
+          h('h3', { className: 'dr-sec-title' }, t('poolSuggestions')),
+          h('p', { className: 'dr-hint' }, t('poolSuggestionsHelp')),
+          result.suggestions.length ? result.suggestions.map((item, index) => h('div', { className: 'dr-level', key: index },
+            h('strong', null, routeLabel(item, t)), h('p', { className: 'dr-hint' }, t('suggest_' + item.kind),
+              item.count === undefined ? '' : ' · ' + t('poolSamples') + ': ' + item.count))) : h('p', { className: 'dr-hint' }, t('poolNoSuggestions'))) : null,
+        !result ? null : result.experienceUnavailable ? h('p', { className: 'dr-banner', role: 'alert' }, t('poolSummaryFailed')) :
+          h('section', { className: 'dr-sec' },
+            h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, t('poolRecords') + ' · ' + result.records.length), result.records.length ? control('clear') : null),
+            action.completed !== 'summary' ? h('p', { className: 'dr-hint', role: 'status' }, t('poolRecordsUpdated')) : null,
+            !result.records.length ? h('p', { className: 'dr-hint' }, t('poolNoRecords')) : null,
+            result.records.map(row => {
+              const usage = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'].filter(field => row.usage?.[field] !== undefined);
+              return h('div', { className: 'dr-card', key: row.id, 'data-pool-record': row.id },
+                h('div', { className: 'dr-head-top' }, h('strong', null, routeLabel(row, t)), h('span', { className: 'dr-tag' }, t('outcome_' + row.outcome))),
+                h('p', { className: 'dr-hint' }, [recordInfo(row), ...row.tags].join(' · ')),
+                row.lesson ? h('p', { className: 'dr-source' }, row.lesson) : null,
+                h('p', { className: 'dr-hint' }, [row.usage?.partial && t('poolUsagePartial'), ...usage.map(field => t(field) + ': ' + row.usage[field]),
+                  row.estimatedCost ? t('poolEstimate') + ': ' + row.estimatedCost.amount + ' ' + row.estimatedCost.currency : t('poolNoEstimate')].filter(Boolean).join(' · ')),
+                row.correctedByOwner ? h('p', { className: 'dr-hint' }, t('poolCorrected')) : null,
+                row.disabled ? h('div', null, h('span', { className: 'dr-tag' }, t('poolRecordDisabled'))) : null,
+                h('details', { onToggle: event => {
+                  if (event.currentTarget.open || !current(false)) return;
+                  const confirming = ['remove', 'disable'].some(kind => confirm === stable({ action: kind, id: row.id }));
+                  if (confirming || action.correction?.id === row.id) ui.update({ poolAction: { ...action,
+                    ...(confirming ? { confirm: undefined } : {}), ...(action.correction?.id === row.id ? { correction: undefined } : {}) } });
+                } }, h('summary', { 'aria-label': [t('poolRecordManage'), routeLabel(row, t), recordInfo(row)].join(' · ') }, t('poolRecordManage')),
+                  h('div', { className: 'dr-sec' }, correction(row),
+                    h('div', { className: 'dr-sec-actions' }, row.disabled ? null : control('disable', row), control('remove', row)))));
+            })));
+    }
     function MainPage(props) {
       const { editor, catalog, catalogState, ui, t, state, view } = props;
       const viewToken = editor.viewToken(), disabled = fieldsDisabled(state), configSet = state.configSet;
@@ -1747,7 +2824,11 @@ window.__ModuleLoader__.load({
         if (!current()) return;
         Promise.resolve(editor.switchConfig(id)).then(done => { if (done && ui.getSnapshot() === view) ui.go('main'); });
       };
-      const toggle = () => { if (current()) editor.edit(next => { next.enabled = !next.enabled; }); };
+      const pool = state.draft.pool;
+      const welcome = !pool && view.legacy !== viewToken && configSet.configs.length === 1 && !state.dirty && !state.draft.defaultModel && !state.draft.manualModels?.length && !state.draft.roles?.length;
+      const classic = !state.invalidSource && !pool;
+      const toggleDisabled = disabled || welcome || !!pool && !state.draft.enabled && !pool.targets.some(isEnabled);
+      const toggle = () => { if (!toggleDisabled && current() && editor.draft === state.draft) editor.edit(next => { next.enabled = !next.enabled; }); };
       const clearDefault = () => {
         if (current() && editor.draft === state.draft && !editor.draft.enabled) editor.edit(next => { delete next.defaultModel; });
       };
@@ -1757,12 +2838,13 @@ window.__ModuleLoader__.load({
         h('header', { className: 'dr-head' },
           h('div', { className: 'dr-head-top' },
             h('h2', { className: 'dr-title' }, t('title')),
-            h('span', { className: 'dr-switch-row' }, t('enabled'), h(Switch, { checked: !!state.draft.enabled, label: t('enabled'), disabled, onClick: toggle }))),
+            h('span', { className: 'dr-switch-row' }, t('enabled'), h(Switch, { checked: !!state.draft.enabled, label: t('enabled'), disabled: toggleDisabled, onClick: toggle }))),
           h('p', { className: 'dr-desc' }, t('workspaceIntro'))),
         h(SaveStatus, { editor, state, t }),
+        !state.invalidSource && welcome ? h(PoolEntry, { ...props, welcome }) : null,
         h(HealthPanel, { catalog, snapshot: catalogState, state, t }),
         state.status === 'ready' && !state.invalidSource && !state.dirty && !state.receiptUnverified && !state.connectionReset && !state.draft.enabled && catalogState.health?.enabled === false ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
-        state.invalidSource ? null : h('section', { className: 'dr-sec' },
+        state.invalidSource || welcome && !editor.checked.source?.ui ? null : h('section', { className: 'dr-sec' },
           h('div', { className: 'dr-preset-select' },
             h('h3', { className: 'dr-sec-title' }, t('activeConfig')),
             h('div', { className: 'dr-chips' }, configSet.configs.map(row => h('button', { key: row.id, type: 'button', className: cx('dr-chip', row.id === configSet.activeConfigId && 'on'), 'aria-pressed': row.id === configSet.activeConfigId,
@@ -1770,15 +2852,18 @@ window.__ModuleLoader__.load({
               onClick: () => { if (row.id !== configSet.activeConfigId) switchTo(row.id); } }, row.name))),
             h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('presets') }, t('managePresetOps'))),
           h('p', { className: 'dr-hint' }, t('configSwitchHelp'))),
-        state.invalidSource ? null : h('section', { className: 'dr-card', 'data-default-model': true },
+        classic && !welcome ? h(PoolEntry, props) : null,
+        pool && !state.invalidSource ? h(PoolHome, props) : null,
+        !classic ? null : h('div', { className: 'dr-page', hidden: welcome, 'data-classic-editor': true },
+        h('section', { className: 'dr-card', 'data-default-model': true },
           h('div', { className: 'dr-sec-head' },
             h('h3', { className: 'dr-sec-title' }, t('defaultModel')),
             !state.draft.enabled && state.draft.defaultModel ? h(Button, { label: t('clearDefault'), variant: 'sm', disabled, onClick: clearDefault }) : null),
           h('p', { className: 'dr-hint' }, t('defaultHelp')),
           h(TargetPicker, { ...props, slot: 'defaultModel', error: state.draft.enabled && !targetComplete(state.draft.defaultModel) }),
           h(CatalogPanel, { catalog, state: catalogState, blocked: disabled, t })),
-        state.invalidSource ? null : h(RoleMatrix, { editor, ui, state, t }),
-        state.invalidSource ? null : h('div', { className: 'dr-grid-2' },
+        h(RoleMatrix, { editor, ui, state, t }),
+        h('div', { className: 'dr-grid-2' },
           h('section', { className: 'dr-card' }, h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('usage') }, t('modelUsage'), icon('chevron'))),
             h('p', { className: 'dr-hint' }, t('usageIntro'))),
           h('section', { className: 'dr-card' }, h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => {
@@ -1786,11 +2871,11 @@ window.__ModuleLoader__.load({
           } }, t('capabilities'), icon('chevron'))),
             h('p', { className: 'dr-hint' }, t('capabilitiesIntro')),
             invalidNote ? h('p', { className: 'dr-hint dr-text-error' }, invalidNote.provider + ' / ' + invalidNote.model + ' · ' + t('descriptionInvalid')) : null,
-            conflicts ? h('p', { className: 'dr-hint dr-review' }, t('needsReview') + ': ' + conflicts) : null)),
+            conflicts ? h('p', { className: 'dr-hint dr-review' }, t('needsReview') + ': ' + conflicts) : null))),
         h('footer', { className: 'dr-footer' },
           h('div', null, h('button', { type: 'button', className: 'dr-link', onClick: () => ui.go('advanced') }, t('advancedLink'), icon('chevron'))),
           h('p', { className: 'dr-hint' }, t('routingScope')),
-          h('p', { className: 'dr-hint' }, t('sessionToolHint')),
+          !pool ? h('p', { className: 'dr-hint' }, t('sessionToolHint')) : null,
           h('p', { className: 'dr-hint' }, t('authority')),
           h('p', { className: 'dr-hint' }, t('executionEvidence'))));
     }
@@ -1858,7 +2943,8 @@ window.__ModuleLoader__.load({
             manual ? h(Button, { label: t('remove'), ariaLabel: t('remove') + ' · ' + routeLabel(target, t), variant: 'danger', disabled: disabled || !!action,
               onClick: () => { if (!action) begin('remove', key); } }) : null))));
     }
-    function CapabilitiesPage({ editor, catalog, catalogState, ui, state, view, t }) {
+    function CapabilitiesPage(props) {
+      const { editor, catalog, catalogState, ui, state, view, t } = props;
       const token = editor.viewToken(), draft = state.draft, library = draft.capabilities ?? [];
       const models = new Map(), usage = new Map();
       const add = row => {
@@ -1894,7 +2980,7 @@ window.__ModuleLoader__.load({
           const index = rows.findIndex(row => modelKey(row) === key);
           if (index < 0) {
             if (text && rows.length < MAX_CAPABILITIES) rows.push({ ...target, description: text });
-          } else if (text === '' && rows[index].sources === undefined && !editor.configSet.capabilities?.some(row => modelKey(row) === key)) {
+          } else if (text === '' && rows[index].sources === undefined && !rows[index].generated && !editor.configSet.capabilities?.some(row => modelKey(row) === key)) {
             // Undo a draft-only note without deleting a saved or archived row.
             rows.splice(index, 1);
           } else rows[index].description = text;
@@ -1903,6 +2989,8 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dr-page', 'data-router-view': 'capabilities' },
         h(SubHead, { title: t('capabilities'), desc: t('capabilitiesIntro'), t, onBack: () => ui.go('main') }),
         h(SaveStatus, { editor, state, t }),
+        draft.pool?.targets.some(row => isEnabled(row) && modelKey(row) === key) ? h('div', { className: 'dr-sec-actions' },
+          h(Button, { label: t('poolDraft'), variant: 'sm', disabled: !state.canManageConfigs, onClick: () => openDrafts(props, key) })) : null,
         invalidNotes.length ? h('div', { role: 'alert', className: 'dr-banner', 'data-invalid-notes': true },
           h('p', { className: 'dr-hint dr-text-error' }, t('fixNote')),
           h('div', { className: 'dr-sec-actions' }, invalidNotes.map(row => h('button', { key: modelKey(row), type: 'button', className: 'dr-link',
@@ -1924,6 +3012,16 @@ window.__ModuleLoader__.load({
               onCompositionStart: () => { if (writable()) editor.setComposing(true); }, onCompositionEnd: () => { if (writable()) editor.setComposing(false); } })),
           atLimit ? h('p', { role: 'status', className: 'dr-hint dr-review' }, t('capabilityLimit')) :
             h('p', { className: cx('dr-hint', invalid && 'dr-text-error') }, t(invalid ? 'descriptionInvalid' : 'descriptionHelp'), ' · ' + description.length + '/1000')) : null,
+        existing?.generated ? h('section', { className: 'dr-card', 'data-pool-generated': key },
+          h('div', { className: 'dr-sec-head' }, h('h3', { className: 'dr-sec-title' }, t('poolGenerated')),
+            h(Button, { label: t('poolRemoveGenerated'), variant: 'sm', disabled: !writable(), onClick: () => {
+              if (writable() && editor.draft === draft) editor.edit(next => {
+                const row = next.capabilities.find(item => modelKey(item) === key);
+                delete row.generated; delete row.basis;
+              });
+            } })),
+          h('p', { className: 'dr-source' }, existing.generated),
+          existing.basis ? h('p', { className: 'dr-hint' }, t('poolBasis') + ': ' + existing.basis) : null) : null,
         existing?.sources?.length ? h('section', { className: 'dr-card', 'data-archived-sources': true },
           h('h3', { className: 'dr-sec-title' }, t('archivedNotes')),
           h('p', { className: 'dr-hint' }, t('archiveHelp')),
@@ -1932,7 +3030,8 @@ window.__ModuleLoader__.load({
             h('p', { className: 'dr-row-meta' }, [source.presetName + ' (' + source.presetId + ')', source.name + ' (' + source.id + ')', source.effort ?? t('noEffortLabel')].join(' · ')),
             h('p', { className: 'dr-source' }, source.description || t('emptyNote'))))) : null);
     }
-    function PresetsPage({ editor, ui, t, state, view }) {
+    function PresetsPage(props) {
+      const { editor, ui, t, state, view } = props;
       const viewToken = editor.viewToken();
       const configSet = state.configSet;
       const canManage = state.canManageConfigs;
@@ -1953,7 +3052,7 @@ window.__ModuleLoader__.load({
       const remove = row => () => {
         if (fresh() && view.deletion === identity(row)) Promise.resolve(editor.deleteConfig(row.id, true)).then(act);
       };
-      const switchTo = id => () => { if (editor.matchesView(viewToken)) Promise.resolve(editor.switchConfig(id)).then(done => { if (done) ui.go('main'); }); };
+      const switchTo = id => () => { if (fresh()) Promise.resolve(editor.switchConfig(id)).then(done => { if (done && ui.getSnapshot() === view) ui.go('main'); }); };
       const beginRename = row => () => { if (fresh()) ui.update({ renameId: row.id, renameName: row.name, deletion: undefined }); };
       const rows = configSet.configs.map(row => {
         const active = row.id === configSet.activeConfigId;
@@ -1989,22 +3088,23 @@ window.__ModuleLoader__.load({
         return h('div', { key: row.id, className: 'dr-preset-row', 'data-preset-row': row.id },
           h('div', { className: 'dr-preset-info' },
             h('span', { className: 'dr-preset-name' }, row.name, active ? h('span', { className: 'dr-tag dr-tag-strong' }, t('configActiveBadge')) : null),
-            h('span', { className: 'dr-preset-meta' }, modelUsage(row).length + ' ' + t('modelsUnit') + ' · ' + (defaultName ? t('defaultBadge') + ' ' + defaultName : t('noDefault')))),
+            h('span', { className: 'dr-preset-meta' }, modelUsage(row).length + ' ' + t('modelsUnit') + ' · ' + (row.pool ? t('poolName') : defaultName ? t('defaultBadge') + ' ' + defaultName : t('noDefault')))),
           actions);
       });
       return h('div', { className: 'dr-page', 'data-router-view': 'presets', 'data-config-sets': true },
         h(SubHead, { title: t('managePresetOps'), desc: t('configSetsHelp'), t, onBack: () => ui.go('main') }),
         h(SaveStatus, { editor, state, t }),
         canManage ? null : h('p', { role: 'status', className: 'dr-banner' }, t('configSetProtected')),
+        h(PoolEntry, props),
         h('section', { className: 'dr-card' },
           h('h3', { className: 'dr-sec-title' }, t('configName')),
           h('div', { className: 'dr-create' },
             h('input', { className: 'dr-input', 'aria-label': t('configName'), placeholder: t('configNameHint'), value: name, maxLength: 120, disabled: !canManage,
               onCompositionStart: () => { if (editor.matchesView(viewToken)) editor.setComposing(true); }, onCompositionEnd: () => { if (editor.matchesView(viewToken)) editor.setComposing(false); },
               onChange: event => ui.update({ newName: event.target.value }) }),
-            h(Button, { label: t('newConfig'), disabled: !createReady, onClick: create(false) }),
+            h(Button, { label: t(activeRow.pool ? 'poolNewClassic' : 'newConfig'), disabled: !createReady || !!activeRow.pool && configSet.enabled, onClick: create(false) }),
             h(Button, { label: t('copyConfig'), disabled: !createReady, onClick: create(true) })),
-          h('p', { className: 'dr-hint' }, t('configSetLimit')),
+          h('p', { className: 'dr-hint' }, t(activeRow.pool ? 'poolCopyHelp' : 'configSetLimit')),
           name && !editor.availableConfigName(name) ? h('p', { role: 'status', className: 'dr-hint' }, t('invalidConfigName')) : null),
         h('div', { className: 'dr-list' }, rows));
     }
@@ -2029,22 +3129,190 @@ window.__ModuleLoader__.load({
       const catalogState = React.useSyncExternalStore(catalog?.subscribe ?? noopSubscribe, catalog?.getSnapshot ?? (() => emptyCatalog), catalog?.getSnapshot ?? (() => emptyCatalog));
       const root = React.useRef(null);
       React.useEffect(() => { if (view.role?.focusIndex === undefined) root.current?.scrollIntoView?.({ block: 'start' }); }, [view.view]);
+      React.useEffect(() => () => { if (ui.getSnapshot().poolAction) ui.go('main'); }, [ui]);
       const shared = { editor, catalog, catalogState, ui, t, state, view };
+      const activeStage = view.poolAction?.token === editor.viewToken() && view.poolAction.draft === state.draft && !state.connectionReset;
       const role = view.view === 'role' && !state.invalidSource && view.role?.presetId === state.configSet.activeConfigId &&
         state.draft.roles?.find(item => item.id === view.role.id);
       const page = state.invalidSource ? h(MainPage, shared)
         : role ? h(RolePage, { ...shared, role })
-        : view.view === 'usage' ? h(UsagePage, shared)
+        : activeStage && view.view === 'pool-create' ? h(PoolCreatePage, shared)
+        : activeStage && view.view === 'pool-drafts' ? h(DraftsPage, shared)
+        : activeStage && view.view === 'pool-history' ? h(PoolHistory, shared)
+        : view.view === 'usage' && !state.draft.pool ? h(UsagePage, shared)
         : view.view === 'capabilities' ? h(CapabilitiesPage, shared)
         : view.view === 'presets' ? h(PresetsPage, shared)
         : view.view === 'advanced' ? h(AdvancedPage, shared)
         : h(MainPage, shared);
       return h('div', { className: 'dr-root', 'data-router-workspace': true, ref: root }, h('style', null, STYLE), page);
     }
+    const reviewText = value => String(value).replace(/[\u202a-\u202e\u2066-\u2069]/g, ch => '\\u' + ch.charCodeAt(0).toString(16));
+    function reviewMessage(result) {
+      if (result?.state === 'cancelled') return 'chatCancelled';
+      // The other owner tab may have submitted already. Do not assert a write
+      // or a non-write merely from the disappearance of an address.
+      if (result?.state === 'unavailable') return 'chatEnded';
+      if (result?.state === 'not-saved') {
+        if (result.code === 'CONFIG_BUSY') return 'saveBusy';
+        if (['CONFIG_ROUTE_UNAUTHORIZED', 'AUTHORIZATION_UNAVAILABLE', 'CONFIG_ROUTE_UNAVAILABLE', 'CONFIG_EFFORT_UNAVAILABLE'].includes(result.code)) return 'chatDenied';
+        return 'chatStale';
+      }
+      if (result?.state === 'saved') {
+        switch (result.routing?.state) {
+          case 'active': return 'chatLive';
+          case 'disabled': return 'chatDisabled';
+          case 'restricted': return 'chatRestricted';
+          default: return 'chatPending';
+        }
+      }
+      return 'chatUnknown';
+    }
+    function ReviewTimer({ deadline, t }) {
+      const [now, tick] = React.useState(Date.now);
+      React.useEffect(() => {
+        const timer = setInterval(() => tick(Date.now()), 1000);
+        return () => clearInterval(timer);
+      }, [deadline]);
+      const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
+      return h('span', { role: 'timer', className: 'dr-hint' }, t('chatRemaining') + ' ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'));
+    }
+    function ReviewDiff({ preview, t }) {
+      const { changes, target, migration } = preview, { routing, createPool } = changes;
+      const summary = item => reviewText(item.name) + ' (' + item.id + ') · ' + t(item.enabled ? 'chatOn' : 'chatOff');
+      const pool = createPool?.preset.pool ?? (routing?.after.mode === 'pool' ? routing.after : null);
+      const targets = (pool?.targets ?? routing?.after.targets ?? []).filter(row => row.enabled !== false);
+      const extra = Object.keys(changes).filter(key => key !== 'createPool' && key !== 'routing');
+      const grants = (preview.grants ?? []).map(item => {
+        // Creation and routing are shown in the title and before/after row.
+        if (item.kind === 'allow') return t('chatAllow') + ': ' + item.count;
+        if (item.kind === 'experience') return t('chatOptIn');
+        if (item.kind === 'retention') return t('chatExtend') + ': ' + item.before + ' → ' + item.after;
+      }).filter(Boolean);
+      return h('div', { className: 'dr-chat-body', tabIndex: 0, role: 'region', 'aria-label': t('chatDetails') },
+        h('strong', null, routing ? summary(routing.before) + ' → ' + summary(routing.after) : reviewText(target.name) + ' (' + target.id + ')'),
+        grants.length ? h('p', null, grants.join(' · ')) : null,
+        createPool ? h('p', { className: 'dr-hint' }, createPool.sourceIds.length ? t('chatKeep') + ': ' + createPool.sourceIds.join(', ') : t('chatBlank')) : null,
+        migration ? h('p', { className: 'dr-hint' }, t('chatMigrate') + ' · v' + migration.toSchemaVersion) : null,
+        pool || routing ? h('p', null, [t('chatEnabled') + ': ' + targets.length,
+          ...(pool ? [t('preference_' + pool.preference), t(pool.experience ? 'poolExperienceOn' : 'poolExperienceOff'),
+            ...(pool.experience ? [t('poolDays') + ': ' + pool.retentionDays] : [])] : [])].join(' · ')) : null,
+        pool?.instruction ? h('p', null, t('poolInstruction') + ': ', reviewText(pool.instruction)) : null,
+        extra.length ? h('p', null, t('chatMore') + ': ' + extra.join(', ')) : null,
+        h('details', { open: extra.length > 0 }, h('summary', null, t('chatDetails')),
+          h('pre', null, reviewText(JSON.stringify({ ...changes, ...(migration ? { migration } : {}) }, null, 2)))),
+        targets.length ? h('ul', null, targets.map(row => h('li', { key: targetKey(row) },
+          h('bdi', null, reviewText(row.provider + ' / ' + row.model + ' · ' + (row.effort ?? t('noEffortLabel'))))))) : null);
+    }
+
+    // A projection merely wakes the current session. Fetch the immutable
+    // form and its one-use key from the owner connection, never from chat text.
+    function ReviewDock({ ctx, t, sessionId, useProjection }) {
+      const address = useProjection('delegationRouterReview');
+      const [notice, setNotice] = React.useState(null);
+      const [retry, reload] = React.useReducer(n => n + 1, 0);
+      const [view, setView] = React.useState(null);
+      const request = React.useRef(null);
+      const callId = address?.callId, previewId = address?.previewId;
+      React.useEffect(() => {
+        if (!sessionId || !callId || !previewId) {
+          if (view?.data && !view.active.busy && view.active.key.sessionId === sessionId) {
+            setNotice({ sessionId, previewId: view.active.key.previewId, message: 'chatEnded' });
+          }
+          setView(null);
+          return;
+        }
+        const controller = new AbortController(), { signal } = controller;
+        const key = { sessionId, callId, previewId };
+        const active = request.current = { key, controller };
+        let timer;
+        setNotice(null);
+        async function read(attempt) {
+          try {
+            const result = await routerRemote(ctx).reviewSettings({ ...key, action: 'peek' }, signal);
+            if (signal.aborted) return;
+            if (result?.error?.code === 'gateway/forbidden' || result?.error?.code === 'remote-access/denied') return;
+            const data = result?.ok === true && result.value;
+            // A tool/call event can reach the page just before dispatch.
+            if (data?.state !== 'ready' || data.preview?.previewId !== previewId || !data.formKey ||
+                !Number.isSafeInteger(data.remainingMs) || data.remainingMs <= 0) throw Error();
+            setView({ active, data, deadline: Date.now() + data.remainingMs });
+            timer = setTimeout(() => {
+              if (!signal.aborted && !active.busy) {
+                active.busy = true;
+                setView(null);
+                setNotice({ sessionId, previewId, message: 'chatEnded' });
+              }
+            }, data.remainingMs);
+          } catch {
+            if (signal.aborted) return;
+            if (attempt < 4) timer = setTimeout(() => read(attempt + 1), 150 * 2 ** attempt);
+            else setView({ active, error: true });
+          }
+        }
+        void read(0);
+        return () => {
+          clearTimeout(timer); controller.abort();
+          if (request.current === active) request.current = null;
+        };
+      }, [ctx, sessionId, callId, previewId, retry]);
+      const submit = async action => {
+        const { active, data } = view;
+        if (active !== request.current || active.busy || active.key.previewId !== previewId || active.key.sessionId !== sessionId) return;
+        active.busy = true;
+        setView({ ...view, busy: true });
+        let message = 'chatUnknown';
+        try {
+          // Session projection may clear before this RPC returns. Do not
+          // cancel or replay an in-flight save on view changes.
+          const response = await routerRemote(ctx).reviewSettings({ ...active.key, action, formKey: data.formKey });
+          message = reviewMessage(response?.ok === true && response.value);
+        } catch { /* Unknown receipt: do not retry. */ }
+        if (!request.current || request.current === active) {
+          setView(null);
+          setNotice({ sessionId, previewId, message });
+        }
+      };
+      const current = view && view.active === request.current && view.active.key.sessionId === sessionId &&
+        view.active.key.callId === callId && view.active.key.previewId === previewId;
+      const note = notice?.sessionId === sessionId && (!previewId || previewId === notice.previewId) && notice.message;
+      if (!current && !note) return null;
+      const preview = current ? view.data?.preview : undefined;
+      const creating = preview?.changes.createPool, routing = preview?.changes.routing;
+      const activate = routing && routing.before.id !== routing.after.id;
+      const title = creating ? t(activate ? 'chatCreate' : 'chatCopy') : t('chatTitle');
+      return h('div', { className: 'dr-root dr-pool' }, h('style', null, STYLE),
+        h('section', { className: 'dr-card dr-chat-card dr-pool-entry', 'aria-label': t('chatTitle') },
+          note ? h('div', { className: 'dr-head-top' }, h('span', { role: 'status' }, t(note)),
+            h(Button, { variant: 'sm', label: t('chatDismiss'), onClick: () => setNotice(null) })) :
+          view.error ? h('div', { className: 'dr-head-top' }, h('span', { role: 'alert' }, t('chatUnavailable')),
+            h(Button, { variant: 'sm', label: t('chatReload'), onClick: reload })) :
+          h(React.Fragment, null,
+            h('div', { className: 'dr-head-top' }, h('strong', { role: 'status' }, title),
+              h('div', { className: 'dr-sec-actions' },
+                h(Button, { label: t('chatCancel'), disabled: view.busy, onClick: () => submit('cancel') }),
+                h(Button, { variant: 'primary', disabled: view.busy, label: t(view.busy ? 'saving' : activate ? 'chatActivate' : 'chatSave'), onClick: () => submit('save') }))),
+            h('div', { className: 'dr-head-top' }, h('span', { className: 'dr-hint' }, t('chatScope')),
+              view.busy ? h('progress', { 'aria-label': t('saving') }) : h(ReviewTimer, { deadline: view.deadline, t })),
+            h(ReviewDiff, { preview, t }))));
+    }
+
     function catalogRemoteDescriptors() {
+      const codec = (name, parse) => ({ mode: 'strict', typeSymbol: 'dsh-delegation-router#' + name, create: () => ({ parse }) });
       return [{ id: 'dsh-delegation-router#delegationRouter/modelCatalog', service: 'delegationRouter', namespace: 'delegationRouter', method: 'modelCatalog',
         invocation: { kind: 'direct' }, parameters: [], cancellation: { parameter: 'signal' },
-        result: { mode: 'strict', typeSymbol: 'dsh-delegation-router#ModelCatalog', create: () => ({ parse(value) { normalizeCatalog(value); return value; } }) } }];
+        result: codec('ModelCatalog', value => { normalizeCatalog(value); return value; }) },
+      { id: 'dsh-delegation-router#delegationRouter/poolData', service: 'delegationRouter', namespace: 'delegationRouter', method: 'poolData',
+        invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec('PoolDataRequest', checkPoolRequest) }],
+        cancellation: { parameter: 'signal' }, result: codec('PoolDataResult', normalizePoolResult) },
+      { id: 'dsh-delegation-router#delegationRouter/reviewSettings', service: 'delegationRouter', namespace: 'delegationRouter', method: 'reviewSettings',
+        invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec('ReviewSettingsRequest', value => {
+          if (!['peek','save','cancel'].includes(value?.action) || !value.sessionId || !value.callId || !value.previewId ||
+              (value.action !== 'peek' && !value.formKey)) throw Error('Invalid settings review');
+          return value;
+        }) }], cancellation: { parameter: 'signal' }, result: codec('ReviewSettingsResult', value => {
+          if (!['ready','unavailable','saved','cancelled','not-saved','unverified'].includes(value?.state)) throw Error('Invalid review result');
+          return value;
+        }) }];
     }
     function apply(ctx) {
       const t = ctx.locale.bind(NS);
@@ -2072,17 +3340,20 @@ window.__ModuleLoader__.load({
         window.addEventListener?.('beforeunload', warnUnsaved);
         return () => window.removeEventListener?.('beforeunload', warnUnsaved);
       }, 'delegation-router: unsaved changes warning');
-      ctx.effect(() => () => editor.dispose(), 'delegation-router: editor subscription');
+      ctx.effect(() => () => { ui.cancelPoolRequest(); editor.dispose(); }, 'delegation-router: editor subscription');
       ctx.effect(() => () => catalog.dispose(), 'delegation-router: native catalog subscriptions');
-      ctx.on('connection/reset', () => { editor.resetConnection(); catalog.resetConnection(); });
+      ctx.on('connection/reset', () => { if (ui.getSnapshot().poolAction) ui.go('main'); editor.resetConnection(); catalog.resetConnection(); });
       if (typeof ctx.remote.$mount !== 'function') void catalog.load();
       // The plugin rows keep a short pointer; all management lives in the settings section.
       for (const [name, key] of [['plugins.bundle.config', 'dsh-delegation-router'], ['plugins.row.config', 'dsh-delegation-router#delegation-router']]) {
         ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, key }, summary)), 'delegation-router: ' + name);
       }
+      ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock', id: 'delegation-router-review', order: 30,
+      }, props => typeof props.useProjection === 'function' ? h(ReviewDock, { ...props, ctx, t, key: props.sessionId }) : null)), 'delegation-router: owner settings review');
     }
     return { inject: ['slots', 'locale', 'configForms', 'remote', 'remote:settings', 'remote:models'], apply,
-      catalogRemoteDescriptors, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, effortKey,
+      catalogRemoteDescriptors, reviewMessage, RouterEditor, ModelCatalog, normalizeCatalog, modelKey, effortKey,
       emptyDraft, projectConfigSet, configSetFrom,
       normalizeAckUi, validDraft, RouterView, RouterSettings, RouterIcon, dictionaries: { zh, en } };
   }

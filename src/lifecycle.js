@@ -22,6 +22,13 @@ function childHeader(header,childId,pid) {
   if (!header || header.id!==childId || header.origin!=='subagent' || !identity(header.parentSession) || (pid!==undefined && header.parentSession!==pid)) fail('CHILD_SCOPE','Child Session does not belong to this parent');
   return header.parentSession;
 }
+// Only a bounded identifier may cross the observation boundary, never failure text or metadata.
+export const isTerminalErrorCode = code => typeof code==='string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code);
+export function isPersistedTerminal(value) {
+  if (value?.source!=='persisted-turn-end' || !Number.isSafeInteger(value.startSeq) || value.startSeq<0 ||
+      !Number.isSafeInteger(value.endSeq) || value.endSeq<=value.startSeq) return false;
+  return value.reason==='completed' ? value.errorCode===undefined : value.reason==='error' && isTerminalErrorCode(value.errorCode);
+}
 /** Use the host's live-or-persisted observation lease; never load/resume a child Agent. */
 export function createChildReaders({observeSession}) {
   async function withChild(childId,pid,signal,read) {
@@ -43,15 +50,20 @@ export function createChildReaders({observeSession}) {
     return routeEvidence(request?.data?.header?.config);
   });
   const readChildOwner=async childId=>withChild(childId,undefined,undefined,source=>source.header.parentSession);
-  const readCompletion=async (parent,childId,signal)=>withChild(childId,assertDecisionParent(parent),signal,source=>{
-    // A live snapshot or merely idle status is not proof an activation ended.
-    // The host synthesizes interrupted closers for crashed logs: only a real completed
-    // turn is admitted for manual recovery; all other outcomes remain fail-closed.
-    if (source.source!=='prepared' || source.persistedEventCount!==source.events.length || !Number.isSafeInteger(source.inheritedEventCount) || source.inheritedEventCount<0) fail('CHILD_NOT_SETTLED','A complete persisted child log without synthetic repairs is required');
-    const events=source.events.slice(source.inheritedEventCount);
-    const end=events.at(-1), start=events.findLast(event=>event.type==='turn/start');
-    if (!start || end?.type!=='turn/end' || start.data?.turn!==end.data?.turn || start.seq>=end.seq || end.data?.reason?.kind!=='completed') fail('CHILD_NOT_SETTLED','Persisted child does not end with an authoritative completed turn');
-    return Object.freeze({source:'persisted-turn-end',childId,parentId:source.header.parentSession,startSeq:start.seq,endSeq:end.seq,reason:end.data.reason.kind});
+  const readCompletion=async (parent,childId,signal,expectedErrorCode)=>withChild(childId,assertDecisionParent(parent),signal,source=>{
+    // Cold reads can synthesize interrupted closers. Never trust those or fall back to a previous turn.
+    const {events,inheritedEventCount}=source;
+    if (source.source!=='prepared' || !Array.isArray(events) || source.persistedEventCount!==events.length ||
+        !Number.isSafeInteger(inheritedEventCount) || inheritedEventCount<0 || inheritedEventCount>=events.length) fail('CHILD_NOT_SETTLED','A complete persisted child log without synthetic repairs is required');
+    const end=events.at(-1), start=events.slice(inheritedEventCount,-1).findLast(event=>event.type==='turn/start' || event.type==='turn/end');
+    if (start?.type!=='turn/start' || end?.type!=='turn/end' || !Number.isSafeInteger(start.data?.turn) ||
+        start.data.turn<0 || start.data.turn!==end.data?.turn) fail('CHILD_NOT_SETTLED','A closed final child-owned turn is required');
+    const reason=end.data.reason;
+    const evidence={source:'persisted-turn-end',childId,parentId:source.header.parentSession,startSeq:start.seq,endSeq:end.seq,
+      reason:reason?.kind,...(reason?.kind==='error'?{errorCode:own(reason.error,'code')}:{})};
+    if (!isPersistedTerminal(evidence) || evidence.errorCode!==expectedErrorCode) fail('CHILD_NOT_SETTLED',expectedErrorCode===undefined
+      ? 'Persisted child does not end with an authoritative completed turn' : 'Persisted child does not end with the expected error');
+    return Object.freeze(evidence);
   });
   return {readChildRoute,readChildOwner,readCompletion};
 }
@@ -111,6 +123,7 @@ export async function decisionSnapshot(parent,records,{limit=20,readChildRoute,r
     }
     const unknown=record.status==='unknown' || recovered.has(record.decisionId);
     const status=unknown ? 'unknown' : record.status==='intent' ? 'selected' : record.status==='accepted' && observed ? 'observed' : record.status;
+    const terminal=status==='settled' && isPersistedTerminal(record.settlement) ? record.settlement : null;
     const selected=routeEvidence(record);
     const firstRequestMatches=selected && observed
       ? selected.provider===observed.provider && selected.model===observed.model && selected.effort===observed.effort
@@ -120,6 +133,8 @@ export async function decisionSnapshot(parent,records,{limit=20,readChildRoute,r
       ...(record.entry ? {entry:record.entry,routingReason:record.routingReason} : {}),
       ...(record.roleId ? {roleId:record.roleId,level:record.level,routingReason:'role-level'} : {}),
       settled:!unknown && record.status==='settled',unknown,
+      ...(terminal?{terminalReason:terminal.reason}:{}),
+      ...(terminal?.reason==='error'?{errorCode:terminal.errorCode}:{}),
       ...(typeof record.candidateId==='string'?{candidateId:record.candidateId}:{}),
       ...(typeof record.childId==='string'?{childId:record.childId}:{}),
       ...(typeof record.time==='number' && Number.isFinite(record.time)?{time:record.time}:{})}));

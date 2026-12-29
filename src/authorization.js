@@ -5,6 +5,14 @@ function routeField(route, key) {
   return typeof value === 'string' && value && value.length <= 200 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value) ? value : null;
 }
 
+function effortField(source, key) {
+  const field = Object.getOwnPropertyDescriptor(source, key);
+  if (field?.value === null) return null;
+  const effort = routeField(source, key);
+  if (!effort || effort === 'default') fail('AUTHORIZATION_INVALID', 'Invalid model-selection effort constraint');
+  return effort;
+}
+
 function validatedRoutes(routes) {
   if (!Array.isArray(routes) || !routes.length) fail('AUTHORIZATION_INVALID', 'Native model-selection policy must contain exact routes');
   const seen = new Set();
@@ -16,7 +24,16 @@ function validatedRoutes(routes) {
     const key = provider + '\0' + model;
     if (seen.has(key)) fail('AUTHORIZATION_INVALID', 'Native model-selection policy repeats a route');
     seen.add(key);
-    return { provider, model };
+    const result = { provider, model };
+    // Stock DSH grants model pairs. Never widen an explicitly narrower grant
+    // to all efforts while projecting away unrelated private adapter fields.
+    if (Object.hasOwn(route, 'effort')) result.effort = effortField(route, 'effort');
+    if (Object.hasOwn(route, 'efforts')) {
+      const items = Object.getOwnPropertyDescriptor(route, 'efforts').value;
+      if (!Array.isArray(items) || items.length > 4096) fail('AUTHORIZATION_INVALID', 'Invalid model-selection effort list');
+      result.efforts = Array.from({length:items.length}, (_, index) => effortField(items, index));
+    }
+    return result;
   });
 }
 

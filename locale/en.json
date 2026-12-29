@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Delegation Router",
-    "description": "Choose a model and reasoning effort by role and difficulty, manually, or by preset default. Share model notes across presets. Settings are autosaved with catalog and authorization checks. Preview changes and verify the first child request."
+    "description": "Choose models and reasoning efforts from a smart pool or classic presets. Review capability drafts, local experience and read-only suggestions. Settings are autosaved with catalog and authorization checks."
   },
   "config": {
     "ui": "Delegation presets and shared model capabilities (canonical ui entry; host authorization still applies)",

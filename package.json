@@ -1,6 +1,6 @@
 {
   "name": "dsh-delegation-router",
-  "version": "0.20.0",
+  "version": "0.22.0",
   "private": true,
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "delegation",
     "model-routing"
   ],
-  "description": "Assign models and reasoning efforts directly by role and difficulty, share model notes across presets, and verify new text subagents’ first requests.",
+  "description": "Choose exact models for new text subagents from an authorized pool, with reviewable capability drafts, opt-in project experience and classic role presets.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -34,6 +34,7 @@
   "files": [
     "src/*.js",
     "examples/candidates.json",
+    "examples/pool.json",
     "locale",
     "assets",
     "cordis.patch.yml",
@@ -52,7 +53,8 @@
     "@deepseek-ai/schemastery": "^3.20.0",
     "@deepseek-ai/dsh-tools": ">=0.3.0-rc.2 <1.0.0-0",
     "@deepseek-ai/dsh-subagent": ">=0.3.0-rc.2 <1.0.0-0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.2 <1.0.0-0"
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.2 <1.0.0-0",
+    "zod": "^4.0.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cosmokit": {
@@ -71,6 +73,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "zod": {
       "optional": true
     }
   },

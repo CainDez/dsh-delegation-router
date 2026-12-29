@@ -87,7 +87,8 @@ test('actual browser module binds new locale, configuration namespace and keyed 
     { name: 'settings.section', id: 'delegation-router', order: 30 },
     { name: 'settings.section.icon', id: 'delegation-router' },
     { name: 'plugins.bundle.config', key: 'dsh-delegation-router' },
-    { name: 'plugins.row.config', key: 'dsh-delegation-router#delegation-router' }
+    { name: 'plugins.row.config', key: 'dsh-delegation-router#delegation-router' },
+    { name: 'conversation.input.dock', id: 'delegation-router-review', order: 30 }
   ]);
   h.dispose();
 });
@@ -101,11 +102,11 @@ test('browser saves the ui entry with a single revision-protected mutation', asy
   editor.dispose(); h.dispose();
 });
 
-test('Cordis service preserves five public tool names without registering a legacy policy', async () => {
+test('Cordis service preserves five classic tools and registers only two pool extensions', async () => {
   const h = host(); await h.service[Symbol.for('identity-test-init')]();
   assert.equal(h.services.get('delegationRouter'), h.service); assert.equal(h.services.has('subagentRouter'), false);
   assert.equal(h.ctx.projection,undefined);
-  assert.deepEqual([...h.tools.keys()].sort(), ['delegation_config', 'delegation_routes', 'routed_subagent', 'router_status', 'router_reconcile'].sort());
+  assert.deepEqual([...h.tools.keys()].sort(), ['delegation_config', 'delegation_routes', 'routed_subagent', 'router_status', 'router_reconcile', 'delegation_insights', 'delegation_feedback'].sort());
   assert.equal(h.service.configuration().policy.enabled, false); assert.equal(Object.hasOwn(h.service.configuration().policy,'teams'), false);
   assert.equal(h.service.manager.status().enabled, false); assert.equal(h.service.manager.journal, undefined);
   h.dispose();

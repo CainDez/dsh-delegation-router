@@ -1,7 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { registryModule } from './registry-fixture.js';
@@ -404,7 +404,8 @@ test('guard denial still completes and proves no dispatch; post-dispatch errors 
 test('disabled plugin hides delegation tools and opens no journal; status remains read-only', async () => {
   const h = makeHost();
   const disabled = new RouterService(h.ctx, {}); await disabled[init]();
-  assert.equal(h.definitions.size, 5);
+  assert.equal(h.definitions.size, 7);
+  assert.deepEqual(h.ctx.tools.getAll(h.parent).map(tool=>tool.name), ['delegation_config','router_status','router_reconcile']);
   assert.ok(h.ctx.tools.get('delegation_config',h.parent));
   assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
   assert.ok(h.ctx.tools.get('router_status',h.parent));
@@ -431,7 +432,9 @@ test('unsupported configuration shapes reject before initialization',async()=>{
 test('plugin registration is root-only, preserves deep-frozen parent, and uses native canonical outcome', async () => {
   const h = makeHost(); const service = new RouterService(h.ctx, h.config); await service[init]();
   assert.equal(h.services.get('delegationRouter'), service);
-  assert.deepEqual([...h.definitions.keys()], ['delegation_config', 'router_status', 'router_reconcile', 'delegation_routes', 'routed_subagent']);
+  const classic = ['delegation_config', 'router_status', 'router_reconcile', 'delegation_routes', 'routed_subagent'];
+  assert.deepEqual([...h.definitions.keys()], [...classic, 'delegation_insights', 'delegation_feedback']);
+  assert.deepEqual(h.ctx.tools.getAll(h.parent).map(tool=>tool.name), classic);
   const registration = h.definitions.get('routed_subagent');
   assert.equal(h.ctx.tools.get('routed_subagent',h.parent),registration.definition);
   const child = { id: 'child', session: { header: { parentSession: h.parent.id, origin: 'subagent' } } };
@@ -462,6 +465,35 @@ test('structured UI configuration mounts the same guarded router and preserves p
   assert.equal(Object.hasOwn(status,'teamRoutingAvailable'),false);
   assert.deepEqual(h.ctx.stages,[]);
   for(const dispose of h.effects)dispose();
+});
+
+test('post-save checks distinguish applied, restricted, pending, disabled and mismatched policy without model activity',async()=>{
+  const h=makeHost();
+  const service=new RouterService(h.ctx,h.config); await service[init]();
+  const permission=createAuthorizationReader(h.ctx);
+  const verify=ui=>service.verifyRouting(h.parent,ui,permission);
+  const original=structuredClone(h.config.ui), prev=verify(original);
+  assert.equal(prev.state,'active');assert.equal(prev.authorizedCount,1);assert.equal(prev.preflighted,false);
+  assert.equal(prev.activeRevision,prev.expectedRevision);assert.equal(prev.activeRevision,prev.configuredRevision);
+  h.config.ui={schemaVersion:8,enabled:true,activeConfigId:'new',configs:[{id:'new',name:'New',pool:{
+    preference:'balanced', targets:[{provider:'p',model:'m',effort:'high'},{provider:'q',model:'n',effort:null}]}}]};
+  service.manager.inFlight++;
+  const waiting=verify(h.config.ui);
+  assert.equal(waiting.state,'pending');assert.equal(waiting.activeRevision,prev.activeRevision);
+  assert.notEqual(waiting.activeRevision,waiting.configuredRevision);
+  service.manager.inFlight--;
+  const restricted=verify(h.config.ui);
+  assert.equal(restricted.state,'restricted');assert.equal(restricted.authorizedCount,1);
+  assert.equal(restricted.activeRevision,waiting.configuredRevision);
+  assert.equal(verify(original).state,'unverified');
+  h.services.set('subagentModelSelection',{allowedRoutes:()=>[{provider:'p',model:'m'},{provider:'q',model:'n'}]});
+  assert.equal(verify(h.config.ui).state,'active');
+  service.runtime.ledger.pause(h.parent.id);assert.equal(verify(h.config.ui).state,'restricted');
+  h.config.ui.enabled=false;
+  const off=verify(h.config.ui);assert.equal(off.state,'disabled');assert.equal(off.activeRevision,restricted.activeRevision);
+  assert.equal(h.ctx.tools.get('routed_subagent',h.parent),undefined);
+  assert.equal(h.ctx.metadataLookups,0); assert.deepEqual(h.ctx.preflights,[]);assert.deepEqual(h.ctx.stages,[]);
+  assert.deepEqual(service.runtime.journal.load(),[]);
 });
 
 test('volatile UI values remain editable while disabled and use pre-save validation before committing',async()=>{
@@ -662,6 +694,51 @@ test('status cards distinguish acceptance, observed request, and end even after 
   for(const limit of [0,101,1.2,'1'])await assert.rejects(status({limit}),{code:'INVALID_REQUEST'});
 });
 
+test('registered recovery tool verifies root and residency after observation before one redacted failure append',async()=>{
+  const h=makeHost(),base={decisionId:'prior',parentId:h.parent.id,candidateId:'legacy',kind:'subagent',provider:'p',model:'m',effort:'low'};
+  const initial=[{...base,status:'intent',time:1},{...base,status:'accepted',time:2,childId:'child'}];
+  await writeFile(h.config.auditFile,initial.map(r=>JSON.stringify(r)+'\n').join(''));
+  const service=new RouterService(h.ctx,h.config);await service[init]();
+  const tool=h.ctx.tools.get('router_reconcile',h.parent),args={child_id:'child',expected_error_code:'TRANSPORT'};
+  assert.equal(tool.parameters.properties.expected_error_code.type,'string');
+  const status=()=>h.ctx.tools.get('router_status',h.parent).execute({},h.exec);
+  let observations=0,afterRead=()=>{};
+  const events=[{seq:0,type:'turn/start',data:{turn:1}},{seq:1,type:'turn/end',data:{turn:1,reason:{kind:'error',error:{code:'TRANSPORT',message:'SECRET_MESSAGE'}}}}];
+  h.ctx.sessionQuery.observeSession=async id=>{
+    observations++;assert.equal(id,'child');afterRead();
+    return {source:'prepared',header:{id,origin:'subagent',parentSession:h.parent.id},inheritedEventCount:0,persistedEventCount:events.length,events,[Symbol.dispose](){}};
+  };
+  for(const invalid of [null,{},Object.create(args),{...args,force:true},{child_id:'child',get expected_error_code(){throw Error('getter');}},
+    ...[undefined,null,false,{},'','invalid code','A'.repeat(65)].map(expected_error_code=>({...args,expected_error_code}))]){
+    await assert.rejects(tool.execute(invalid,h.exec),{code:'INVALID_REQUEST'});
+  }
+  assert.equal(observations,0);
+  const registry=h.services.get('sessions'),lookup=h.ctx.agents.get;
+  h.sessions.clear();
+  await assert.rejects(tool.execute({child_id:'child'},h.exec),{code:'CHILD_NOT_SETTLED'});
+  await assert.rejects(tool.execute({...args,expected_error_code:'OTHER'},h.exec),{code:'CHILD_NOT_SETTLED'});
+  for(const race of ['session','agent','no-registry','parent','abort']){
+    const controller=new AbortController();
+    afterRead=()=>{
+      if(race==='session')h.sessions.set('child',{});
+      if(race==='agent')h.ctx.agents.get=id=>id==='child'?{}:lookup(id);
+      if(race==='no-registry')h.services.delete('sessions');
+      if(race==='parent')h.ctx.agents.get=()=>({...h.parent});
+      if(race==='abort')controller.abort();
+    };
+    await assert.rejects(tool.execute(args,{...h.exec,signal:controller.signal}),race==='abort'?{name:'AbortError'}:{code:race==='parent'?'HOST_EXECUTION_REQUIRED':'CHILD_NOT_SETTLED'});
+    h.ctx.agents.get=lookup;h.sessions.clear();h.services.set('sessions',registry);
+  }
+  afterRead=()=>{};
+  assert.deepEqual(service.runtime.journal.load(),initial);assert.deepEqual((await status()).health.blocked,['RECOVERY_REQUIRED']);
+  const result=await tool.execute(args,h.exec),state=await status(),rows=service.runtime.journal.load();
+  assert.deepEqual(result.settlement,{source:'persisted-turn-end',startSeq:0,endSeq:1,reason:'error',errorCode:'TRANSPORT'});
+  assert.equal(rows.length,3);assert.deepEqual(rows[2].settlement,result.settlement);
+  assert.deepEqual(state.health.blocked,[]);assert.equal(state.switchingBlocked,false);assert.equal(state.routedSubagentAvailable,true);
+  assert.equal(state.decisions[0].terminalReason,'error');assert.equal(state.decisions[0].errorCode,'TRANSPORT');
+  assert.doesNotMatch(JSON.stringify([state,result,rows]),/SECRET_MESSAGE/);assert.deepEqual(h.ctx.stages,[]);
+});
+
 test('discovery rejects unexpected arguments, nonlive roots and cancellation without preparing a route',async()=>{
   const h=makeHost(),service=new RouterService(h.ctx,h.config);await service[init]();
   const definition=h.definitions.get('delegation_routes').definition;
@@ -776,4 +853,187 @@ test('null candidate cannot silently inherit parent effort on the same native ro
   assert.equal(h.ctx.stages.includes('dispatch'),false);
   assert.deepEqual(service.runtime.journal.load().map(row=>row.status),when==='initial'?[]:['intent','rejected']);
  }
+});
+
+const poolLow = {provider:'p',model:'m',effort:'low'};
+const poolHigh = {...poolLow,effort:'high'};
+async function poolHost(experience = true) {
+  const h = makeHost(), dir = path.join(directory, 'profile-' + sequence);
+  const state = {cwd:dir, remote:undefined, auth:[{provider:'p',model:'m'}], revision:1, reads:0, approvals:0};
+  const pool = {experience, preference:'economy',targets:[
+    {...poolLow,billing:'api',pricing:{currency:'USD',input:1,output:2}},poolHigh,
+    {...poolLow,model:'off',enabled:false,note:'Excluded'}, {...poolLow,provider:'other',note:'Forbidden'}
+  ]};
+  h.config.ui = {schemaVersion:8,enabled:true,activeConfigId:'pool',configs:[{id:'pool',name:'Work',pool},
+    {id:'classic',name:'Classic',defaultModel:poolLow}],capabilities:[{provider:'p',model:'m',description:'Local note',generated:'Metadata',basis:'Evidence'}]};
+  h.ctx.fiber={entry:{options:{id:'router'}}};
+  h.services.set('workingDirectory',{get:()=>state.cwd,host:()=>state.remote});
+  h.services.set('profileContext',{dir});
+  h.services.set('approval',{request(){state.approvals++;assert.fail('No per-creation approval');}});
+  h.services.set('subagentModelSelection',{allowedRoutes:()=>state.auth});
+  h.services.set('settings',{describe:()=>[{ns:'router',applies:'live',revision:state.revision,value:{ui:h.config.ui}}]});
+  const service = new RouterService(h.ctx,h.config);await service[init]();
+  service.catalogRequests = new Set();
+  service.catalogRemoteError = class extends Error { constructor(code,message,data) {super(message);this.code=code;this.data=data;} };
+  const owner = async args => {
+    h.ctx.invocation={peer:{principal:{kind:'owner'}}};
+    try {return await service.poolData({activeConfigId:'pool',revision:state.revision,...args});}
+    finally {h.ctx.invocation=undefined;}
+  };
+  const tool = (name, args={}, exec=h.exec) => h.definitions.get(name).definition.execute(args, exec);
+  const start = async () => {
+    const {policy_revision} = await tool('delegation_routes');
+    return tool('routed_subagent',{...request,target:poolLow,policy_revision});
+  };
+  const end = async () => {
+    await h.handlers.get('subagent/end')({id:'child',runId:'epoch',local:true});
+    const events = [
+      ['turn/start',{turn:1}], ['step/start',{turn:1,step:0}],
+      ['request/header',{reason:'initial',header:{config:{provider:'p',model:'m',reasoningEffort:'low'}}}],
+      ['assistant/message',{turn:1,step:0,message:{source:{kind:'model',provider:'p',model:'m'}},usage:{inputTokens:20,outputTokens:10}}],
+      ['step/end',{turn:1,step:0}], ['turn/end',{turn:1,reason:{kind:'completed'}}]
+    ].map(([type,data],seq)=>({type,data,seq}));
+    const previous = h.ctx.sessionQuery.observeSession;
+    h.ctx.sessionQuery.observeSession = async id => {
+      if (id !== 'child') return previous(id);
+      state.reads++; await state.duringRead?.();
+      return {source:'prepared',header:{id,origin:'subagent',parentSession:'parent'},inheritedEventCount:0,
+        persistedEventCount:events.length,events,[Symbol.dispose](){}};
+    };
+    return events;
+  };
+  return {...h, service, state, pool, dir, tool, start, end, owner};
+}
+
+test('pool admission changes live, never requests creation approval, and never exposes owner suggestions to the Agent', async () => {
+  const h=await poolHost(false), {ctx,tool,parent,service}=h;
+  const admitted = () => ctx.tools.getAll(parent).map(row=>row.name).filter(name=>['delegation_insights','delegation_feedback'].includes(name));
+  assert.deepEqual(admitted(),['delegation_insights']);
+  const args={decision_id:'other',outcome:'first_pass',tags:['review']};
+  await assert.rejects(tool('delegation_feedback',args),{code:'POOL_UNAVAILABLE'});
+  h.pool.experience=true;
+  assert.deepEqual(admitted(),['delegation_insights','delegation_feedback']);
+  const listing=await tool('delegation_routes'), insight=await tool('delegation_insights',{tags:['review']});
+  assert.deepEqual(listing.models,[poolLow,poolHigh]);assert.deepEqual(insight.targets,listing.pool.targets);
+  assert.deepEqual(insight.cases,[]);assert.equal(insight.experienceUnavailable,undefined);
+  assert.deepEqual(insight.capabilities[0],h.config.ui.capabilities[0]);
+  assert.doesNotMatch(JSON.stringify([listing,insight]),/suggestions|Excluded|Forbidden/);
+  assert.equal((await tool('router_status')).health.defaultAuthorized,null);
+  await assert.rejects(tool('delegation_insights',{target:{...poolLow,model:'off'}}),{code:'NO_ROUTE'});
+  await assert.rejects(tool('delegation_insights',{project:'another'}),{code:'INVALID_REQUEST'});
+  await assert.rejects(tool('delegation_insights',{}, {...h.exec,toolStep:{agent:parent,declares:()=>false}}),{code:'POOL_UNAVAILABLE'});
+  ctx.invocation={peer:{principal:{kind:'guest'}}};
+  await assert.rejects(tool('delegation_insights'),{code:'POOL_OWNER_REQUIRED'});ctx.invocation=undefined;
+  assert.ok((await h.owner({action:'summary'})).suggestions.length);
+  assert.equal(h.ctx.metadataLookups,0);assert.equal(service.runtime.journal.load().length,0);
+  await assert.rejects(access(service.poolTools.file),{code:'ENOENT'});
+  h.config.ui.activeConfigId='classic';assert.deepEqual(admitted(),[]);
+  await assert.rejects(tool('delegation_insights'),{code:'POOL_UNAVAILABLE'});
+  h.config.ui.activeConfigId='pool';h.config.ui.enabled=false;assert.deepEqual(admitted(),[]);
+  assert.equal(h.state.approvals,0);
+});
+
+test('an effort-limited grant is never widened in discovery, creation or feedback', async () => {
+  const h=await poolHost();
+  h.state.auth=[poolHigh];
+  assert.deepEqual((await h.tool('delegation_routes')).models,[poolHigh]);
+  await assert.rejects(h.start(),{code:'NO_ROUTE'});
+  assert.equal(h.ctx.metadataLookups,0);
+  h.state.auth=[{provider:'p',model:'m',efforts:['low']}];
+  assert.deepEqual((await h.tool('delegation_routes')).models,[poolLow]);
+  await assert.rejects(h.start(),{code:'NO_ROUTE'}); // Same call ID still has the original rejection.
+  h.exec.callId='new-authorized-choice';
+  const receipt=await h.start(); await h.end();
+  h.state.duringRead=()=>{ h.state.auth=[poolHigh]; };
+  await assert.rejects(h.tool('delegation_feedback',{decision_id:receipt.decisionId,outcome:'partial',tags:['review']}),{code:'FEEDBACK_UNVERIFIED'});
+  await assert.rejects(access(h.service.poolTools.file),{code:'ENOENT'});
+  const invalid={provider:'p',model:'m',get efforts() { assert.fail('must not invoke adapter getter'); }};
+  h.state.auth=[invalid];
+  await assert.rejects(h.tool('delegation_routes'),{code:'AUTHORIZATION_INVALID'});
+});
+
+test('clearing retained records during verification takes precedence over in-flight feedback', async () => {
+  const h=await poolHost(), {tool,owner,service}=h;
+  const receipt=await h.start();await h.end();
+  const audit=service.runtime.journal.load();
+  service.poolTools.store().record({project:h.dir,parentId:'other-parent',decisionId:'prior',childId:'old-child',
+    target:poolLow,outcome:'partial',tags:['review'],retentionDays:90});
+  const records=(await owner({action:'summary'})).records;
+  assert.equal(records.length,1);assert.match(records[0].projectRef,/^[0-9a-f]{12}$/);
+  h.state.duringRead=async()=>{ await owner({action:'clear'}); };
+  await assert.rejects(tool('delegation_feedback',{decision_id:receipt.decisionId,outcome:'partial',tags:['review']}),{code:'FEEDBACK_UNVERIFIED'});
+  assert.deepEqual((await owner({action:'summary'})).records,[]);
+  assert.deepEqual(service.runtime.journal.load(),audit);
+});
+
+test('pool feedback follows settled audit and actual usage, owner correction and removal do not rewrite audit or resurrect via replay', async () => {
+  const h=await poolHost(), {tool,owner,service}=h;
+  const receipt=await h.start(), args={decision_id:receipt.decisionId,outcome:'first_pass',tags:['review'],lesson:'Checked edge cases.'};
+  await assert.rejects(tool('delegation_feedback',args),{code:'FEEDBACK_UNVERIFIED'});
+  await h.end(); const original=service.runtime.journal.load();
+  assert.deepEqual(original.map(row=>row.status),['intent','accepted','settled']);
+  assert.equal((await tool('router_status')).decisions[0].assessment,undefined);
+  const result=await tool('delegation_feedback',args);
+  assert.equal(result.record.outcome,'first_pass');assert.deepEqual(result.record.estimatedCost,{currency:'USD',amount:0.00004});
+  assert.equal(Object.hasOwn(result.record,'projectRef'),false);
+  assert.deepEqual(await tool('delegation_feedback',args),result);
+  await assert.rejects(tool('delegation_feedback',{...args,outcome:'partial'}),{code:'EXPERIENCE_CONFLICT'});
+  assert.deepEqual((await tool('delegation_insights',{tags:['REVIEW']})).cases,[result.record]);
+  assert.deepEqual((await tool('delegation_insights')).cases,[]);
+  assert.deepEqual((await tool('delegation_insights',{target:poolHigh,tags:args.tags})).cases,[]);
+  h.state.cwd=path.join(h.dir,'other');
+  assert.deepEqual((await tool('delegation_insights',{tags:args.tags})).cases,[]);
+  assert.equal((await tool('router_status')).decisions[0].assessment,undefined);
+  assert.equal((await h.start()).decisionId,receipt.decisionId);
+  await assert.rejects(tool('delegation_feedback',args),{code:'FEEDBACK_UNVERIFIED'});
+  h.state.cwd=h.dir;
+  const status=await tool('router_status');
+  assert.equal(status.decisions[0].assessment.outcome,'first_pass');
+  assert.doesNotMatch(JSON.stringify(status),/Checked edge cases|review|suggestions/);
+  const id=result.record.id;
+  const corrected=await owner({action:'correct',id,outcome:'partial'});
+  assert.ok(corrected.records[0].correctedByOwner);
+  assert.equal((await tool('router_status')).decisions[0].assessment.source,'owner');
+  await assert.rejects(tool('delegation_feedback',args),{code:'FEEDBACK_UNVERIFIED'});
+  await owner({action:'disable',id});
+  assert.deepEqual((await tool('delegation_insights',{tags:args.tags})).cases,[]);
+  assert.equal((await tool('router_status')).decisions[0].assessment,undefined);
+  assert.deepEqual((await owner({action:'remove',id})).records,[]);
+  await assert.rejects(tool('delegation_feedback',args),{code:'FEEDBACK_UNVERIFIED'});
+  assert.deepEqual((await owner({action:'summary'})).records,[]);
+  assert.deepEqual(service.runtime.journal.load(),original);assert.equal(h.state.approvals,0);
+});
+
+test('feedback rejects forged, mismatched, remote and revoked evidence, including changes during observation', async () => {
+  const h=await poolHost(), {tool,service,state}=h;
+  const receipt=await h.start(), events=await h.end();
+  const args={decision_id:receipt.decisionId,outcome:'partial',tags:['analysis']};
+  for (const override of [{decision_id:'wrong'}, {provider:'p'}, {usage:{inputTokens:999}}, {outcome:'environment',lesson:'No.'}]) {
+    await assert.rejects(tool('delegation_feedback',{...args,...override}));
+  }
+  assert.equal(state.reads,0);
+  state.remote={id:'remote',cwd:state.cwd};
+  assert.equal((await tool('delegation_insights',{tags:args.tags})).experienceUnavailable,true);
+  await assert.rejects(tool('delegation_feedback',args),{code:'FEEDBACK_UNVERIFIED'});state.remote=undefined;
+  events[2].data.header.config.reasoningEffort='high';
+  await assert.rejects(tool('delegation_feedback',args),{code:'FEEDBACK_UNVERIFIED'});
+  events[2].data.header.config.reasoningEffort='low';
+  state.duringRead=()=>{ state.auth=[{provider:'q',model:'n'}]; };
+  await assert.rejects(tool('delegation_feedback',args),{code:'FEEDBACK_UNVERIFIED'});
+  state.auth=undefined;state.duringRead=()=>{ h.pool.experience=false; };
+  await assert.rejects(tool('delegation_feedback',args),{code:'POOL_UNAVAILABLE'});
+  await assert.rejects(access(service.poolTools.file),{code:'ENOENT'});
+  assert.deepEqual(service.runtime.journal.load().map(row=>row.status),['intent','accepted','settled']);
+});
+
+test('corrupt local experience cannot block a routed creation or appear as a successful read', async () => {
+  const h=await poolHost(), {service,tool}=h;
+  await mkdir(path.dirname(service.poolTools.file),{recursive:true});
+  await writeFile(service.poolTools.file,'{"secret":"DO_NOT_EXPOSE"}',{mode:0o600});
+  const insights=await tool('delegation_insights',{tags:['review']});
+  assert.equal(insights.experienceUnavailable,true);assert.doesNotMatch(JSON.stringify(insights),/DO_NOT_EXPOSE/);
+  assert.equal((await h.owner({action:'summary'})).experienceUnavailable,true);
+  const receipt=await h.start();await h.end();
+  await assert.rejects(tool('delegation_feedback',{decision_id:receipt.decisionId,outcome:'unknown',tags:[]}),{code:'EXPERIENCE_UNAVAILABLE'});
+  assert.equal(service.runtime.journal.load().at(-1).status,'settled');
 });

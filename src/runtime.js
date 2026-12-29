@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeModelTarget, normalizePolicy, isConfigId, isLevel, MAX_LEVELS } from './config.js';
 import { authorized, selectRoute, validateModel } from './policy.js';
-import { decisionSnapshot } from './lifecycle.js';
+import { decisionSnapshot, isPersistedTerminal } from './lifecycle.js';
 import { ReservationLedger } from './ledger.js';
 import { fail, assertActive, parentId } from './errors.js';
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -46,6 +46,8 @@ export class SubagentRouter {
   }
   async plan(parent, request, signal) {
     this.assertParent(parent,signal);
+    // Pool decisions depend on the listed terms, even if the same triple still exists.
+    if (this.config.pool && !request.policy_revision) fail('INVALID_REQUEST','Pool selection requires the current policy_revision');
     // Ordinals are local to the listed policy. Never resolve a stale level after a reorder or preset switch.
     if ((request.policy_revision || request.role_id !== undefined) && request.policy_revision !== this.revision) fail('STALE_POLICY','Read delegation_routes again');
     const route = selectRoute(this.config, request.target, request.role_id, request.level);
@@ -159,9 +161,9 @@ export class SubagentRouter {
     this.ledger.settle(pid,childId); this.#byChild.delete(key);
   }
   /** Only the host integration supplies this evidence after a fresh durable ownership check. */
-  reconcileCompleted(pid,childId,evidence) {
+  reconcileTerminal(pid,childId,evidence,expectedErrorCode) {
     if(this.#closed)fail('ROUTER_DISABLED','Router has been disposed');
-    if(!evidence || evidence.source!=='persisted-turn-end' || evidence.reason!=='completed' || evidence.parentId!==pid || evidence.childId!==childId || !Number.isSafeInteger(evidence.startSeq) || evidence.startSeq<0 || !Number.isSafeInteger(evidence.endSeq) || evidence.endSeq<=evidence.startSeq) fail('RECONCILIATION_EVIDENCE','Authoritative owned terminal evidence is required');
+    if(!isPersistedTerminal(evidence) || evidence.errorCode!==expectedErrorCode || evidence.parentId!==pid || evidence.childId!==childId) fail('RECONCILIATION_EVIDENCE','Authoritative owned terminal evidence matching the requested outcome is required');
     if(this.#starting.size || this.#byChild.size)fail('RECOVERY_BUSY','Wait for currently tracked starts and children to settle before reconciling recovered history');
     const records=this.journal.load(),latest=new Map(records.map(record=>[record.decisionId,record]));
     const matches=[...latest.values()].filter(record=>record.parentId===pid && record.childId===childId);
@@ -170,7 +172,8 @@ export class SubagentRouter {
     if(record.status==='settled')return {childId,decisionId:record.decisionId,status:'settled',alreadySettled:true};
     if(record.status!=='accepted')fail('RECOVERY_REQUIRED','Unknown outcomes and intent-only decisions cannot be reconciled as accepted children');
     if(this.#reconcileAttempts.has(record.decisionId))fail('RECOVERY_REQUIRED','Previous reconciliation write was ambiguous; inspect the durable journal before reload');
-    const settlement={source:evidence.source,startSeq:evidence.startSeq,endSeq:evidence.endSeq,reason:evidence.reason};
+    const settlement={source:evidence.source,startSeq:evidence.startSeq,endSeq:evidence.endSeq,reason:evidence.reason,
+      ...(evidence.reason==='error'?{errorCode:evidence.errorCode}:{})};
     const terminal={...record,status:'settled',time:this.now(),settlement};
     const rebuilt=new ReservationLedger(this.config.limits);
     const recovered=rebuilt.recover([...records,terminal]);

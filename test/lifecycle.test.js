@@ -76,6 +76,44 @@ test('reconciliation proof requires persisted nonresident closed own turn',async
   const invalid=fixture(patch);await assert.rejects(invalid.readers.readCompletion(parent,'child'),{code:'CHILD_NOT_SETTLED'});assert.equal(invalid.disposed,1);
  }
 });
+const failure={kind:'error',error:{code:'TRANSPORT',message:'PRIVATE_FAILURE',details:{apiKey:'PRIVATE_KEY'}}};
+const failedTurn=[...events,{seq:3,type:'turn/start',data:{turn:2}},{seq:4,type:'turn/end',data:{turn:2,reason:failure}}];
+test('only an exact error opt-in admits a persisted final failure, not the earlier completed turn',async()=>{
+  const f=fixture({events:failedTurn,persistedEventCount:failedTurn.length});
+  for(const code of [undefined,null,'','transport','OTHER']) {
+    await assert.rejects(f.readers.readCompletion(parent,'child',undefined,code),{code:'CHILD_NOT_SETTLED'});
+  }
+  const evidence=await f.readers.readCompletion(parent,'child',undefined,'TRANSPORT');
+  assert.deepEqual(evidence,{source:'persisted-turn-end',parentId:'root',childId:'child',startSeq:3,endSeq:4,reason:'error',errorCode:'TRANSPORT'});
+  assert.equal(Object.isFrozen(evidence),true);assert.equal(f.disposed,6);
+  await assert.rejects(fixture().readers.readCompletion(parent,'child',undefined,'TRANSPORT'),{code:'CHILD_NOT_SETTLED'});
+});
+test('error recovery refuses live, synthetic, inherited, malformed, duplicate or no longer final evidence',async()=>{
+  const end=failedTurn.at(-1), withReason=reason=>[...failedTurn.slice(0,-1),{...end,data:{turn:2,reason}}];
+  for(const patch of [
+    {source:'live'},{persistedEventCount:failedTurn.length-1},{inheritedEventCount:4},{inheritedEventCount:undefined},
+    {events:[]},{events:failedTurn.slice(0,-1)},{events:[...failedTurn,{seq:5,type:'inbox/enqueue'}]},
+    {events:[...failedTurn,{...end,seq:5}]},{events:[...events,{...end,seq:3,data:{turn:1,reason:failure}}]},
+    {events:[...failedTurn.slice(0,-1),{...end,data:{turn:1,reason:failure}}]},
+    {events:[...failedTurn.slice(0,-1),{...end,seq:3}]},{events:[...failedTurn.slice(0,-1),{...end,seq:4.5}]},
+    {events:[{seq:0,type:'turn/start',data:{}},{seq:1,type:'turn/end',data:{reason:failure}}]},
+    ...['interrupted','cancelled','blocked','max-tokens','unknown','completed'].map(kind=>({events:withReason({...failure,kind})})),
+    {events:withReason({kind:'error'})},{events:withReason({kind:'error',error:{}})},
+    {events:withReason({kind:'error',error:{get code(){throw Error('do not invoke');}}})}
+  ]) {
+    const log=patch.events??failedTurn;
+    const f=fixture({events:log,persistedEventCount:log.length,...patch});
+    await assert.rejects(f.readers.readCompletion(parent,'child',undefined,'TRANSPORT'),{code:'CHILD_NOT_SETTLED'});
+    assert.equal(f.disposed,1);
+  }
+  for(const code of ['','transport','TOKEN: secret','A'.repeat(65),123,{},null]) {
+    const log=withReason({kind:'error',error:{code}});
+    const f=fixture({events:log,persistedEventCount:log.length});
+    await assert.rejects(f.readers.readCompletion(parent,'child',undefined,code),{code:'CHILD_NOT_SETTLED'});
+  }
+  const other=fixture({events:failedTurn,persistedEventCount:failedTurn.length,header:{...header,parentSession:'foreign'}});
+  await assert.rejects(other.readers.readCompletion(parent,'child',undefined,'TRANSPORT'),{code:'CHILD_SCOPE'});
+});
 test('route evidence strips extras and never invokes route getters',()=>{
  assert.deepEqual(routeEvidence({provider:'p',model:'m',secret:'hide'}),{provider:'p',model:'m',effort:null});
  assert.equal(routeEvidence({get provider(){throw Error('getter');},model:'m'}),null);

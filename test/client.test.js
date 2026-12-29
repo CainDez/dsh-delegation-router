@@ -74,7 +74,8 @@ test('actual module registers the settings section, its icon and both exact conf
     { name: 'settings.section', id: 'delegation-router', order: 30 },
     { name: 'settings.section.icon', id: 'delegation-router' },
     { name: 'plugins.bundle.config', key: 'dsh-delegation-router' },
-    { name: 'plugins.row.config', key: 'dsh-delegation-router#delegation-router' }
+    { name: 'plugins.row.config', key: 'dsh-delegation-router#delegation-router' },
+    { name: 'conversation.input.dock', id: 'delegation-router-review', order: 30 }
   ]);
   const [section, icon, bundle, row] = h.registrations;
   // The section label stays a live function so the host can re-read it after a locale switch.

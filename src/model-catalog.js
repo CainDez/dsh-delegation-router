@@ -37,6 +37,14 @@ function projectModel(listed, resolved, provider) {
   // evidence that reasoning === undefined really means no advertised efforts.
   if (field(resolved, 'provider') !== provider || field(resolved, 'id') !== listed.id) invalid();
   const output = { id: listed.id, name: listed.name };
+  const context = field(resolved, 'context');
+  const window = context && field(context, 'contextWindow');
+  if (Number.isSafeInteger(window) && window > 0) output.contextWindow = window;
+  const inputs = field(resolved, 'inputModalities');
+  if (Array.isArray(inputs) && inputs.length <= 8) {
+    const modes = Array.from({length:inputs.length}, (_, i) => Object.getOwnPropertyDescriptor(inputs, i)?.value);
+    if (modes.length && modes.every(mode => ['text','image','audio','video','file'].includes(mode))) output.inputModalities = [...new Set(modes)];
+  }
   const reasoning = field(resolved, 'reasoning');
   if (reasoning !== undefined) {
     const efforts = entries(field(reasoning, 'efforts'));

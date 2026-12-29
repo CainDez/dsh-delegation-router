@@ -60,6 +60,6 @@ export class LiveRouter {
     this.calls.set(key,{fingerprint,promise});return promise;
   }
   settle(parentId,childId,evidence){if(!this.closed)this.runtime?.settle(parentId,childId,evidence);}
-  reconcile(parentId,childId,evidence){return this.ensure(true).reconcileCompleted(parentId,childId,evidence);}
+  reconcile(parentId,childId,evidence,expectedErrorCode){return this.ensure(true).reconcileTerminal(parentId,childId,evidence,expectedErrorCode);}
   close(){if(this.closed)return;this.closed=true;try{this.runtime?.close();}finally{this.journal?.close();}}
 }

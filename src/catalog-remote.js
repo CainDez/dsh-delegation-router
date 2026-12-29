@@ -1,10 +1,12 @@
 import { loadModelCatalog } from './model-catalog.js';
 import { hostDiagnostic } from './host-compatibility.js';
 import { settingsHealth } from './authorization.js';
+import { parsePoolRequest } from './pool-remote.js';
+import { parseReviewRequest } from './settings-review.js';
 
 const codec = (name, parse) => ({ mode: 'strict', typeSymbol: 'dsh-delegation-router#' + name, create: () => ({ parse }) });
 
-/** Read-only model catalog for the settings page. */
+/** Only reviewSettings can submit an already staged owner Settings form. */
 export function catalogDescriptors() {
   return [{
     id: 'dsh-delegation-router#delegationRouter/modelCatalog',
@@ -12,6 +14,24 @@ export function catalogDescriptors() {
     invocation: { kind: 'direct' }, parameters: [], cancellation: { parameter: 'signal' },
     result: codec('ModelCatalog', value => {
       if (!value || !Array.isArray(value.groups) || !Array.isArray(value.failures)) throw Error('Invalid catalog result');
+      return value;
+    }),
+  }, {
+    id: 'dsh-delegation-router#delegationRouter/poolData',
+    service: 'delegationRouter', namespace: 'delegationRouter', method: 'poolData',
+    invocation: {kind:'direct'}, cancellation: {parameter:'signal'},
+    parameters: [{name:'request', wire:'request', source:'json', codec:codec('PoolDataRequest', parsePoolRequest)}],
+    result: codec('PoolDataResult', value => {
+      if (!value || !(Array.isArray(value.drafts) || (Array.isArray(value.records) && Array.isArray(value.suggestions)))) throw Error('Invalid pool result');
+      return value;
+    }),
+  }, {
+    id: 'dsh-delegation-router#delegationRouter/reviewSettings',
+    service: 'delegationRouter', namespace: 'delegationRouter', method: 'reviewSettings',
+    invocation: {kind:'direct'}, cancellation: {parameter:'signal'},
+    parameters: [{name:'request', wire:'request', source:'json', codec:codec('ReviewSettingsRequest', parseReviewRequest)}],
+    result: codec('ReviewSettingsResult', value => {
+      if (!['ready','unavailable','saved','cancelled','not-saved','unverified'].includes(value?.state)) throw Error('Invalid review result');
       return value;
     }),
   }];

@@ -1,6 +1,6 @@
 /** Actual shipped Typert registry/Gateway/client; isolated fake LLM, never a live profile.
  * Run with matching Desktop Electron in ELECTRON_RUN_AS_NODE=1 mode, followed by host package.json.
- * Proves the read-only modelCatalog RPC works and that the retired draft RPCs are not registered.
+ * Proves owner catalog and pool RPCs work and retired draft RPCs are not registered.
  */
 import assert from 'node:assert/strict';
 import {createRequire, registerHooks, syncBuiltinESMExports} from 'node:module';
@@ -46,10 +46,14 @@ try {
   const {TypertGatewayService} = await hostImport('@deepseek-ai/dsh-api-gateway');
   const {apply:applyClient} = await hostImport('@deepseek-ai/dsh-api-gateway/client');
   const {catalogDescriptors,mountCatalogRemote,invokeCatalogRemote} = await import('../src/catalog-remote.js');
+  const {invokePoolRemote} = await import('../src/pool-remote.js');
+  const {SettingsReviews, invokeReviewRemote, reviewProjection} = await import('../src/settings-review.js');
+  const {SessionConfig} = await import('../src/session-config.js');
+  const {z} = await hostImport('zod');
 
   const provider = {id:'detached-worker',name:'Detached worker'};
   const efforts = [{id:'low',name:'Low'},{id:'high',name:'High'}];
-  const expectedCatalog = {groups:[{...provider,models:[{id:'worker',name:'Worker',reasoning:{efforts}}]}],failures:[],
+  const expectedCatalog = {groups:[{...provider,models:[{id:'worker',name:'Worker',inputModalities:['text'],contextWindow:65536,reasoning:{efforts}}]}],failures:[],
     health:{service:'mounted',configuration:'valid',enabled:false,authorization:'allowlist',allowedRoutes:[{provider:provider.id,model:'worker'}],nativeDefault:{provider:'native',model:'independent'}}};
   let failListProviders = false;
   const fakeLlm = {
@@ -60,7 +64,7 @@ try {
     listModels(id) { assert.equal(id,provider.id); return [{id:'worker',name:'Worker'}]; },
     async resolveModelInfo(p,m,signal) {
       counts.metadata++; assert.equal(signal.aborted,false);
-      return {provider:p,id:m,model:m,inputModalities:['text'],reasoning:{efforts}};
+      return {provider:p,id:m,model:m,inputModalities:['text'],context:{contextWindow:65536},reasoning:{efforts}};
     },
     async prepareCall() { counts.fakePreparations++; throw Error('The catalog must never prepare inference'); },
     stream() { counts.fakeStreams++; throw Error('The catalog must never stream'); },
@@ -81,9 +85,23 @@ try {
     }}});
   });
   const gateway = new TypertGatewayService(host,{});
+  const target = {provider:provider.id,model:'worker',effort:'low'};
+  const ui = {schemaVersion:8,activeConfigId:'current',configs:[{id:'current',name:'Current',pool:{preference:'balanced',targets:[target]}}],capabilities:[]};
+  const request = {action:'summary',activeConfigId:ui.activeConfigId,revision:4};
+  host.provide('settings',{describe:()=>[{ns:'detached',revision:4,applies:'live',value:{ui}}]});
+  const root = { id:'detached-review' };
+  host.provide('agents',{get:id=>id === root.id ? root : undefined});
+  const reviews = new SettingsReviews();
   class DetachedCatalogReceiver extends Service {
     constructor(ctx) { super(ctx,'delegationRouter'); }
     manager = {status:()=>({enabled:false})};
+    poolTools = {store:()=>undefined};
+    settingsNamespace() { return 'detached'; }
+    readConfigSource() { return {ui}; }
+    settingsReviews = reviews;
+    assertRoot(agent) { assert.equal(agent,root); }
+    reviewSettings(request,signal) { counts.businessCalls++; return invokeReviewRemote(this,request,signal); }
+    poolData(request,signal) { counts.businessCalls++; return invokePoolRemote(this,request,signal); }
     modelCatalog(signal) { counts.businessCalls++; return invokeCatalogRemote(this,signal); }
   }
   const receiver = new DetachedCatalogReceiver(host);
@@ -96,7 +114,7 @@ try {
   // The retired draft RPCs must not exist on the service or in the host registry.
   assert.equal(typeof receiver.generateDraft,'undefined');
   assert.equal(typeof receiver.validateDraft,'undefined');
-  assert.equal(host.typert.local.list().length,1);
+  assert.equal(host.typert.local.list().length,3);
   const registered = method => { try { return host.typert.local.get('delegationRouter/'+method); } catch { return undefined; } };
   assert.equal(registered('generateDraft'),undefined);
   assert.equal(registered('validateDraft'),undefined);
@@ -113,7 +131,7 @@ try {
   assert.deepEqual({businessCalls:counts.businessCalls,metadata:counts.metadata},{businessCalls:0,metadata:0});
 
   const [descriptor] = catalogDescriptors();
-  assert.deepEqual(catalogDescriptors().map(value=>value.method),['modelCatalog']);
+  assert.deepEqual(catalogDescriptors().map(value=>value.method),['modelCatalog','poolData','reviewSettings']);
   assert.equal(host.typert.local.get('delegationRouter/modelCatalog').service,'delegationRouter');
   assert.deepEqual(descriptor.invocation,{kind:'direct'});
   assert.deepEqual(descriptor.parameters,[]);
@@ -136,6 +154,8 @@ try {
   allowNonOwner = true;
   const ownerOnly = await rpc('modelCatalog',{},guest);
   assert.equal(ownerOnly.ok,false); assert.equal(ownerOnly.error.code,'gateway/forbidden');
+  const poolOwnerOnly = await rpc('poolData',{request},guest);
+  assert.equal(poolOwnerOnly.ok,false); assert.equal(poolOwnerOnly.error.code,'gateway/forbidden');
   allowNonOwner = false;
   assert.equal(counts.metadata,metadataBeforeDenials,'denied principals never reach the adapter');
   assert.equal(counts.fakePreparations,0,'the catalog never prepares inference');
@@ -161,6 +181,53 @@ try {
   assert.deepEqual(catalogResult.value,expectedCatalog);
   assert.equal(transportCalls[0].endpoint,'delegationRouter/modelCatalog');
   assert.equal(transportCalls[0].keys.includes('request'),false,'the catalog RPC takes no request payload');
+  const poolResult = await client.remote.delegationRouter.poolData(request,signal);
+  assert.equal(poolResult.ok,true,JSON.stringify(poolResult));
+  assert.deepEqual(poolResult.value,{records:[],suggestions:[{kind:'missing',...target},{kind:'cost',...target}]});
+  assert.deepEqual(transportCalls.at(-1),{endpoint:'delegationRouter/poolData',keys:['request']});
+  const stale = await client.remote.delegationRouter.poolData({...request,revision:3,action:'clear'},signal);
+  assert.equal(stale.ok,false);assert.equal(stale.error.details.code,'POOL_STALE');
+  const draft = await client.remote.delegationRouter.poolData({...request,action:'draft',targets:[target]},signal);
+  assert.equal(draft.ok,true,JSON.stringify(draft));assert.match(draft.value.drafts[0].generated,/65536/);
+  assert.deepEqual(ui.capabilities,[]);
+
+  // Detached owner Settings document, exercised over the shipped gateway in
+  // both directions. No native approval answerer or live profile is connected.
+  let saved = structuredClone(ui), revision = 0;
+  const settings = {describe:()=>[{ns:'detached',revision,applies:'live',value:{ui:saved},schema:{dict:{ui:{}}}}],
+    async mutate(ns,ops,base){ assert.equal(ns,'detached');assert.equal(base,revision);saved=ops[0].value;revision++; }};
+  const tool = new SessionConfig({ reviews,llm:fakeLlm,assertCaller:({agent})=>assert.equal(agent,root),
+    getNamespace:()=> 'detached',getSettings:()=>settings,readLiveUi:()=>saved,readAuthorization:()=>[target] });
+  const exec = {agent:root,token:Symbol(),callId:'read-and-confirm',signal};
+  const preview = await tool.execute({action:'preview',create_pool:{id:'copy',name:'Copy',source_ids:['current']},
+    routing_enabled:true,activate_preset_id:'copy'},exec);
+  const review = {action:'review',preview_id:preview.previewId};
+  const projection = reviewProjection(z);
+  const start = projection.init({},3);
+  const event = {type:'tool/call',seq:3,data:{callId:exec.callId,name:'delegation_config',arguments:JSON.stringify(review)}};
+  assert.equal(projection.apply(start,{...event,seq:2}),start);
+  assert.equal(projection.apply(start,{...event,data:{...event.data,arguments:'{'}}),start);
+  const projected=projection.stateSchema.parse(projection.apply(start,event));
+  const address=projection.wire.viewSchema.parse(projection.wire.view(projected));
+  assert.deepEqual(address,{callId:exec.callId,previewId:preview.previewId});
+  const waiting=tool.execute(review,exec);
+  try {
+    const peek={...address,sessionId:root.id,action:'peek'};
+    allowNonOwner=true;
+    const forbidden=await rpc('reviewSettings',{request:peek},guest);
+    assert.equal(forbidden.ok,false);assert.equal(forbidden.error.code,'gateway/forbidden');
+    const form=await client.remote.delegationRouter.reviewSettings(peek,signal);
+    assert.equal(form.ok,true,JSON.stringify(form));assert.deepEqual(form.value.preview,preview);assert.equal(revision,0);
+    const submit={...peek,action:'save',formKey:form.value.formKey};
+    assert.equal((await rpc('reviewSettings',{request:submit},guest)).error.code,'gateway/forbidden');
+    assert.equal(revision,0);allowNonOwner=false;
+    const done=await client.remote.delegationRouter.reviewSettings(submit);
+    assert.equal(done.ok,true,JSON.stringify(done));assert.equal(done.value.state,'saved',JSON.stringify(done));
+    assert.deepEqual(await waiting,done.value);assert.equal(revision,1);assert.equal(saved.activeConfigId,'copy');
+    assert.equal((await client.remote.delegationRouter.reviewSettings(submit)).value.state,'unavailable');assert.equal(revision,1);
+    const ended=projection.apply(projected,{type:'tool/result',seq:4,data:{message:{toolCallId:exec.callId}}});
+    assert.equal(projection.wire.view(ended),null);
+  } finally {tool.close();}
 
   failListProviders = true;
   const failure = await client.remote.delegationRouter.modelCatalog(signal);
@@ -188,7 +255,7 @@ try {
   console.log(JSON.stringify({
     hostVersion: JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,
     actualHostRegistry:true,actualHostGateway:true,actualHostClientMount:true,
-    actualHostCatalogRpc:true,retiredDraftRpcUnregistered:true,catalogOwnerGuard:true,
+    actualHostCatalogRpc:true,actualHostPoolRpc:true,actualOwnerReviewRpc:true,reviewReplayDenied:true,ownerDraftWithoutInference:true,retiredDraftRpcUnregistered:true,catalogOwnerGuard:true,
     ownerRpcEnvelope:true,nonOwnerPolicyRejected:true,nonOwnerBusinessGuardRejected:true,
     sanitizedFailureEnvelope:true,clientCancellation:true,cancellationCode:cancelled.error.code,mountDisposal:true,
     catalogNeverRunsInference:true,liveProfile:false,credentialsRead:false,settingsWrites:0,agentsCreated:0,paidCalls:0,...counts},null,2));

@@ -354,8 +354,56 @@ test('explicit recovery works while disabled, preserves recorded candidate ident
   assert.equal(settled.status,'settled');assert.equal(f.router.pending(),false);assert.equal(f.router.runtime.ledger.state('parent').active.size,0);
   assert.equal(f.router.runtime.ledger.state('parent').paused,false);
   const [card]=await f.router.decisions(f.parent);assert.equal(card.settled,true);assert.equal(card.unknown,false);
+  assert.equal(card.terminalReason,'completed');assert.equal(Object.hasOwn(card,'errorCode'),false);
   assert.equal(f.router.reconcile('parent','old-child',terminalEvidence()).alreadySettled,true);assert.equal(journal.load().length,3);
   await fails(()=>f.router.run(f.parent,request(),execution('still-off')),'ROUTER_DISABLED');f.router.close();assert.equal(journal.closes,1);
+});
+const failedEvidence={...terminalEvidence(),reason:'error',errorCode:'TRANSPORT'};
+test('one failure settlement restores switching and routed work after replay without rerunning the failed task',async()=>{
+  const journal=recordedAcceptedJournal(),before=journal.load(),f=fixture({createJournal:()=>journal,now:()=>3});
+  f.router.ensure();assert.equal(f.router.status().switchingBlocked,true);
+  assert.throws(()=>f.router.validateUpdate(f.candidate(switchToB)),{code:'CONFIG_BUSY'});
+  await fails(()=>f.router.run(f.parent,request(),execution('blocked')),'RECOVERY_REQUIRED');
+  const settle=()=>f.router.reconcile('parent','old-child',{...failedEvidence,message:'PRIVATE_FAILURE'},'TRANSPORT');
+  const {settlement}=settle();
+  assert.deepEqual(settlement,{source:'persisted-turn-end',startSeq:4,endSeq:9,reason:'error',errorCode:'TRANSPORT'});
+  assert.deepEqual(journal.load(),[...before,{...before[1],status:'settled',time:3,settlement}]);
+  assert.equal(settle().alreadySettled,true);assert.equal(journal.load().length,3);assert.equal(f.starts.length,0);
+  assert.equal(f.router.status().switchingBlocked,false);assert.equal(f.router.runtime.ledger.isPaused('parent'),false);
+  f.router.validateUpdate(f.candidate(switchToB));f.replace(switchToB);
+  const result=await f.router.run(f.parent,request(),execution('new-after-recovery'));
+  assert.equal(f.starts.length,1);assert.equal(result.selected.model,'model-b');
+  assert.equal(f.router.status().activeRevision,f.router.status().configuredRevision);
+  const [,old]=await f.router.decisions(f.parent);
+  assert.equal(old.terminalReason,'error');assert.equal(old.errorCode,'TRANSPORT');assert.equal(old.unknown,false);
+  f.router.settle('parent',result.childId);f.router.close();
+});
+test('runtime independently requires the matching error opt-in and a unique accepted decision',()=>{
+  const journal=recordedAcceptedJournal(),before=journal.load(),f=fixture({createJournal:()=>journal});
+  for(const [evidence,code] of [[failedEvidence,undefined],[failedEvidence,'OTHER'],[terminalEvidence(),'TRANSPORT'],
+    [{...failedEvidence,reason:'completed'},'TRANSPORT'],[{...failedEvidence,reason:'interrupted'},'TRANSPORT'],
+    [{...failedEvidence,errorCode:undefined},undefined],[{...failedEvidence,errorCode:'unsafe text'},'unsafe text'],
+    [{...failedEvidence,childId:'different'},'TRANSPORT'],[{...failedEvidence,parentId:'foreign'},'TRANSPORT']]){
+    assert.throws(()=>f.router.reconcile('parent','old-child',evidence,code),{code:'RECONCILIATION_EVIDENCE'});
+  }
+  assert.deepEqual(journal.load(),before);assert.equal(f.router.pending(),true);f.router.close();
+  for(const variant of ['unknown','intent','duplicate']){
+    const j=recordedAcceptedJournal(),[intent,accepted]=j.load();
+    if(variant==='unknown')j.append({...accepted,status:'unknown'});
+    if(variant==='intent')j.records=[intent];
+    if(variant==='duplicate')for(const row of [intent,accepted])j.append({...row,decisionId:'second'});
+    const original=j.load(),g=fixture({createJournal:()=>j});
+    assert.throws(()=>g.router.reconcile('parent','old-child',failedEvidence,'TRANSPORT'),{code:variant==='unknown'?'RECOVERY_REQUIRED':'RECONCILIATION_SCOPE'});
+    assert.deepEqual(j.load(),original);assert.equal(g.router.status().switchingBlocked,true);assert.equal(g.starts.length,0);g.router.close();
+  }
+});
+test('settling a failure never clears a separate unknown creation or unblocks its parent',()=>{
+  const journal=recordedAcceptedJournal(),[intent]=journal.load();
+  for(const status of ['intent','unknown'])journal.append({...intent,decisionId:'lost',status});
+  const f=fixture({createJournal:()=>journal});
+  f.router.reconcile('parent','old-child',failedEvidence,'TRANSPORT');
+  assert.deepEqual([...f.router.runtime.recovered],['lost']);assert.equal(f.router.runtime.ledger.isPaused('parent'),true);
+  assert.equal(f.router.status().switchingBlocked,true);assert.equal(f.starts.length,0);f.router.close();
 });
 test('unknown recovery cannot clear history, parent pause or journal ownership even while disabled',async()=>{
   const journal=recordedAcceptedJournal('unknown'),before=structuredClone(journal.load());const f=fixture({policy:{enabled:false},createJournal:()=>journal});

@@ -88,6 +88,9 @@ test('only the colon-key owner remote can attest health; native defaults never a
   assert.ok(healthText(h).includes('other / native')); assert.ok(check(h).includes(t('routeAllowed')));
   assert.ok(check(h).includes(t('routeMatch')));
   assert.equal(healthText(h).includes(t('defaultDenied')), false);
+  health.allowedRoutes = [{ provider: 'p', model: 'm', efforts: ['high'] }];
+  await h.catalog.load(); assert.ok(check(h).includes(t('routeDenied')));
+  assert.ok(healthText(h).includes(t('defaultDenied')));
   health.allowedRoutes = [{ provider: 'other', model: 'm' }]; health.nativeDefault = { provider: 'p', model: 'm' };
   await h.catalog.load(); assert.ok(check(h).includes(t('routeDenied')));
   assert.ok(healthText(h).includes(t('defaultDenied')));
@@ -108,6 +111,7 @@ test('invalid health, stale effort, failed providers and lost connection never r
   h.ctx.remote.delegationRouter = { modelCatalog: async () => ({ ok: true, value }) };
   for (const bad of [{ service: 'missing' }, { authorization: 'unknown' }, { allowedRoutes: [] },
     { allowedRoutes: [{ provider: 'p' }] }, { authorization: 'parent-only' }, { nativeDefault: {} },
+    { allowedRoutes: [{ provider: 'p', model: 'm', efforts: [123] }] },
     { allowedRoutes: [...mountedHealth().allowedRoutes, ...mountedHealth().allowedRoutes] }]) {
     value.health = { ...mountedHealth(), ...bad }; await h.catalog.load();
     assert.ok(healthText(h).includes(t('serviceUnknown'))); assert.ok(check(h).includes(t('routeUnknown')));
@@ -185,6 +189,20 @@ function mountPlugin(h, mount) {
   };
 }
 
+test('owner review distinguishes expired or superseded forms, lost receipts, denied models and effective routing', () => {
+  for (const [result, key] of [
+    [undefined, 'chatUnknown'], [{state:'unverified'},'chatUnknown'], [{state:'unavailable'},'chatEnded'],
+    [{state:'not-saved',code:'CONFIG_PREVIEW_STALE'},'chatStale'], [{state:'cancelled'},'chatCancelled'],
+    [{state:'not-saved',code:'CONFIG_BUSY'},'saveBusy'], [{state:'not-saved',code:'CONFIG_ROUTE_UNAUTHORIZED'},'chatDenied'],
+    [{state:'saved'},'chatPending'], [{state:'saved',routing:{state:'pending'}},'chatPending'],
+    [{state:'saved',routing:{state:'active'}},'chatLive'], [{state:'saved',routing:{state:'disabled'}},'chatDisabled'],
+    [{state:'saved',routing:{state:'restricted'}},'chatRestricted'],
+  ]) {
+    assert.equal(plugin.reviewMessage(result),key);
+    for (const locale of Object.values(plugin.dictionaries)) assert.ok(locale[key]);
+  }
+});
+
 test('RPC mount descriptors bind cancellation and async disposal releases exactly once before or after mount resolves', async testContext => {
   for (const late of [false, true]) {
     const h = await harness(testContext), gate = deferred(); const service = h.ctx.remote.delegationRouter;
@@ -195,7 +213,7 @@ test('RPC mount descriptors bind cancellation and async disposal releases exactl
     assert.equal(mounted.requests.length, 1);
     const request = copy(mounted.requests[0]); assert.equal(request.package, 'dsh-delegation-router');
     assert.deepEqual(request.descriptors.map(row => [row.service, row.method, row.cancellation.parameter]), [
-      ['delegationRouter', 'modelCatalog', 'signal']
+      ['delegationRouter', 'modelCatalog', 'signal'], ['delegationRouter', 'poolData', 'signal'], ['delegationRouter', 'reviewSettings', 'signal']
     ]);
     let cleanup;
     if (late) cleanup = mounted.dispose();
