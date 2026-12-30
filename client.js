@@ -509,7 +509,12 @@ window.__ModuleLoader__.load({
   "poolBasis": "生成依据",
   "poolLoading": "正在处理…",
   "poolDraftFailed": "未获得可核对的完整草稿。未自动重试，配置未更改。",
-  "POOL_STALE": "当前模型池或版本已变化。请返回设置页，核对当前池后重新打开。",
+  "POOL_STALE": "模型池版本仍不一致。请稍后刷新，或重新加载设置页。",
+  "POOL_LAYER_MISMATCH": "已保存的模型池与实际生效的配置不一致。请检查配置覆盖项。",
+  "poolSwitched": "当前模型池已切换，已退出原页面。请核对当前池后重新打开。",
+  "poolRefreshFailed": "未能获取最新模型池设置。请检查连接后重新加载设置页。",
+  "poolWriteStale": "模型池设置已变化，操作未自动重试。请刷新记录后再决定是否继续。",
+  "poolDraftStale": "模型池设置已变化，未自动重试生成。请核对当前池后重新选择。",
   "POOL_UNAVAILABLE": "当前模型池服务不可用。请核对已保存的当前池和服务状态。",
   "DRAFT_AUTHORIZATION": "未能确认生成模型的授权。请检查 DSH 允许列表。",
   "DRAFT_PREPARE": "所选生成模型准备失败。未发起生成请求。",
@@ -826,7 +831,12 @@ window.__ModuleLoader__.load({
   "poolBasis": "Evidence",
   "poolLoading": "Working…",
   "poolDraftFailed": "Could not verify the complete batch. No automatic retry or settings change.",
-  "POOL_STALE": "The pool or revision changed. Go back, check the current pool and reopen this page.",
+  "POOL_STALE": "The pool revision still differs. Refresh later or reload settings.",
+  "POOL_LAYER_MISMATCH": "The saved and effective pools differ. Check configuration overrides.",
+  "poolSwitched": "The active pool changed. The previous page was closed. Check the current pool before reopening it.",
+  "poolRefreshFailed": "Could not get the latest pool settings. Check the connection and reload settings.",
+  "poolWriteStale": "Pool settings changed. No automatic retry was made. Refresh the records before deciding whether to continue.",
+  "poolDraftStale": "Pool settings changed. Generation was not retried. Check the current pool and select again.",
   "POOL_UNAVAILABLE": "The pool service is unavailable. Verify the saved active pool and service status.",
   "DRAFT_AUTHORIZATION": "Could not verify generator authorization. Check the DSH allowlist.",
   "DRAFT_PREPARE": "Could not prepare the selected generator. No generation request was made.",
@@ -1371,19 +1381,27 @@ window.__ModuleLoader__.load({
         this.error = '';
         return true;
       }
-      async reload() {
+      async reload({ poolConflict = false } = {}) {
         if (this.saving || this.reloading || this.disposed) return;
         this.cancelAutosave(); this.composing = false;
-        const generation = this.generation;
+        const generation = this.generation, revision = this.baseRevision;
         this.reloading = true; this.publish();
         try {
-          await this.mirror.load();
+          const before = this.mirror.getSnapshot?.();
+          if (this.mirror.ensure) await this.mirror.ensure({ refresh: true });
+          else await this.mirror.load();
           if (this.disposed || generation !== this.generation) return;
           const current = this.form.getSnapshot();
           if (current.status !== 'ready') this.error = this.t('unavailable');
           else if (this.connectionReset) this.finishReset(current);
           else if (this.receiptUnverified && !this.confirmReceipt(current)) this.error = this.t('verifyFailed');
-        } catch (error) { if (!this.disposed && generation === this.generation) this.error = error.message ?? String(error); }
+          // A failed refresh can leave a ready form backed by the old view.
+          const after = this.mirror.getSnapshot?.();
+          return current.status === 'ready' && (after ? after.status === 'ready' && !after.error && !!after.view && after.view !== before?.view
+            : current.revision !== revision);
+        } catch (error) {
+          if (!poolConflict && !this.disposed && generation === this.generation) this.error = error.message ?? String(error);
+        }
         finally { if (!this.disposed && generation === this.generation) { this.reloading = false; this.read(); } }
       }
       async save() {
@@ -1491,8 +1509,8 @@ window.__ModuleLoader__.load({
       '.dr-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }',
       '.dr-status-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }',
       '.dr-status.is-error .dr-status-text { color: var(--dr-error); }',
-      '.dr-text-error { color: var(--dr-error); }',
       '.dr-banner { padding: 10px 14px; border: 1px solid var(--dr-stroke); border-radius: 12px; background: var(--dr-fill); color: var(--dr-text-2); }',
+      '.dr-text-error { color: var(--dr-error); }',
       '.dr-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }',
       '.dr-chip { min-height: 30px; max-width: 100%; padding: 0 12px; border: 1px solid var(--dr-border); border-radius: 999px; background: transparent; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
       '.dr-chip:hover:not(:disabled) { background: var(--dr-hover); }',
@@ -1697,24 +1715,26 @@ window.__ModuleLoader__.load({
       update(patch) { this.snapshot = { ...this.snapshot, ...patch }; for (const listener of this.listeners) listener(); }
       go(view, fields) {
         this.cancelPoolRequest();
-        this.update({ view, action: undefined, poolAction: undefined, poolDetail: undefined, capability: undefined,
+        this.update({ view, action: undefined, poolAction: undefined, poolNotice: undefined, poolDetail: undefined, capability: undefined,
           newName: '', renameId: undefined, renameName: '', deletion: undefined, ...fields });
       }
       cancelPoolRequest() {
         this.poolRequest?.controller?.abort();
         this.poolRequest = undefined;
       }
-      async requestPool(editor, request) {
+      async requestPool(editor, request, allowRefresh = true) {
         const action = this.snapshot.poolAction, write = request.action !== 'summary';
         if (!action || action.busy || !confirmedPool(editor, action, write)) return;
+        const activeConfigId = editor.configSet.activeConfigId;
         this.cancelPoolRequest();
         const flight = this.poolRequest = { controller: typeof AbortController === 'function' ? new AbortController() : undefined };
         const pending = { ...action, result: undefined, error: undefined, confirm: undefined, correction: undefined, busy: true };
         this.update({ poolAction: pending });
-        const live = () => this.poolRequest === flight && this.snapshot.poolAction === pending && confirmedPool(editor, action, write);
+        const ownsPage = () => !editor.disposed && this.poolRequest === flight && this.snapshot.poolAction === pending;
+        const live = () => ownsPage() && confirmedPool(editor, action, write);
         try {
           const remote = routerRemote(editor.ctx);
-          const response = await remote.poolData({ ...request, activeConfigId: editor.configSet.activeConfigId, revision: editor.baseRevision }, flight.controller?.signal);
+          const response = await remote.poolData({ ...request, activeConfigId, revision: editor.baseRevision }, flight.controller?.signal);
           if (!live()) return;
           if (response?.ok !== true) throw response?.error;
           const result = normalizePoolResult(response.value);
@@ -1730,14 +1750,35 @@ window.__ModuleLoader__.load({
           // Never surface transport/provider error text. A lost mutation receipt
           // calls for refreshing the summary, not resubmitting the mutation.
           const code = error?.details?.code ?? error?.data?.code;
-          const message = ['POOL_STALE', 'POOL_UNAVAILABLE', 'DRAFT_AUTHORIZATION', 'DRAFT_PREPARE', 'DRAFT_BUSY', 'DRAFT_OUTPUT', 'DRAFT_METADATA', 'DRAFT_TIMEOUT', 'DRAFT_GENERATION'].includes(code)
+          if (code === 'POOL_STALE' && allowRefresh && live()) {
+            const refreshed = await editor.reload({ poolConflict: true });
+            // Reload intentionally replaces the old draft and view token. Navigation,
+            // disposal or a different request must still invalidate this continuation.
+            if (!ownsPage()) return;
+            const state = editor.getSnapshot(), anchor = poolKey({ editor, state });
+            if (state.invalidSource || editor.configSet.activeConfigId !== activeConfigId) return;
+            if (!refreshed || !confirmedPool(editor, anchor, false)) {
+              this.go('main', { poolNotice: 'poolRefreshFailed' });
+            } else if (request.action === 'draft') {
+              this.go('main', { poolNotice: 'poolDraftStale' });
+            } else if (write) {
+              this.update({ poolAction: { ...anchor, error: 'poolWriteStale' } });
+            } else {
+              this.update({ poolAction: anchor });
+              return this.requestPool(editor, { action: 'summary' }, false);
+            }
+            return;
+          }
+          const message = ['POOL_STALE', 'POOL_LAYER_MISMATCH', 'POOL_UNAVAILABLE', 'DRAFT_AUTHORIZATION', 'DRAFT_PREPARE', 'DRAFT_BUSY', 'DRAFT_OUTPUT', 'DRAFT_METADATA', 'DRAFT_TIMEOUT', 'DRAFT_GENERATION'].includes(code)
             ? code : request.action === 'draft' ? 'poolDraftFailed' : write ? 'poolRecordUnconfirmed' : 'poolSummaryFailed';
           if (live()) this.update({ poolAction: { ...pending, busy: false,
             error: message } });
         } finally {
           if (this.poolRequest === flight) {
             this.poolRequest = undefined;
-            if (!editor.disposed && this.snapshot.poolAction === pending) this.go('main');
+            if (!editor.disposed && this.snapshot.poolAction === pending) this.go('main', {
+              poolNotice: !editor.checked.invalid && editor.configSet.activeConfigId !== activeConfigId ? 'poolSwitched' : undefined
+            });
           }
         }
       }
@@ -1856,7 +1897,7 @@ window.__ModuleLoader__.load({
     const textFieldsDisabled = state => state.status !== 'ready' || !state.writable || state.reloading || state.connectionReset ||
       (state.receiptUnverified && !state.saving) || state.invalidSource || state.conflicted || state.renamePending;
     const fieldsDisabled = state => state.saving || textFieldsDisabled(state);
-    const poolKey = ({ editor, state }) => ({ token: editor.viewToken(), draft: state.draft });
+    const poolKey = ({ editor, state }) => ({ token: editor.viewToken(), draft: state.draft, activeConfigId: editor.configSet.activeConfigId });
     const samePage = ({ editor, ui, view, state }, token) => ui.getSnapshot() === view && editor.draft === state.draft && editor.matchesView(token);
     const modelLabel = row => row.provider + ' / ' + row.model;
     const toggleItem = (list, key) => list.includes(key) ? list.filter(item => item !== key) : [...list, key];
@@ -2262,7 +2303,7 @@ window.__ModuleLoader__.load({
             })));
     }
     function MainPage(props) {
-      const { editor, catalog, catalogState, ui, t, state, view } = props;
+      const { editor, catalog, catalogState, ui, t, state, view, poolNotice } = props;
       const viewToken = editor.viewToken(), disabled = fieldsDisabled(state), configSet = state.configSet;
       const current = () => !disabled && ui.getSnapshot() === view && editor.matchesView(viewToken);
       const switchTo = id => {
@@ -2279,6 +2320,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dr-switch-row' }, t('enabled'), h(Switch, { checked: !!state.draft.enabled, label: t('enabled'), disabled: toggleDisabled, onClick: toggle }))),
           h('p', { className: 'dr-desc' }, t('workspaceIntro'))),
         h(SaveStatus, { editor, state, t }),
+        poolNotice ? h('p', { role: 'alert', className: 'dr-banner' }, t(poolNotice)) : null,
         h(HealthPanel, { catalog, snapshot: catalogState, state, t }),
         state.status === 'ready' && !state.invalidSource && !state.dirty && !state.receiptUnverified && !state.connectionReset && !state.draft.enabled && catalogState.health?.enabled === false ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
         state.invalidSource ? null : h('section', { className: 'dr-sec' },
@@ -2477,7 +2519,13 @@ window.__ModuleLoader__.load({
       const root = React.useRef(null);
       React.useEffect(() => { root.current?.scrollIntoView?.({ block: 'start' }); }, [view.view]);
       React.useEffect(() => () => { if (ui.getSnapshot().poolAction) ui.go('main'); }, [ui]);
-      const shared = { editor, catalog, catalogState, ui, t, state, view };
+      // A host notification can switch pools even after the last request settled.
+      const switched = !state.invalidSource && !state.connectionReset && ['pool-history', 'pool-drafts'].includes(view.view) &&
+        view.poolAction?.activeConfigId !== state.configSet.activeConfigId;
+      React.useEffect(() => {
+        if (switched && ui.getSnapshot() === view) ui.go('main', { poolNotice: 'poolSwitched' });
+      }, [switched, ui, view]);
+      const shared = { editor, catalog, catalogState, ui, t, state, view, poolNotice: switched ? 'poolSwitched' : view.poolNotice };
       const activeStage = view.poolAction?.token === editor.viewToken() && view.poolAction.draft === state.draft && !state.connectionReset;
       const page = state.invalidSource ? h(MainPage, shared)
         : activeStage && view.view === 'pool-create' ? h(PoolCreatePage, shared)

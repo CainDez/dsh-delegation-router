@@ -313,6 +313,90 @@ test('generator cannot use a missing allowlist, excluded effort or cached select
   assert.equal(h.requests.length, 0); assert.equal(h.writes.length, 0);
 });
 
+const refused = (code = 'POOL_STALE') => ({ ok: false, error: { details: { code }, message: 'private diagnostic' } });
+function mirrorFor(h, refresh) {
+  let snapshot = { status: 'ready', view: {}, error: null }, reads = 0;
+  h.editor.mirror = { getSnapshot: () => snapshot, async ensure(options) {
+    reads++; assert.deepEqual(copy(options), { refresh: true });
+    snapshot = await refresh(snapshot) ?? { status: 'ready', view: {}, error: null };
+  } };
+  return () => reads;
+}
+
+test('history refresh revalidates the host once, adopts silent changes and validates records against the new scope', async context => {
+  const h = setup(context, pooled(), 'zh'), changed = pooled();
+  changed.configs[2].pool.targets = [target('new-model')]; changed.configs[2].pool.experience = true;
+  const reads = mirrorFor(h, () => { h.change({ revision: 5, value: { ui: changed }, user: { ui: copy(changed) }, writable: false }, false); });
+  const data = history(); data.records[0] = { ...data.records[0], ...changed.configs[2].pool.targets[0] }; data.suggestions = [];
+  h.invoke = request => request.revision === 4 ? refused() : ok(data);
+  await h.click('poolHistory');
+  assert.deepEqual(h.requests, [4, 5].map(revision => ({ action: 'summary', activeConfigId: 'work', revision })));
+  assert.equal(reads(), 1); assert.equal(h.state().revision, 5); assert.ok(h.nodes().includes(h.t('poolExperienceOn')));
+  assert.equal(h.all('data-pool-record').length, 1); assert.equal(h.button('record_clear').props.disabled, true);
+  assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0);
+});
+
+test('manual refresh retries at most once; a layer mismatch never retries and diagnostics stay private', async context => {
+  const h = setup(context); await h.click('poolHistory');
+  const reads = mirrorFor(h, () => { h.replace(pooled()); });
+  h.invoke = () => refused();
+  await h.click('poolHistoryRefresh'); assert.equal(reads(), 1); assert.deepEqual(h.requests.map(r => r.revision), [4, 4, 5]);
+  assert.ok(h.nodes().includes(h.t('POOL_STALE'))); assert.equal(h.all('data-pool-record').length, 0);
+  h.invoke = () => refused('POOL_LAYER_MISMATCH'); await h.click('poolHistoryRefresh');
+  assert.ok(h.nodes().includes(h.t('POOL_LAYER_MISMATCH'))); assert.equal(reads(), 1); assert.equal(h.requests.length, 4);
+  assert.doesNotMatch(JSON.stringify(h.nodes()), /private diagnostic/);
+});
+
+test('a different active pool exits history with an alert instead of loading another pool', async context => {
+  const h = setup(context); h.invoke = () => refused(); mirrorFor(h, () => { h.replace(twoPools()); });
+  await h.click('poolHistory'); assert.equal(h.state().configSet.activeConfigId, 'pool-1');
+  assert.equal(h.all('data-pool-home').length, 1); assert.equal(h.requests.length, 1);
+  assert.ok(h.nodes().some(n => n?.props?.role === 'alert' && n.props.children.includes(h.t('poolSwitched'))));
+  h.invoke = () => ok(history()); await h.click('poolHistory'); h.click('back');
+  assert.ok(!h.nodes().includes(h.t('poolSwitched'))); assert.equal(h.writes.length, 0);
+});
+
+test('a host switch after history has loaded hides the old controls and announces the new scope', async context => {
+  const h = setup(context); await h.click('poolHistory'); const old = h.button('record_clear');
+  h.replace(twoPools()); old.props.onClick();
+  assert.equal(h.all('data-pool-home').length, 1); assert.equal(h.all('data-pool-record').length, 0);
+  assert.ok(h.nodes().includes(h.t('poolSwitched'))); assert.equal(h.requests.length, 1); assert.equal(h.writes.length, 0);
+});
+
+test('a retained or failed settings mirror cannot authorize a retry, even if the form remains ready', async context => {
+  for (const failure of [old => old, old => ({ ...old, error: 'private diagnostic' }), () => { throw Error('private diagnostic'); }]) {
+    const h = setup(context); h.invoke = () => refused(); mirrorFor(h, failure); await h.click('poolHistory');
+    assert.equal(h.requests.length, 1); assert.ok(h.nodes().includes(h.t('poolRefreshFailed')));
+    assert.doesNotMatch(JSON.stringify(h.nodes()), /private diagnostic/); assert.equal(h.writes.length, 0);
+  }
+});
+
+test('leaving history during revalidation prevents a late retry or page resurrection', async context => {
+  const h = setup(context), started = deferred(), gate = deferred(); h.invoke = () => refused();
+  mirrorFor(h, async () => { started.resolve(); await gate.promise; h.replace(pooled()); });
+  const reading = h.click('poolHistory'); await started.promise; h.click('back'); gate.resolve(); await reading;
+  assert.equal(h.requests.length, 1); assert.equal(h.signals[0].aborted, true); assert.equal(h.all('data-pool-home').length, 1);
+  assert.ok(!h.nodes().includes(h.t('poolRefreshFailed'))); assert.equal(h.writes.length, 0);
+});
+
+test('stale history mutations and AI generation revalidate but never replay, even in the same pool', async context => {
+  for (const action of ['clear', 'remove', 'disable', 'correct', 'draft']) {
+    const h = setup(context), reads = mirrorFor(h, () => { h.replace(pooled()); });
+    h.invoke = request => request.action === 'summary' ? ok(history()) : refused();
+    if (action === 'draft') {
+      h.click('poolDraft'); h.fill('poolMethod', 'ai'); h.fill('poolGenerator', identity(high)); await h.click('poolGenerateAI');
+      assert.ok(h.nodes().includes(h.t('poolDraftStale')));
+    } else {
+      await h.click('poolHistory');
+      if (action === 'correct') { h.fill('poolCorrect', 'corrected'); await h.click('poolSaveCorrection'); }
+      else { h.click('record_' + action); await h.click('recordConfirm_' + action); }
+      assert.ok(h.nodes().includes(h.t('poolWriteStale'))); assert.equal(h.all('data-pool-record').length, 0);
+    }
+    assert.deepEqual(h.requests.map(r => r.action), action === 'draft' ? [action] : ['summary', action]);
+    assert.equal(reads(), 1); assert.equal(h.state().revision, 5); assert.equal(h.writes.length, 0);
+  }
+});
+
 test('a pool switch, reconnection or out-of-scope record cannot authorize stale record controls', async context => {
   const h = setup(context); h.invoke = () => ok({ ...history(), records: [{ ...history().records[0], model: 'not-in-pool' }] });
   await h.click('poolHistory'); assert.ok(h.nodes().includes(h.t('poolSummaryFailed'))); assert.ok(!h.button('record_clear'));

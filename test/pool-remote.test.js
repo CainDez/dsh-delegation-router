@@ -15,7 +15,7 @@ class RpcError extends Error {
 }
 
 function harness() {
-  const counters = {lists:0, resolved:[], prepared:0, streamed:0, managed:[], settings:0};
+  const counters = {lists:0, resolved:[], prepared:0, streamed:0, stores:0, recordReads:0, managed:[], settings:0};
   const ui = {schemaVersion:8, activeConfigId:'work', enabled:true, configs:[
     {id:'work',name:'Work',pool:{preference:'balanced',experience:true,targets:[{...low,note:'PRIVATE',cost:'low'},high,{...disabled,enabled:false},generator]}},
     {id:'old',name:'Other',pool:{preference:'balanced',targets:[low]}}
@@ -48,10 +48,10 @@ function harness() {
       }};
     }
   };
-  const store = {ownerRecords:scope => { state.scope = scope; return state.records; }, manage:input => counters.managed.push(input)};
+  const store = {ownerRecords:scope => { counters.recordReads++; state.scope = scope; return state.records; }, manage:input => counters.managed.push(input)};
   const host = {ctx:{get invocation(){ return {peer:{principal:{kind:state.principal}}}; }, get:name => services[name],llm},
     catalogRemoteError:RpcError,catalogRequests:new Set(),settingsNamespace:() => 'router',readConfigSource:() => ({ui:state.live}),
-    manager:{status:() => ({enabled:true})}, poolTools:{store:() => store, manage:(target,args) => target.manage(args)}};
+    manager:{status:() => ({enabled:true})}, poolTools:{store:() => { counters.stores++; return store; }, manage:(target,args) => target.manage(args)}};
   const run = (args, signal) => invokePoolRemote(host, {...base,...args}, signal);
   return {state,counters,host,form,ui,run};
 }
@@ -68,19 +68,35 @@ test('pool wire codec rejects caller-supplied scopes, patches, duplicates, malfo
 });
 
 test('only owner requests on the exact effective revision can view or change local history', async () => {
-  const {run,state,form,counters,host,ui} = harness();
+  const {run,state,counters,host} = harness();
   for (const principal of [undefined,'guest','workspace']) {
     state.principal=principal;
     for (const action of ['summary','clear','draft']) await assert.rejects(run({...ai,action}),{code:'gateway/forbidden'});
   }
   assert.equal(counters.settings,0);state.principal='owner';
   for (const args of [{revision:6},{activeConfigId:'old'}]) await assert.rejects(run({action:'clear',...args}),hasCode('POOL_STALE'));
-  state.live={...ui,enabled:false}; await assert.rejects(run({action:'clear'}),hasCode('POOL_STALE')); state.live=ui;
-  form.user={ui:{...ui,enabled:false}};await assert.rejects(run(ai),hasCode('POOL_STALE'));form.user={ui};
   const signal = AbortSignal.abort(); await assert.rejects(run({action:'clear'},signal),hasCode('ABORTED'));
-  assert.equal(counters.lists,0);assert.deepEqual(counters.managed,[]);assert.equal(host.catalogRequests.size,0);
+  assert.equal(counters.lists,0);assert.equal(counters.stores,0);assert.equal(counters.recordReads,0);
+  assert.deepEqual(counters.managed,[]);assert.equal(host.catalogRequests.size,0);
   await run({action:'correct',id:'id-1',outcome:'partial'});
   assert.deepEqual(counters.managed,[{action:'correct',id:'id-1',outcome:'partial',retentionDays:90,targets:[low,high,disabled,generator]}]);
+});
+
+test('each configuration layer mismatch rejects summary, writes and draft before touching storage or model metadata', async () => {
+  for (const layer of ['live','user']) {
+    const {run,state,form,counters,host,ui} = harness();
+    const mismatch = {...ui, enabled:false};
+    if (layer === 'live') state.live = mismatch;
+    else form.user = {ui:mismatch};
+    for (const args of [{action:'summary'}, {action:'clear'}, {action:'remove',id:'id-1'},
+      {action:'disable',id:'id-1'}, {action:'correct',id:'id-1',outcome:'partial'}, ai]) {
+      await assert.rejects(run(args), error => hasCode('POOL_LAYER_MISMATCH')(error) &&
+        !/PRIVATE|private-/.test(error.message + JSON.stringify(error)), `${layer}: ${args.action}`);
+    }
+    assert.equal(counters.stores,0);assert.equal(counters.recordReads,0);assert.deepEqual(counters.managed,[]);
+    assert.equal(counters.lists,0);assert.deepEqual(counters.resolved,[]);assert.equal(counters.prepared,0);
+    assert.equal(host.catalogRequests.size,0);
+  }
 });
 
 test('owner-only suggestions are read-only, separate by effort, exclude non-evidence, and degrade safely', async () => {

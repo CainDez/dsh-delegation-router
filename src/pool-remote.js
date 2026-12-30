@@ -9,8 +9,9 @@ import { fail } from './errors.js';
 
 const invalid = () => fail('INVALID_POOL_REQUEST', 'Invalid pool settings request');
 const stale = () => fail('POOL_STALE', 'Reload the active saved model pool');
+const layerMismatch = () => fail('POOL_LAYER_MISMATCH', 'The model pool configuration layers do not agree');
 const fields = { summary:[], clear:[], remove:['id'], disable:['id'], correct:['id','outcome'], draft:['targets','generator','language'] };
-const publicErrors = new Set(['INVALID_POOL_REQUEST','POOL_STALE','POOL_UNAVAILABLE','INVALID_DRAFT_REQUEST',
+const publicErrors = new Set(['INVALID_POOL_REQUEST','POOL_STALE','POOL_LAYER_MISMATCH','POOL_UNAVAILABLE','INVALID_DRAFT_REQUEST',
   'DRAFT_METADATA','DRAFT_PREPARE','DRAFT_AUTHORIZATION','DRAFT_GENERATION','DRAFT_OUTPUT','DRAFT_TIMEOUT','ABORTED','DRAFT_BUSY']);
 
 export function parsePoolRequest(request) {
@@ -40,7 +41,7 @@ function savedPool(service, request, signal) {
   if (form?.applies !== 'live' || form.revision !== request.revision || form.value?.ui?.activeConfigId !== request.activeConfigId) stale();
   const sets = normalizeConfigSets(form.value.ui);
   if (!isDeepStrictEqual(service.readConfigSource().ui, form.value.ui) ||
-      (form.user?.ui !== undefined && !isDeepStrictEqual(sets, normalizeConfigSets(form.user.ui)))) stale();
+      (form.user?.ui !== undefined && !isDeepStrictEqual(sets, normalizeConfigSets(form.user.ui)))) layerMismatch();
   const pool = sets.configs.find(row => row.id === sets.activeConfigId)?.pool;
   if (!pool) stale();
   return {pool, capabilities:sets.capabilities};
