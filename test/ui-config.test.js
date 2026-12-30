@@ -223,6 +223,7 @@ test('pool compilation preserves LiveRouter CONFIG_BUSY, disable and global audi
       assert.throws(() => router.validateUpdate(compilePluginConfig(switched)), { code: 'CONFIG_BUSY' });
       for (const change of [
         value => { value.ui.limits.maxActivePerModel = 2; },
+        value => { value.ui.delegationTendency = 'independent_review'; },
         value => { value.ui.configs[0].pool.preference = 'economy'; },
         value => { value.ui.capabilities[0].description = 'Updated active note'; },
         value => { value.ui.configs[0].pool.targets[0].model = 'different-global-model'; },

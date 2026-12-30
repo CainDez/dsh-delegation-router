@@ -527,9 +527,9 @@ test('invalid hidden or effective updates fence edits and IME; newer host revisi
 
 test('receipt normalization fills only schema defaults and never repairs invalid or unsupported documents', () => {
   const base = singlePool({ targets: [low] }, ' First ');
-  assert.deepEqual(copy(plugin.normalizeAckUi(base)), { ...base, limits: copy(plugin.emptyDraft().limits), capabilities: [],
+  assert.deepEqual(copy(plugin.normalizeAckUi(base)), { ...base, delegationTendency: 'autonomous', limits: copy(plugin.emptyDraft().limits), capabilities: [],
     configs: [{ ...base.configs[0], name: 'First', pool: { preference: 'balanced', experience: false, retentionDays: 90, targets: [{ ...low, enabled: true }] } }] });
-  for (const value of [null, {}, { ...base, schemaVersion: 7 }, { ...base, extra: [] }, { ...base, capabilities: [{ model: 'm1', provider: 'p' }] }]) {
+  for (const value of [null, {}, { ...base, schemaVersion: 7 }, { ...base, delegationTendency: 'quality' }, { ...base, extra: [] }, { ...base, capabilities: [{ model: 'm1', provider: 'p' }] }]) {
     assert.deepEqual(copy(plugin.normalizeAckUi(value)), value);
   }
 });

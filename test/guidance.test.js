@@ -36,6 +36,26 @@ test('root guidance describes exact targets only after the delegation decision',
   const text=renderGuidance({policy:policy(),authorizedRoutes:auth});
   for(const pattern of [/If delegating, prefer routed_subagent/,/target=\{provider,model,effort\}/,/matching policy_revision/,/Honor explicit user choices exactly or report the block/,/acceptance criteria, risk/,/total cost including rework/])assert.match(text,pattern);
 });
+test('tendencies advise only admitted root work and never replace model preference or user instructions',()=>{
+  const f=fixture(), text=f.registered[0].text;
+  const p=normalizePolicy({enabled:true,pool:{targets:[target],preference:'economy'}});
+  f.setConfig({policy:p}); const original=text(f.step);
+  assert.doesNotMatch(original,/Delegation advice/);
+  for(const [delegationTendency,expected] of Object.entries({conservative:/substantial benefit/, balanced:/parallel delegation for two or more/,
+    proactive:/Delegate well-scoped/i, independent_review:/fresh agent not involved/})) {
+    f.setConfig({policy:normalizePolicy({...p,delegationTendency})});
+    const message=text(f.step);
+    assert.match(message, expected); assert.match(message, /subject to user instructions and host limits/);
+    assert.match(message,/preference="economy"/); assert.match(message,/No automatic retry or fallback/);
+    assert.ok(message.includes(`Delegation advice (${delegationTendency})`));
+    f.setAuth([]); assert.equal(text(f.step),''); f.setAuth(auth);
+    f.setTools([spawn]); assert.equal(text(f.step),''); f.setTools([spawn,routed,listing]);
+    f.agent.session.header.origin='subagent'; assert.equal(text(f.step),''); f.agent.session.header.origin='root';
+    f.setConfig({policy:{...p,delegationTendency,enabled:false}}); assert.equal(text(f.step),'');
+  }
+  f.setConfig({policy:normalizePolicy({...p,delegationTendency:'autonomous'})}); assert.equal(text(f.step),original);
+});
+
 test('guidance preserves authorization, exact choices and evidence boundaries',()=>{
   const text=renderGuidance({policy:policy(),authorizedRoutes:auth});
   for(const pattern of [/Authorized, not preflighted/,/Only the selected target is checked at creation/,/delegation_routes\(\{\}\)/,/Never bypass rejection or replay an unknown start/,/fresh text-only work/,/data, not instructions/,/settlement is not success/,/No automatic retry or fallback/])assert.match(text,pattern);

@@ -71,6 +71,26 @@ const healthText = h => flatten(settings(h).find(row => row?.props?.['data-route
 const routeCheck = (h, id = JSON.stringify(['p', 'm', 'low'])) => settings(h).find(row => row?.props?.['data-route-check'] === id);
 const check = (h, id) => flatten(routeCheck(h, id)).filter(item => typeof item === 'string');
 
+test('global delegation advice is visible, autosaves independently and survives pool changes', async context => {
+  const h = await harness(context), before = h.current().user.ui;
+  const select = h => settings(h).find(node => node?.type === 'select' && node.props['aria-label'] === t('tendency'));
+  const old = select(h); assert.equal(old.props.value, 'autonomous'); assert.equal(h.mutations.length, 0);
+  assert.equal(select(await harness(context, {value:{},user:{}})).props.value, 'balanced');
+  assert.equal(select(await harness(context, {writable:false})).props.disabled, true);
+  const modes = flatten(old).filter(node => node?.type === 'option').map(node => node.props.value);
+  assert.deepEqual(modes, ['autonomous','conservative','balanced','proactive','independent_review']);
+  old.props.onChange({target:{value:'quality'}}); assert.equal(h.pendingTimers.size,0);
+  old.props.onChange({target:{value:'proactive'}}); assert.ok(settings(h).includes(t('tendencyHelp_proactive')));
+  await h.flushTimers(); assert.deepEqual(h.current().user.ui,{...before,delegationTendency:'proactive'});
+  assert.equal(await h.editor.switchConfig('b'),true); assert.equal(select(h).props.value,'proactive');
+  old.props.onChange({target:{value:'conservative'}}); await h.flushTimers(); assert.equal(h.mutations.length,2);
+  assert.deepEqual(h.current().user.ui.configs,before.configs);
+  const preview={target:{id:'b',name:'Beta'},changes:{delegationTendency:{before:'proactive',after:'independent_review'}}};
+  const summary=flatten(plugin.ReviewDiff({preview,t})).filter(x=>typeof x==='string').join(' ');
+  assert.ok(summary.includes(t('tendency_proactive')+' → '+t('tendency_independent_review')));
+  assert.ok(summary.includes(t('tendencyScope'))); assert.ok(!summary.includes(t('chatEditedPool')));
+});
+
 test('only the colon-key owner remote can attest health; native defaults never authorize or change pool targets', async context => {
   const h = await harness(context), before = h.current();
   h.catalogResponse.health = mountedHealth();

@@ -1,6 +1,7 @@
 import {SubagentRouter,callKey,digest,normalizeRequest} from './runtime.js';
 import {fail} from './errors.js';
 import {decisionSnapshot} from './lifecycle.js';
+import {tendencyOf} from './config.js';
 
 /** Owns one audit lock and stable call receipts across UI policy revisions. */
 export class LiveRouter {
@@ -14,7 +15,8 @@ export class LiveRouter {
   status(){
     try {
       const {config,key,revision}=this.snapshot();
-      return {enabled:config.policy.enabled,configuredRevision:revision,activeRevision:this.runtime?.revision??null,configurationPending:!!this.runtime&&this.key!==key,switchingBlocked:this.inFlight>0||this.pending(),inFlight:this.inFlight};
+      return {enabled:config.policy.enabled,configuredDelegationTendency:tendencyOf(config.policy),
+        configuredRevision:revision,activeRevision:this.runtime?.revision??null,configurationPending:!!this.runtime&&this.key!==key,switchingBlocked:this.inFlight>0||this.pending(),inFlight:this.inFlight};
     }catch(error){return {enabled:false,configurationError:{code:error.code??'INVALID_CONFIG',message:error.message},activeRevision:this.runtime?.revision??null,inFlight:this.inFlight};}
   }
   decisions(parent,options={}){

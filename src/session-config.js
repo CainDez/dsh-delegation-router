@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { assertConfigData, configuredTargets, initialConfig, isConfigId, normalizeConfigSets, poolDraft, targetKey,
-  POOL_BILLING, POOL_COST, POOL_PREFERENCES } from './config.js';
+  DELEGATION_TENDENCIES, tendencyOf, POOL_BILLING, POOL_COST, POOL_PREFERENCES } from './config.js';
 import { fail } from './errors.js';
 import { loadModelCatalog } from './model-catalog.js';
 import { authorized } from './policy.js';
@@ -11,7 +11,7 @@ const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const REVIEW_TTL_MS = 5 * 60 * 1000;
 const CATALOG_PAGE = 50;
 const CAPABILITY_PAGE = 20;
-const PREVIEW_FIELDS = ['pool', 'create_pool', 'capabilities', 'activate_preset_id', 'routing_enabled'];
+const PREVIEW_FIELDS = ['pool', 'create_pool', 'capabilities', 'activate_preset_id', 'routing_enabled', 'delegation_tendency'];
 const ACTION_FIELDS = {
   inspect: ['preset_id', 'capability_provider', 'capability_model', 'offset'], catalog: ['provider', 'query', 'offset'],
   preview: ['preset_id', ...PREVIEW_FIELDS], apply: ['preview_id'], review: ['preview_id'],
@@ -66,6 +66,8 @@ export const sessionConfigParameters = {
     description: 'preview: create a pool (inactive unless explicitly selected). Omit preset_id and pool.' },
   activate_preset_id: { type: 'string', description: 'preview: switch to this exact pool ID. Use the new ID with create_pool for atomic creation and activation.' },
   routing_enabled: { type: 'boolean', description: 'preview: set profile routing for new delegations. Omit to preserve.' },
+  delegation_tendency: { type: 'string', enum: [...DELEGATION_TENDENCIES],
+    description: 'preview: profile-wide advice on when to delegate, independent of pool preference. Requires owner confirmation. Omit to preserve.' },
   capabilities: { type: 'array', description: 'preview: update supplied provider/model layers across all pools.',
     items: { type: 'object', additionalProperties: false, properties: capabilityFields } },
   preview_id: { type: 'string', description: 'review: wait up to 5 minutes for manual save in this chat. apply: native approval/Full access. Both consume one unexpired preview from this conversation.' },
@@ -96,7 +98,10 @@ function requestOf(args) {
     const create = Object.hasOwn(args, 'create_pool'), replace = Object.hasOwn(args, 'pool');
     if (!PREVIEW_FIELDS.some(key => Object.hasOwn(args, key)) ||
         (Object.hasOwn(args, 'capabilities') && !Array.isArray(args.capabilities))) {
-      fail('INVALID_CONFIG_REQUEST', 'Preview requires a pool, routing or capability change.');
+      fail('INVALID_CONFIG_REQUEST', 'Preview requires a pool, routing, delegation tendency or capability change.');
+    }
+    if (Object.hasOwn(args, 'delegation_tendency') && !DELEGATION_TENDENCIES.includes(args.delegation_tendency)) {
+      fail('INVALID_CONFIG_REQUEST', 'Invalid delegation_tendency.');
     }
     const spec = args.create_pool;
     if (create && (replace || Object.hasOwn(args, 'preset_id') || !spec || typeof spec !== 'object' || Array.isArray(spec) ||
@@ -265,6 +270,7 @@ function grantReason(item) {
     case 'allow': return `池内新增或解禁 ${item.count} 个模型与推理档位组合。`;
     case 'experience': return '开启模型池经验记录。';
     case 'retention': return `经验留存期从 ${item.before} 天延长到 ${item.after} 天。`;
+    case 'tendency': return `所有模型池的委派倾向 ${item.before} → ${item.after}，可能改变委派次数与费用，不扩大模型授权。`;
     case 'routing': return `当前模型池 ${item.from} → ${item.to}；路由${item.before ? '开' : '关'} → ${item.after ? '开' : '关'}，只影响后续委派。`;
   }
 }
@@ -380,6 +386,7 @@ export class SessionConfig {
     if (args.action === 'inspect') {
       const preset = targetOf(sets, args.preset_id);
       return { action: 'inspect', revision: base.revision, activePresetId: sets.activeConfigId,
+        delegationTendency: tendencyOf(sets),
         schemaVersion: sets.schemaVersion, storedSchemaVersion: base.raw?.schemaVersion ?? null, enabled: sets.enabled ?? false,
         presets: sets.configs.map(presetSummary), preset: { ...preset, ...presetSummary(preset) }, ...inspectCapabilities(sets, args) };
     }
@@ -388,6 +395,10 @@ export class SessionConfig {
     this.#previews.delete(agent);
     const { before, proposed, next, changes } = preparePreset(sets, args, base.raw === undefined);
     const target = presetSummary(proposed);
+    if (args.delegation_tendency !== undefined && args.delegation_tendency !== tendencyOf(sets)) {
+      next.delegationTendency = args.delegation_tendency;
+      changes.delegationTendency = { before: tendencyOf(sets), after: next.delegationTendency };
+    }
     if ((args.create_pool && args.activate_preset_id) || sets.activeConfigId !== next.activeConfigId || (sets.enabled ?? false) !== (next.enabled ?? false)) {
       changes.routing = { before: selectionOf(normalizeConfigSets(sets)), after: selectionOf(normalizeConfigSets(next)) };
     }
@@ -398,6 +409,7 @@ export class SessionConfig {
     normalizeConfigSets(next); // Check the combined capability library, not only the update batch.
     const edits = changedRoutes(before, proposed);
     const grants = poolGrants(before?.pool, proposed.pool, edits, args.activate_preset_id);
+    if (changes.delegationTendency) grants.push({ kind: 'tendency', ...changes.delegationTendency });
     const active = changes.routing?.after;
     const targets = active?.enabled ? active.targets : [];
     const routes = [...edits, ...targets.map((target, i) => ({ target, location: `active combination ${i + 1}` }))];

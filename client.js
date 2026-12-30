@@ -88,6 +88,13 @@ window.__ModuleLoader__.load({
       const targetKey = ({provider, model, effort}) => JSON.stringify([provider, model, effort]);
       const targetFields = ['provider', 'model', 'effort'];
       const POOL_PREFERENCES = Object.freeze(['balanced', 'quality', 'economy', 'custom']);
+      const DELEGATION_TENDENCIES = Object.freeze(['autonomous', 'conservative', 'balanced', 'proactive', 'independent_review']);
+      // Existing v8 documents predate delegation advice. Never opt them in on an unrelated edit.
+      function tendencyOf(value) {
+        if (!Object.hasOwn(value, 'delegationTendency')) return 'autonomous';
+        if (!DELEGATION_TENDENCIES.includes(value.delegationTendency)) invalid('Invalid delegation tendency');
+        return value.delegationTendency;
+      }
       const POOL_BILLING = Object.freeze(['api', 'subscription', 'free', 'local', 'unknown']);
       const POOL_COST = Object.freeze(['low', 'medium', 'high', 'unknown']);
 
@@ -161,7 +168,7 @@ window.__ModuleLoader__.load({
       }
 
       function initialConfig() {
-        return { schemaVersion: 8, activeConfigId: 'pool-1', configs: [
+        return { schemaVersion: 8, delegationTendency: 'balanced', activeConfigId: 'pool-1', configs: [
           { id: 'pool-1', name: 'Default pool', pool: { targets: [], preference: 'balanced' } },
         ], capabilities: [] };
       }
@@ -169,7 +176,7 @@ window.__ModuleLoader__.load({
       function namedConfigs(raw) {
         plain(raw, 'Model pools');
         if (raw.schemaVersion !== 8) invalid('Unsupported model pool format. Expected schemaVersion 8 with only model pools; back up old settings and configure new pools.');
-        keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs', 'capabilities'], 'model pools');
+        keys(raw, ['schemaVersion', 'enabled', 'delegationTendency', 'limits', 'activeConfigId', 'configs', 'capabilities'], 'model pools');
         const activeConfigId = configId(raw.activeConfigId, 'activeConfigId');
         if (!Array.isArray(raw.configs) || !raw.configs.length || raw.configs.length > MAX_CONFIGS) invalid('Configuration sets must contain between 1 and 32 configurations');
         const enabled = raw.enabled === undefined ? false : raw.enabled;
@@ -186,7 +193,7 @@ window.__ModuleLoader__.load({
           return Object.freeze({ id, name, pool: normalizePool(entry.pool, active) });
         });
         if (!ids.has(activeConfigId)) invalid('activeConfigId must explicitly reference a configuration id');
-        return Object.freeze({ schemaVersion: 8, enabled, limits: normalizeLimits(raw.limits), activeConfigId,
+        return Object.freeze({ schemaVersion: 8, enabled, delegationTendency: tendencyOf(raw), limits: normalizeLimits(raw.limits), activeConfigId,
           configs: Object.freeze(configs), capabilities: normalizeCapabilities(raw.capabilities) });
       }
 
@@ -218,7 +225,7 @@ window.__ModuleLoader__.load({
         const source = selected.length === 1 ? selected[0] : undefined;
         return { preference: 'balanced', experience: false, retentionDays: 90, ...source, targets: [...targets.values()] };
       }
-      return { normalizeConfigSets, initialConfig, poolDraft };
+      return { normalizeConfigSets, initialConfig, poolDraft, DELEGATION_TENDENCIES, tendencyOf };
     })();
     // END GENERATED POOL SCHEMA
     // Re-home cross-realm input without JSON.stringify silently dropping bad
@@ -261,7 +268,7 @@ window.__ModuleLoader__.load({
   "chatExtend": "将延长经验留存期（天）",
   "chatRemaining": "确认剩余时间",
   "chatEnded": "本次确认已结束。请核对当前设置，需要修改时重新预览。",
-  "chatDisabled": "已保存，插件选模已关闭。原生委派不受影响。",
+  "chatDisabled": "已保存，插件选模与委派建议已关闭。原生委派不受影响。",
   "chatRestricted": "已保存，但部分组合或当前会话的路由受限。请核对路由状态。",
   "chatDenied": "未保存。请核对当前模型目录、推理档位和 DSH 选模权限。",
   "chatMore": "其他变更见完整差异",
@@ -275,10 +282,22 @@ window.__ModuleLoader__.load({
   "chatPending": "已保存，尚未确认路由完整生效。请核对路由状态。",
   "chatDismiss": "关闭提示",
   "title": "委派路由",
-  "workspaceIntro": "为 routed_subagent 新建的文本子会话选模。不决定是否委派，也不切换主模型或已有子会话的模型。",
+  "workspaceIntro": "主智能体决定是否委派。插件提供委派建议，并为 routed_subagent 新建的文本子会话选模，不切换主模型或已有子会话的模型。",
+  "tendency": "委派倾向（所有模型池）",
+  "tendency_autonomous": "自主判断",
+  "tendency_conservative": "保守委派",
+  "tendency_balanced": "均衡委派",
+  "tendency_proactive": "积极委派",
+  "tendency_independent_review": "独立复核",
+  "tendencyHelp_autonomous": "不额外提示何时委派，由主智能体自行判断。",
+  "tendencyHelp_conservative": "优先自行完成。只有任务能独立交付、收益明显超过交接和验收成本时，才建议委派。",
+  "tendencyHelp_balanced": "有两项以上可独立推进的工作，且节省时间或提高质量的收益超过协作成本时，优先并行委派。",
+  "tendencyHelp_proactive": "尽早拆分并委派独立任务，主智能体负责协调、整合和验收。简单任务仍自行处理。",
+  "tendencyHelp_independent_review": "重要设计、架构决策或高风险改动，建议另请未参与实施的子智能体独立复核。",
+  "tendencyScope": "仅在路由可用时提供建议，不强制创建子会话。切换模型池不改变此项。委派可能增加用量和费用。",
   "workspaceStatus": "保存状态",
   "enabled": "启用创建路由",
-  "routingOff": "插件选模已关闭，不影响 DSH 原生委派。",
+  "routingOff": "插件选模与委派建议已关闭，不影响 DSH 原生委派。",
   "routingScope": "subagent 从空白会话开始；subagent_fork 继承当前步骤之前的历史。两者都由 DSH 选模，不使用本页模型池。",
   "serviceMounted": "路由服务已加载",
   "serviceUnknown": "未确认路由服务。请检查插件是否启用、版本是否兼容，再刷新。",
@@ -316,7 +335,7 @@ window.__ModuleLoader__.load({
   "saveBusy": "仍有委派尚未结清，暂时不能保存此设置。",
   "operationFailed": "操作未保存。",
   "saving": "正在保存…",
-  "saved": "已保存；下一次创建使用新配置。",
+  "saved": "已保存到当前 Profile。",
   "savedButNotLive": "已保存到当前 Profile，但有效配置被更高层覆盖；本次设置未生效。",
   "saveFailed": "宿主未接受此次保存。",
   "verifyFailed": "暂未确认保存结果。确认前不会再次写入。",
@@ -566,7 +585,7 @@ window.__ModuleLoader__.load({
   "chatExtend": "This extends experience retention (days)",
   "chatRemaining": "Time to confirm",
   "chatEnded": "Review closed. Check current settings before preparing another preview.",
-  "chatDisabled": "Saved. Router selection is off. Native delegation is unaffected.",
+  "chatDisabled": "Saved. Router selection and delegation advice are off. Native delegation is unaffected.",
   "chatRestricted": "Saved, but some choices or this session are restricted. Check router status.",
   "chatDenied": "Not saved. Check the catalog, effort and DSH model-selection permissions.",
   "chatMore": "Additional edits in the full diff",
@@ -580,10 +599,22 @@ window.__ModuleLoader__.load({
   "chatPending": "Saved, but routing is not fully verified. Check router status.",
   "chatDismiss": "Dismiss notice",
   "title": "Delegation Router",
-  "workspaceIntro": "Choose models for new text-only children started via routed_subagent. This does not decide when to delegate or switch the parent or existing children.",
+  "workspaceIntro": "The parent decides when to delegate. The router offers advice and helps select models for new text-only children via routed_subagent. It never switches the parent or existing children.",
+  "tendency": "Delegation tendency (all pools)",
+  "tendency_autonomous": "Agent discretion",
+  "tendency_conservative": "Conservative",
+  "tendency_balanced": "Balanced delegation",
+  "tendency_proactive": "Proactive",
+  "tendency_independent_review": "Independent review",
+  "tendencyHelp_autonomous": "Leave the decision to the parent without additional advice on when to delegate.",
+  "tendencyHelp_conservative": "Prefer direct work. Delegate only when an independent task clearly justifies handoff and verification costs.",
+  "tendencyHelp_balanced": "Prefer parallel delegation for two or more independent tasks when time or quality gains outweigh coordination costs.",
+  "tendencyHelp_proactive": "Delegate independent tasks early. The parent coordinates, integrates and verifies results, and handles simple tasks directly.",
+  "tendencyHelp_independent_review": "For important designs, architecture decisions or high-risk changes, seek a fresh reviewer who did not do the work.",
+  "tendencyScope": "Advice only when routing is available. It never forces delegation or changes with the pool. Delegation may increase usage and costs.",
   "workspaceStatus": "Save status",
   "enabled": "Enable creation routing",
-  "routingOff": "Router selection is off. Native DSH delegation is unaffected.",
+  "routingOff": "Router selection and delegation advice are off. Native DSH delegation is unaffected.",
   "routingScope": "subagent starts fresh. subagent_fork inherits history before the current step. Both use DSH model selection, not these pools.",
   "serviceMounted": "Router service loaded",
   "serviceUnknown": "Router service unconfirmed. Check that the plugin is enabled and compatible, then refresh.",
@@ -621,7 +652,7 @@ window.__ModuleLoader__.load({
   "saveBusy": "Previous delegations have not settled. This setting cannot be saved yet.",
   "operationFailed": "The operation was not saved.",
   "saving": "Saving…",
-  "saved": "Saved; new creations use the updated configuration.",
+  "saved": "Saved to this profile.",
   "savedButNotLive": "Saved to this profile, but a higher-priority configuration overrides it. These settings are not effective.",
   "saveFailed": "The host did not accept this save.",
   "verifyFailed": "Save not yet confirmed. No further writes will be sent until it can be verified.",
@@ -853,7 +884,7 @@ window.__ModuleLoader__.load({
     const defaultLimits = { maxActivePerModel: 8, metadataTimeoutMs: 5000 };
     const emptyDraft = () => projectConfigSet(configSchema.initialConfig());
     const PLUGIN_KEYS = ['ui', 'auditFile'];
-    const UI_KEYS = ['enabled', 'pool', 'limits', 'capabilities'];
+    const UI_KEYS = ['enabled', 'delegationTendency', 'pool', 'limits', 'capabilities'];
     const LIMIT_KEYS = Object.keys(defaultLimits);
     const MAX_CAPABILITIES = 4096;
     const blankTarget = () => ({ provider: '', model: '', effort: '' });
@@ -894,15 +925,16 @@ window.__ModuleLoader__.load({
       try {
         const data = clone(ui);
         if (!supportedFields(data, UI_KEYS)) return false;
-        const { enabled, limits, capabilities, pool } = data;
-        configSchema.normalizeConfigSets({ schemaVersion: schemaVersion ?? 8, enabled, limits, capabilities,
+        const { pool, ...shared } = data;
+        configSchema.normalizeConfigSets({ schemaVersion: schemaVersion ?? 8, ...shared,
           activeConfigId: 'draft', configs: [{ id: 'draft', name: 'Draft', pool }] });
         return true;
       } catch { return false; }
     }
     function projectConfigSet(value) {
       const { pool } = value.configs.find(row => row.id === value.activeConfigId);
-      return { enabled: value.enabled ?? false, pool: clone(pool), capabilities: clone(value.capabilities ?? []),
+      return { enabled: value.enabled ?? false, delegationTendency: configSchema.tendencyOf(value),
+        pool: clone(pool), capabilities: clone(value.capabilities ?? []),
         limits: { ...defaultLimits, ...value.limits } };
     }
     function validConfigSets(value) {
@@ -1232,6 +1264,7 @@ window.__ModuleLoader__.load({
       storedDraft() {
         const next = clone(this.configSet);
         next.enabled = this.draft.enabled; next.limits = clone(this.draft.limits);
+        if (configSchema.tendencyOf(next) !== this.draft.delegationTendency) next.delegationTendency = this.draft.delegationTendency;
         const current = next.configs.find(item => item.id === next.activeConfigId);
         current.pool = clone(this.draft.pool);
         if (next.capabilities !== undefined || this.draft.capabilities?.length) next.capabilities = clone(this.draft.capabilities);
@@ -1931,9 +1964,9 @@ window.__ModuleLoader__.load({
     const poolPreferences = ['balanced', 'quality', 'economy', 'custom'];
     const poolBilling = ['unknown', 'api', 'subscription', 'free', 'local'];
     const poolCosts = ['unknown', 'low', 'medium', 'high'];
-    function PoolSelect({ label, options, prefix, value, disabled, onChange, t }) {
+    function PoolSelect({ label, options, prefix, value, disabled, onChange, t, describedBy }) {
       return h('label', { className: 'dr-field' }, h('span', null, t(label)),
-        h('select', { className: 'dr-input', 'aria-label': t(label), value, disabled,
+        h('select', { className: 'dr-input', 'aria-label': t(label), 'aria-describedby': describedBy, value, disabled,
           onChange: event => { if (!disabled && options.includes(event.target.value)) onChange(event.target.value); } },
         options.map(option => h('option', { key: option, value: option }, t(prefix + option)))));
     }
@@ -2249,6 +2282,12 @@ window.__ModuleLoader__.load({
         h(HealthPanel, { catalog, snapshot: catalogState, state, t }),
         state.status === 'ready' && !state.invalidSource && !state.dirty && !state.receiptUnverified && !state.connectionReset && !state.draft.enabled && catalogState.health?.enabled === false ? h('p', { className: 'dr-banner' }, t('routingOff')) : null,
         state.invalidSource ? null : h('section', { className: 'dr-sec' },
+          h(PoolSelect, { label: 'tendency', options: configSchema.DELEGATION_TENDENCIES, prefix: 'tendency_',
+            value: state.draft.delegationTendency, disabled, t, describedBy: 'dr-tendency-help dr-tendency-scope',
+            onChange: value => { if (current() && editor.draft === state.draft) editor.edit(next => { next.delegationTendency = value; }); } }),
+          h('p', { id: 'dr-tendency-help', className: 'dr-hint', 'aria-live': 'polite' }, t('tendencyHelp_' + state.draft.delegationTendency)),
+          h('p', { id: 'dr-tendency-scope', className: 'dr-hint' }, t('tendencyScope'))),
+        state.invalidSource ? null : h('section', { className: 'dr-sec' },
           h('div', { className: 'dr-preset-select' },
             h('h3', { className: 'dr-sec-title' }, t('activeConfig')),
             h('div', { className: 'dr-chips' }, configSet.configs.map(row => h('button', { key: row.id, type: 'button', className: cx('dr-chip', row.id === configSet.activeConfigId && 'on'), 'aria-pressed': row.id === configSet.activeConfigId,
@@ -2496,7 +2535,8 @@ window.__ModuleLoader__.load({
           targets.length ? h('ul', null, targets.map(row => h('li', { key: targetKey(row) },
             h('bdi', null, reviewText(row.provider + ' / ' + row.model + ' · ' + (row.effort ?? t('noEffortLabel'))))))) : null);
       };
-      const extra = Object.keys(changes).filter(key => key !== 'createPool' && key !== 'routing');
+      const tendency = changes.delegationTendency;
+      const extra = Object.keys(changes).filter(key => !['createPool', 'routing', 'delegationTendency'].includes(key));
       const grants = (preview.grants ?? []).map(item => {
         // Creation and routing are shown in the title and before/after row.
         if (item.kind === 'allow') return t('chatAllow') + ': ' + item.count;
@@ -2504,9 +2544,12 @@ window.__ModuleLoader__.load({
         if (item.kind === 'retention') return t('chatExtend') + ': ' + item.before + ' → ' + item.after;
       }).filter(Boolean);
       return h('div', { className: 'dr-chat-body', tabIndex: 0, role: 'region', 'aria-label': t('chatDetails') },
+        tendency ? h('div', null,
+          h('strong', null, t('tendency') + ': ' + t('tendency_' + tendency.before) + ' → ' + t('tendency_' + tendency.after)),
+          h('p', null, t('tendencyHelp_' + tendency.after)), h('p', { className: 'dr-hint' }, t('tendencyScope'))) : null,
         routing ? h('strong', null, summary(routing.before) + ' → ' + summary(routing.after)) : null,
         h('div', { 'data-review-target': target.id },
-          !routing || separate ? h('strong', null, t(createPool ? 'chatNewPool' : 'chatEditedPool') + ': ' + label(target)) : null,
+          (!routing || separate) && (!tendency || createPool || extra.length) ? h('strong', null, t(createPool ? 'chatNewPool' : 'chatEditedPool') + ': ' + label(target)) : null,
           grants.length ? h('p', null, grants.join(' · ')) : null,
           createPool ? h('p', { className: 'dr-hint' }, createPool.sourceIds.length ? t('chatKeep') + ': ' + createPool.sourceIds.join(', ') : t('chatBlank')) : null,
           createPool && (!routing || separate) ? poolInfo(createPool.preset.pool) : null),

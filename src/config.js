@@ -75,6 +75,13 @@ const modelKey = ({provider, model}) => JSON.stringify([provider, model]);
 export const targetKey = ({provider, model, effort}) => JSON.stringify([provider, model, effort]);
 const targetFields = ['provider', 'model', 'effort'];
 export const POOL_PREFERENCES = Object.freeze(['balanced', 'quality', 'economy', 'custom']);
+export const DELEGATION_TENDENCIES = Object.freeze(['autonomous', 'conservative', 'balanced', 'proactive', 'independent_review']);
+// Existing v8 documents predate delegation advice. Never opt them in on an unrelated edit.
+export function tendencyOf(value) {
+  if (!Object.hasOwn(value, 'delegationTendency')) return 'autonomous';
+  if (!DELEGATION_TENDENCIES.includes(value.delegationTendency)) invalid('Invalid delegation tendency');
+  return value.delegationTendency;
+}
 export const POOL_BILLING = Object.freeze(['api', 'subscription', 'free', 'local', 'unknown']);
 export const POOL_COST = Object.freeze(['low', 'medium', 'high', 'unknown']);
 
@@ -148,7 +155,7 @@ function normalizeCapabilities(rows = []) {
 }
 
 export function initialConfig() {
-  return { schemaVersion: 8, activeConfigId: 'pool-1', configs: [
+  return { schemaVersion: 8, delegationTendency: 'balanced', activeConfigId: 'pool-1', configs: [
     { id: 'pool-1', name: 'Default pool', pool: { targets: [], preference: 'balanced' } },
   ], capabilities: [] };
 }
@@ -156,7 +163,7 @@ export function initialConfig() {
 function namedConfigs(raw) {
   plain(raw, 'Model pools');
   if (raw.schemaVersion !== 8) invalid('Unsupported model pool format. Expected schemaVersion 8 with only model pools; back up old settings and configure new pools.');
-  keys(raw, ['schemaVersion', 'enabled', 'limits', 'activeConfigId', 'configs', 'capabilities'], 'model pools');
+  keys(raw, ['schemaVersion', 'enabled', 'delegationTendency', 'limits', 'activeConfigId', 'configs', 'capabilities'], 'model pools');
   const activeConfigId = configId(raw.activeConfigId, 'activeConfigId');
   if (!Array.isArray(raw.configs) || !raw.configs.length || raw.configs.length > MAX_CONFIGS) invalid('Configuration sets must contain between 1 and 32 configurations');
   const enabled = raw.enabled === undefined ? false : raw.enabled;
@@ -173,7 +180,7 @@ function namedConfigs(raw) {
     return Object.freeze({ id, name, pool: normalizePool(entry.pool, active) });
   });
   if (!ids.has(activeConfigId)) invalid('activeConfigId must explicitly reference a configuration id');
-  return Object.freeze({ schemaVersion: 8, enabled, limits: normalizeLimits(raw.limits), activeConfigId,
+  return Object.freeze({ schemaVersion: 8, enabled, delegationTendency: tendencyOf(raw), limits: normalizeLimits(raw.limits), activeConfigId,
     configs: Object.freeze(configs), capabilities: normalizeCapabilities(raw.capabilities) });
 }
 
@@ -222,22 +229,24 @@ export function normalizeModelTarget(raw) {
   return Object.freeze(targetFieldsOf(raw));
 }
 
-export function normalizePolicy(raw = { pool: { targets: [], preference: 'balanced' } }) {
+export function normalizePolicy(raw = { delegationTendency: 'balanced', pool: { targets: [], preference: 'balanced' } }) {
   safeData(raw);
-  keys(raw, ['enabled', 'limits', 'capabilities', 'pool'], 'policy');
+  keys(raw, ['enabled', 'delegationTendency', 'limits', 'capabilities', 'pool'], 'policy');
   const { enabled = false } = raw;
   if (typeof enabled !== 'boolean') invalid('Invalid enabled');
-  return runtimePolicy(enabled, normalizePool(raw.pool, enabled), normalizeCapabilities(raw.capabilities), normalizeLimits(raw.limits));
+  return runtimePolicy(enabled, normalizePool(raw.pool, enabled), normalizeCapabilities(raw.capabilities), normalizeLimits(raw.limits), tendencyOf(raw));
 }
 
 export function configuredTargets({ pool }) {
   return pool.targets.filter(item => item.enabled !== false).map(item => Object.freeze(modelTarget(item)));
 }
 
-function runtimePolicy(enabled, pool, capabilities, limits) {
+function runtimePolicy(enabled, pool, capabilities, limits, delegationTendency) {
   const used = new Set(pool.targets.filter(item => item.enabled).map(modelKey));
   const notes = capabilities.filter(item => used.has(modelKey(item)) && (item.description || item.generated));
-  return Object.freeze({ enabled, pool, capabilities: Object.freeze(notes), limits });
+  // Preserve the exact policy digest for unmodified v8 documents and equivalent explicit autonomy.
+  return Object.freeze({ enabled, pool, capabilities: Object.freeze(notes), limits,
+    ...(delegationTendency === 'autonomous' ? {} : { delegationTendency }) });
 }
 
 export function compilePluginConfig(raw = {}) {
@@ -245,8 +254,8 @@ export function compilePluginConfig(raw = {}) {
   keys(raw, ['ui', 'auditFile'], 'plugin configuration');
   const { ui = initialConfig(), auditFile } = raw;
   if (auditFile !== undefined && typeof auditFile !== 'string') invalid('auditFile must be text');
-  const { enabled, limits, activeConfigId, configs, capabilities } = namedConfigs(ui);
+  const { enabled, limits, activeConfigId, configs, capabilities, delegationTendency } = namedConfigs(ui);
   const { pool } = configs.find(entry => entry.id === activeConfigId);
-  const policy = runtimePolicy(enabled, pool, capabilities, limits);
+  const policy = runtimePolicy(enabled, pool, capabilities, limits, delegationTendency);
   return Object.freeze({ policy, ...(auditFile?.trim() ? { auditFile } : {}) });
 }

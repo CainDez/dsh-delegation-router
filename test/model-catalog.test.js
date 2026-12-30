@@ -267,11 +267,12 @@ test('only Add commits a verified model and exact effort alongside existing targ
   const ui = configured(); ui.pool.targets = [target('plain', null, 'alpha')];
   const h = harness(ui), catalog = new ModelCatalog(h.ctx), editor = new RouterEditor(h.ctx, t); await catalog.load();
   change(picker(editor, catalog).model, key('alpha', 'actual-model'));
-  assert.deepEqual(copy(editor.getSnapshot().draft), ui); assert.equal(editor.getSnapshot().dirty, false);
+  const expected = { ...ui, delegationTendency: 'autonomous' };
+  assert.deepEqual(copy(editor.getSnapshot().draft), expected); assert.equal(editor.getSnapshot().dirty, false);
   const controls = picker(editor, catalog); assert.equal(controls.effort.props.value, plugin.effortKey('thorough'));
   assert.equal(controls.add.props.disabled, false); controls.add.props.onClick();
   const draft = copy(editor.getSnapshot().draft);
-  assert.deepEqual(draft, { ...ui, pool: { ...ui.pool, targets: [...ui.pool.targets, target('actual-model', 'thorough', 'alpha')] } });
+  assert.deepEqual(draft, { ...expected, pool: { ...ui.pool, targets: [...ui.pool.targets, target('actual-model', 'thorough', 'alpha')] } });
   assert.equal(editor.getSnapshot().dirty, true); assert.equal(editor.baseRevision, 9); assert.equal(h.mutations.length, 0);
   assert.doesNotMatch(JSON.stringify(draft), /Friendly Model|credential|routableProviders/); editor.dispose(); catalog.dispose();
 });

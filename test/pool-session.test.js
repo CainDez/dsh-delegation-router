@@ -53,6 +53,28 @@ function harness(ui = fixture(), options = {}) {
 const createActive = { ...create(), activate_preset_id: 'copy', routing_enabled: true };
 const allow = () => [low, plain];
 
+test('a profile-wide tendency change needs owner consent and never replaces pool settings', async () => {
+  const ui = fixture(), h = harness(ui);
+  assert.equal((await h.run({action:'inspect'})).delegationTendency, 'autonomous');
+  assert.deepEqual(sessionConfigParameters.delegation_tendency.enum, ['autonomous','conservative','balanced','proactive','independent_review']);
+  for (const value of ['economy', '', null, undefined, false]) {
+    await assert.rejects(h.preview({delegation_tendency:value}), {code:'INVALID_CONFIG_REQUEST'});
+  }
+  assert.equal((await h.preview({delegation_tendency:'autonomous'})).state,'no-change');
+  const change = {delegation_tendency:'proactive'}, plan = await h.preview(change);
+  assert.deepEqual(plan.changes,{delegationTendency:{before:'autonomous',after:'proactive'}});
+  assert.equal(plan.requiresUserApproval,true); assert.deepEqual(h.writes,[]);
+  h.state.decision='rejected'; await assert.rejects(h.apply(plan),{code:'CONFIG_NOT_APPROVED'});
+  assert.deepEqual(h.writes,[]); h.state.decision='allowed-once';
+  await h.apply(await h.preview(change));
+  assert.deepEqual(h.state.raw,{...ui,delegationTendency:'proactive'}); assert.deepEqual(h.calls,[]);
+  assert.equal((await h.run({action:'inspect'})).delegationTendency,'proactive');
+  await h.apply(await h.preview({routing_enabled:false})); assert.equal(h.state.raw.delegationTendency,'proactive');
+  const combined=await h.preview({...create(),delegation_tendency:'independent_review'});
+  assert.equal(combined.changes.createPool.preset.pool.preference,'balanced');
+  assert.deepEqual(combined.changes.delegationTendency,{before:'proactive',after:'independent_review'});
+});
+
 test('one consent and one CAS create, select and enable a pool without overwriting other pools or re-enabling targets', async () => {
   const ui = fixture();
   ui.enabled = false;

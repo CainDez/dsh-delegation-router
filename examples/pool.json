@@ -2,6 +2,7 @@
   "ui": {
     "schemaVersion": 8,
     "enabled": false,
+    "delegationTendency": "balanced",
     "activeConfigId": "daily",
     "configs": [
       {

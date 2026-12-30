@@ -344,7 +344,7 @@ test('creating and activating the first named pool never persists a synthetic pl
     assert.equal(plan.changes.routing.after.id, id); assert.equal(plan.requiresUserApproval, true);
     assert.equal(h.state.raw, undefined);
     await h.execute(apply(plan));
-    assert.deepEqual(h.state.raw, { schemaVersion: 8, activeConfigId: id, capabilities: [], configs: [plan.changes.createPool.preset] });
+    assert.deepEqual(h.state.raw, { schemaVersion: 8, delegationTendency: 'balanced', activeConfigId: id, capabilities: [], configs: [plan.changes.createPool.preset] });
     assert.equal(h.counts('write'), 1); assert.equal(h.counts('approval'), 1);
   }
   const h = harness(singlePool({}));
@@ -359,7 +359,7 @@ test('creating an inactive pool without stored settings keeps the default pool s
   assert.deepEqual(plan.grants, [{ kind: 'create', activate: false }]);
   assert.equal(plan.changes.routing, undefined);
   await h.execute(apply(plan));
-  assert.deepEqual(h.state.raw, { schemaVersion: 8, activeConfigId: 'pool-1', capabilities: [], configs: [
+  assert.deepEqual(h.state.raw, { schemaVersion: 8, delegationTendency: 'balanced', activeConfigId: 'pool-1', capabilities: [], configs: [
     { id: 'pool-1', name: 'Default pool', pool: pool() }, plan.changes.createPool.preset,
   ] });
   assert.equal(compilePluginConfig({ ui: h.state.raw }).policy.enabled, false);

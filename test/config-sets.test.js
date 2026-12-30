@@ -15,7 +15,7 @@ function frozen(value) {
 }
 
 test('only an absent document initializes the empty balanced pool; older documents are not upgraded', () => {
-  const empty = { schemaVersion: 8, activeConfigId: 'pool-1', capabilities: [],
+  const empty = { schemaVersion: 8, delegationTendency: 'balanced', activeConfigId: 'pool-1', capabilities: [],
     configs: [{ id: 'pool-1', name: 'Default pool', pool: { targets: [], preference: 'balanced' } }] };
   assert.deepEqual(initialConfig(), empty);
   assert.deepEqual(normalizeConfigSets(), normalizeConfigSets(empty));
@@ -27,6 +27,24 @@ test('only an absent document initializes the empty balanced pool; older documen
   invalid({ ...sets(), schemaVersion: 6, configs: [{ ...header, defaultCandidateId: 'a',
     candidates: [{ id: 'a', name: 'A', ...target('m') }] }] });
   invalid({ ...sets(), schemaVersion: 7, configs: [{ ...header, defaultModel: target('m') }] });
+});
+
+test('delegation tendency is shared, strict, and absent v8 fields retain the original policy shape', () => {
+  const raw = sets([entry(), entry('two', 'Two')]);
+  const old = compileStoredConfig(raw);
+  assert.equal(normalizeConfigSets(raw).delegationTendency, 'autonomous');
+  assert.equal(Object.hasOwn(old, 'delegationTendency'), false);
+  assert.deepEqual(compileStoredConfig({ ...raw, delegationTendency: 'autonomous' }), old);
+  for (const delegationTendency of ['conservative', 'balanced', 'proactive', 'independent_review']) {
+    const policy = compileStoredConfig({ ...raw, delegationTendency, activeConfigId: 'two' });
+    assert.deepEqual(policy, { ...old, delegationTendency });
+    assert.deepEqual(normalizePolicy(policy), policy);
+  }
+  for (const delegationTendency of [null, undefined, 1, [], 'quality', 'proactive ', '__proto__']) {
+    invalid({ ...raw, delegationTendency });
+    assert.throws(() => normalizePolicy({ ...old, delegationTendency }), { code: 'INVALID_CONFIG' });
+  }
+  raw.configs[1].pool.delegationTendency = 'balanced'; invalid(raw);
 });
 
 test('routing limits accept only per-model capacity and metadata timeout within bounds', () => {

@@ -1,5 +1,5 @@
 import { authorized } from './policy.js';
-import { modelTarget } from './config.js';
+import { modelTarget, tendencyOf } from './config.js';
 import { admitted, creationAvailable } from './native-adapter.js';
 import { digest } from './runtime.js';
 
@@ -35,10 +35,20 @@ function poolRows(targets, capabilities) {
   return rows.values();
 }
 
-function poolGuidance({revision, pool, capabilities, routeListing, insightsAvailable, feedbackAvailable}) {
+const advice = {
+  conservative: 'Prefer working directly. Delegate only clearly separable work with a substantial benefit over handoff and verification costs.',
+  balanced: 'Before a multi-part task, look for independent workstreams. Prefer parallel delegation for two or more when time or quality gains outweigh handoff and verification costs.',
+  proactive: 'Plan and delegate well-scoped independent work early, in parallel where safe. Keep coordination, integration and final verification with the parent.',
+  independent_review: 'For consequential designs, architecture decisions or high-risk changes, seek an independent review by a fresh agent not involved in the work. Ask for counterexamples and verify findings. Disclose if review is unavailable.',
+};
+
+function poolGuidance({revision, tendency, pool, capabilities, routeListing, insightsAvailable, feedbackAvailable}) {
   const experience = pool.experience === true;
   const lines = [
     '[DELEGATION_ROUTER:POOL] If delegating, prefer routed_subagent for fresh text-only work. It cannot fork or change the parent model. Never silently replace a required fork.',
+    ...(tendency === 'autonomous' ? [] : [
+      `Delegation advice (${tendency}), subject to user instructions and host limits: ${advice[tendency]} Keep trivial tasks local and avoid duplicate work or conflicting writes.`,
+    ]),
     'Pass the exact target={provider,model,effort} (null only if listed) and matching policy_revision. Use name, not childId, for Team tasks and messages.',
     'Honor explicit user choices exactly or report the block. Otherwise choose without confirmation by task fit, acceptance criteria, risk, pool preference and total cost including rework.',
   ];
@@ -68,7 +78,7 @@ export function renderGuidance({policy,authorizedRoutes,routeListing=true,insigh
   if (!policy?.enabled || !Array.isArray(authorizedRoutes)) return '';
   const {models, capabilities, pool}=authorizedChoices(policy,authorizedRoutes);
   if (!models.length) return '';
-  return poolGuidance({revision:digest(policy),pool,capabilities,routeListing,insightsAvailable,feedbackAvailable});
+  return poolGuidance({revision:digest(policy),tendency:tendencyOf(policy),pool,capabilities,routeListing,insightsAvailable,feedbackAvailable});
 }
 export function mountGuidance(ctx,{readConfig,readAuthorization,registry}) {
   let service;try{service=ctx.get?.('systemPrompt',false);}catch{return ()=>{};}

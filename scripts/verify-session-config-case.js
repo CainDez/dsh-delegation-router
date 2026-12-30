@@ -79,6 +79,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   const lookup = {action:'inspect',capability_provider:'local',capability_model:original.model};
   const initial = await success(lookup);
   assert.deepEqual(initial.preset,ui.configs[0]);
+  assert.equal(initial.delegationTendency,'autonomous');
   assert.equal(initial.storedSchemaVersion,8);
   assert.deepEqual(initial.capability,capability);
   assert.deepEqual(initial.affectedPresets.map(({id})=>id),['config-1','config-2']);
@@ -137,11 +138,25 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   assert.equal(savedUi.activeConfigId,'new'); assert.equal(savedUi.enabled,true);
   assert.deepEqual(savedUi.configs.slice(0,-1),previous.configs);assert.deepEqual(savedUi.capabilities,previous.capabilities);
   assert.deepEqual(savedUi.configs.at(-1).pool,{...livePolicy.pool,preference:'quality'});
+  const tendency = {action:'preview',delegation_tendency:'balanced'};
+  state.canApprove=false;
+  preview=await success(tendency);
+  assert.deepEqual(preview.changes,{delegationTendency:{before:'autonomous',after:'balanced'}});
+  assert.equal(preview.requiresUserApproval,true);
+  assert.match(JSON.stringify(await run({action:'apply',preview_id:preview.previewId})),/did not grant/);
+  assert.equal(state.writes,3); assert.deepEqual(entry.options.config.ui,savedUi);
+  state.canApprove=true;
+  preview=await success(tendency);
+  const advised=await success({action:'apply',preview_id:preview.previewId});
+  assert.equal(advised.routing.state,'active'); assert.notEqual(advised.routing.activeRevision,active.routing.activeRevision);
+  assert.equal(instance.manager.status().configuredDelegationTendency,'balanced');
+  assert.deepEqual(entry.options.config.ui,{...savedUi,delegationTendency:'balanced'});
   for (const [args,expected] of [[{activate_preset_id:'config-2'},'active'],[{routing_enabled:false},'disabled']]) {
     preview=await success({action:'preview',...args});
     assert.equal((await success({action:'apply',preview_id:preview.previewId})).routing.state,expected);
+    assert.equal((await success({action:'inspect'})).delegationTendency,'balanced');
   }
-  assert.equal(state.writes,5); assert.equal(instance.manager.status().enabled,false);
+  assert.equal(state.writes,6); assert.equal(instance.manager.status().enabled,false);
   assert.equal(entry.options.config.ui.activeConfigId,'config-2');
-  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,poolPreferenceRoundTrip:true,legacyFieldsRejected:true,sharedCapabilityRoundTrip:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
+  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,poolPreferenceRoundTrip:true,delegationTendencyRoundTrip:true,legacyFieldsRejected:true,sharedCapabilityRoundTrip:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
 }

@@ -7,7 +7,7 @@ import { isVolatile } from '@deepseek-ai/cosmokit';
 import manifest from '../package.json' with { type: 'json' };
 import { LiveRouter } from './live-router.js';
 import { RouterConfig } from './ui-config.js';
-import { compilePluginConfig, configuredTargets } from './config.js';
+import { compilePluginConfig, configuredTargets, tendencyOf } from './config.js';
 import { digest } from './runtime.js';
 import { FileJournal } from './journal.js';
 import { fail, assertActive } from './errors.js';
@@ -342,7 +342,7 @@ export class SubagentRouterService extends Service {
     this.ctx.effect(() => () => sessionConfig.close(), 'delegationRouter.sessionConfig');
     registry.register(defineTool({
       name:'delegation_config',
-      description:'Inspect or preview model pools, routing and shared notes. Show changes, then review in chat for owner save or apply when requested. Pool grants, activation and routing switches always require the owner. No Agent creation.',
+      description:'Inspect or preview model pools, routing, delegation tendency and shared notes. Show changes, then review in chat for owner save or apply when requested. Pool grants, activation, tendency changes and routing switches always require the owner. No Agent creation.',
       parameters:sessionConfigParameters, output,
       execute:(args,exec)=>sessionConfig.execute(args,exec),
     }));
@@ -392,7 +392,7 @@ export class SubagentRouterService extends Service {
       description: 'List authorized pool targets, capabilities, costs, preferences and the current policy_revision. Listing is not preflight.',
       parameters: {},
       output: {...output, schema:{type:'object',additionalProperties:false,properties:{
-        policy_revision:{type:'string'}, models:{type:'array',items:output.schema.properties.selected},
+        policy_revision:{type:'string'}, delegationTendency:{type:'string'}, models:{type:'array',items:output.schema.properties.selected},
         capabilities:{type:'array',items:{type:'object',additionalProperties:true}}, pool:{type:'object',additionalProperties:true}, eligibility:{type:'string'}
       }}},
       execute: async (args, exec) => {
@@ -405,7 +405,7 @@ export class SubagentRouterService extends Service {
         const choices = authorizedChoices(config.policy,authorized);
         this.assertRoot(exec.agent); assertActive(exec.signal);
         return {
-          policy_revision: revision,
+          policy_revision: revision, delegationTendency: tendencyOf(config.policy),
           ...choices,
           eligibility: 'No model has been preflighted by this listing. Creation checks only the chosen model and effort against current requirements and host authorization; no fallback.'
         };

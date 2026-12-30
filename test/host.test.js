@@ -180,6 +180,19 @@ test('rejects a replaced live parent and changed settings after asynchronous nat
   }
 });
 
+test('delegation advice changes the policy revision but never authorizes, probes or starts a target',async()=>{
+  const h=makeHost(),service=new RouterService(h.ctx,h.config);await service[init]();
+  const call=(name,args={})=>h.definitions.get(name).definition.execute(args,h.exec);
+  const original=await call('delegation_routes'); assert.equal(original.delegationTendency,'autonomous');
+  h.config.ui.delegationTendency='proactive';
+  const listing=await call('delegation_routes'), status=await call('router_status');
+  assert.equal(status.configuredDelegationTendency,'proactive'); assert.equal(listing.delegationTendency,'proactive');
+  assert.notEqual(listing.policy_revision,original.policy_revision); assert.equal(status.configuredRevision,listing.policy_revision);
+  assert.deepEqual(listing.models,original.models); assert.deepEqual(listing.pool,original.pool);
+  await assert.rejects(call('routed_subagent',{...request,target:original.models[0],policy_revision:original.policy_revision}),{code:'STALE_POLICY'});
+  assert.equal(h.ctx.metadataLookups,0); assert.equal(h.ctx.preflights.length,0); assert.deepEqual(h.ctx.stages,[]);
+});
+
 test('pool discovery and dispatch ignore stale parent creation options',async()=>{
   const h=makeHost();h.config.ui.configs[0].pool.targets=[poolHigh];
   const service=new RouterService(h.ctx,h.config);await service[init]();
