@@ -323,6 +323,42 @@ function mirrorFor(h, refresh) {
   return () => reads;
 }
 
+test('experience reports an unavailable routing settings entry without reloading or replaying the request', async context => {
+  for (const language of ['zh', 'en']) {
+    const h = setup(context, pooled(), language);
+    const reads = mirrorFor(h, () => assert.fail('must not reload settings'));
+    h.invoke = () => refused('POOL_SETTINGS_UNAVAILABLE');
+    await h.click('poolHistory');
+    const nodes = h.nodes();
+    assert.ok(nodes.some(node => node?.props?.role === 'alert' && node.props.children.includes(h.t('POOL_SETTINGS_UNAVAILABLE'))));
+    assert.ok(!nodes.includes(h.t('POOL_STALE')));
+    assert.doesNotMatch(JSON.stringify(nodes), /private diagnostic/);
+    assert.equal(h.all('data-pool-record').length, 0);
+    assert.equal(h.all('data-pool-suggestions').length, 0);
+    assert.deepEqual(h.requests, [{ action: 'summary', activeConfigId: 'work', revision: 4 }]);
+    assert.equal(reads(), 0); assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0);
+  }
+});
+
+test('capability drafts report an unavailable routing settings entry without reloading, replaying or saving', async context => {
+  for (const language of ['zh', 'en']) {
+    const h = setup(context, pooled(), language);
+    const reads = mirrorFor(h, () => assert.fail('must not reload settings'));
+    h.invoke = () => refused('POOL_SETTINGS_UNAVAILABLE');
+    h.click('poolDraft');
+    h.fill('poolMethod', 'ai'); h.fill('poolGenerator', identity(high));
+    await h.click('poolGenerateAI');
+    const nodes = h.nodes();
+    assert.ok(nodes.some(node => node?.props?.role === 'alert' && node.props.children.includes(h.t('POOL_SETTINGS_UNAVAILABLE'))));
+    assert.ok(!nodes.includes(h.t('POOL_STALE')) && !nodes.includes(h.t('poolDraftStale')));
+    assert.doesNotMatch(JSON.stringify(nodes), /private diagnostic/);
+    assert.equal(h.all('data-pool-draft').length, 0);
+    assert.equal(h.field('poolGenerator').props.value, identity(high));
+    assert.deepEqual(h.requests, [{ action: 'draft', activeConfigId: 'work', revision: 4, targets: [low, high, plain], generator: high, language }]);
+    assert.equal(reads(), 0); assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0);
+  }
+});
+
 test('history refresh revalidates the host once, adopts silent changes and validates records against the new scope', async context => {
   const h = setup(context, pooled(), 'zh'), changed = pooled();
   changed.configs[2].pool.targets = [target('new-model')]; changed.configs[2].pool.experience = true;

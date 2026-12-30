@@ -10,8 +10,9 @@ import { fail } from './errors.js';
 const invalid = () => fail('INVALID_POOL_REQUEST', 'Invalid pool settings request');
 const stale = () => fail('POOL_STALE', 'Reload the active saved model pool');
 const layerMismatch = () => fail('POOL_LAYER_MISMATCH', 'The model pool configuration layers do not agree');
+const settingsUnavailable = () => fail('POOL_SETTINGS_UNAVAILABLE', 'The router settings entry is unavailable');
 const fields = { summary:[], clear:[], remove:['id'], disable:['id'], correct:['id','outcome'], draft:['targets','generator','language'] };
-const publicErrors = new Set(['INVALID_POOL_REQUEST','POOL_STALE','POOL_LAYER_MISMATCH','POOL_UNAVAILABLE','INVALID_DRAFT_REQUEST',
+const publicErrors = new Set(['INVALID_POOL_REQUEST','POOL_STALE','POOL_LAYER_MISMATCH','POOL_SETTINGS_UNAVAILABLE','POOL_UNAVAILABLE','INVALID_DRAFT_REQUEST',
   'DRAFT_METADATA','DRAFT_PREPARE','DRAFT_AUTHORIZATION','DRAFT_GENERATION','DRAFT_OUTPUT','DRAFT_TIMEOUT','ABORTED','DRAFT_BUSY']);
 
 export function parsePoolRequest(request) {
@@ -31,14 +32,25 @@ export function parsePoolRequest(request) {
   return request;
 }
 
+function liveSettingsForm(service) {
+  try {
+    const ns = service.settingsNamespace();
+    if (typeof ns === 'string' && ns) {
+      const rows = service.ctx.get('settings')?.describe?.({redactSecrets:true});
+      const form = Array.isArray(rows) ? rows.find(row => row.ns === ns) : undefined;
+      if (form?.applies === 'live') return form;
+    }
+  } catch { /* Do not expose host settings diagnostics through the RPC. */ }
+  settingsUnavailable();
+}
+
 // The UI never passes a config body, file path or project to this endpoint.
 // Compare the effective form with the live volatile value, including overrides.
 function savedPool(service, request, signal) {
   signal.throwIfAborted();
   if (service.manager.closed || service.ctx.invocation?.peer?.principal?.kind !== 'owner') stale();
-  const ns = service.settingsNamespace();
-  const form = ns && service.ctx.get('settings')?.describe({redactSecrets:true}).find(row => row.ns === ns);
-  if (form?.applies !== 'live' || form.revision !== request.revision || form.value?.ui?.activeConfigId !== request.activeConfigId) stale();
+  const form = liveSettingsForm(service);
+  if (form.revision !== request.revision || form.value?.ui?.activeConfigId !== request.activeConfigId) stale();
   const sets = normalizeConfigSets(form.value.ui);
   if (!isDeepStrictEqual(service.readConfigSource().ui, form.value.ui) ||
       (form.user?.ui !== undefined && !isDeepStrictEqual(sets, normalizeConfigSets(form.user.ui)))) layerMismatch();

@@ -38,6 +38,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   });
   const parent = { id:'config-parent', session:{header:{origin:'user'},append:(event,data)=>state.audit.push([event,data])} };
   const ctx = {
+    reflect:{provide(name) { assert.equal(name,'delegationRouter'); }},
     fiber:{entry}, get:key=>({settings,approval,subagentModelSelection:{allowedRoutes:()=>[original,target]}})[key],
     llm:{listProviders:()=>[{id:'local'}], listModels:()=>[{id:original.model},{id:target.model}],
       async resolveModelInfo(provider,id){return {provider,id};}, resolveCallConfig(){assert.fail('No inference preflight');}},
@@ -56,10 +57,10 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
     },
   };
   Object.defineProperty(approval,'ctx',{value:ctx});
-  const instance = Object.create(Router.prototype);
   const {join} = await import('node:path');
-  Object.defineProperties(instance,{ctx:{value:ctx},configSource:{value:state.source},policy:{value:compilePluginConfig({ui}).policy},
-    defaultAuditFile:{value:join(tmp,'config-review.jsonl')}});
+  const instance = new Router(ctx,state.source);
+  instance.defaultAuditFile = join(tmp,'config-review.jsonl');
+  assert.equal(instance.settingsNamespace(),entry.options.id);
   await instance[Service.init]();
   const pipeline = new ToolExecutionPipeline(ctx,ctx.tools);
   let sequence = 0;

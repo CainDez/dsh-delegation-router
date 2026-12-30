@@ -15,7 +15,7 @@ class RpcError extends Error {
 }
 
 function harness() {
-  const counters = {lists:0, resolved:[], prepared:0, streamed:0, stores:0, recordReads:0, managed:[], settings:0};
+  const counters = {providers:0, lists:0, resolved:[], prepared:0, streamed:0, stores:0, recordReads:0, managed:[], settings:0, liveReads:0};
   const ui = {schemaVersion:8, activeConfigId:'work', enabled:true, configs:[
     {id:'work',name:'Work',pool:{preference:'balanced',experience:true,targets:[{...low,note:'PRIVATE',cost:'low'},high,{...disabled,enabled:false},generator]}},
     {id:'old',name:'Other',pool:{preference:'balanced',targets:[low]}}
@@ -27,7 +27,7 @@ function harness() {
     subagentModelSelection:{allowedRoutes:() => state.allowed}
   };
   const llm = {
-    listProviders:() => [{id:low.provider}],
+    listProviders:() => { counters.providers++; return [{id:low.provider}]; },
     async listModels() { counters.lists++; return state.listed.map(id => ({id})); },
     async resolveModelInfo(provider, id) {
       counters.resolved.push(id);
@@ -50,10 +50,10 @@ function harness() {
   };
   const store = {ownerRecords:scope => { counters.recordReads++; state.scope = scope; return state.records; }, manage:input => counters.managed.push(input)};
   const host = {ctx:{get invocation(){ return {peer:{principal:{kind:state.principal}}}; }, get:name => services[name],llm},
-    catalogRemoteError:RpcError,catalogRequests:new Set(),settingsNamespace:() => 'router',readConfigSource:() => ({ui:state.live}),
+    catalogRemoteError:RpcError,catalogRequests:new Set(),settingsNamespace:() => 'router',readConfigSource:() => { counters.liveReads++; return {ui:state.live}; },
     manager:{status:() => ({enabled:true})}, poolTools:{store:() => { counters.stores++; return store; }, manage:(target,args) => target.manage(args)}};
   const run = (args, signal) => invokePoolRemote(host, {...base,...args}, signal);
-  return {state,counters,host,form,ui,run};
+  return {state,counters,host,form,ui,run,services};
 }
 
 test('pool wire codec rejects caller-supplied scopes, patches, duplicates, malformed values and accessors', () => {
@@ -97,6 +97,34 @@ test('each configuration layer mismatch rejects summary, writes and draft before
     assert.equal(counters.lists,0);assert.deepEqual(counters.resolved,[]);assert.equal(counters.prepared,0);
     assert.equal(host.catalogRequests.size,0);
   }
+});
+
+test('unavailable settings entry rejects history, writes and drafts safely before touching config, storage or models', async t => {
+  const cases = {
+    'missing namespace': ({host}) => { host.settingsNamespace = () => undefined; },
+    'missing service': ({services}) => { delete services.settings; },
+    'missing describe method': ({services}) => { delete services.settings.describe; },
+    'unmatched namespace': ({form}) => { form.ns = 'private-other-settings'; },
+    'non-live form': ({form}) => { form.applies = 'restart'; },
+    'describe failure': ({services}) => { services.settings.describe = () => { throw Error('PRIVATE settings failure'); }; },
+    'invalid describe result': ({services}) => { services.settings.describe = () => undefined; },
+  };
+  for (const [name, breakEntry] of Object.entries(cases)) await t.test(name, async () => {
+    const fixture = harness();
+    const {run,counters,host} = fixture;
+    breakEntry(fixture);
+    for (const args of [{action:'summary'}, {action:'clear'}, {action:'remove',id:'id-1'},
+      {action:'disable',id:'id-1'}, {action:'correct',id:'id-1',outcome:'partial'}, draft, ai]) {
+      await assert.rejects(run(args), error => {
+        assert.deepEqual(error.data, {code:'POOL_SETTINGS_UNAVAILABLE'});
+        assert.doesNotMatch(error.message + JSON.stringify(error), /PRIVATE|private-/);
+        return error.code === 'delegation-router/pool';
+      }, args.action);
+    }
+    const {settings, ...downstream} = counters;
+    assert.deepEqual(downstream, {providers:0, lists:0, resolved:[], prepared:0, streamed:0, stores:0, recordReads:0, managed:[], liveReads:0});
+    assert.equal(host.catalogRequests.size, 0); assert.ok(!host.poolTools.generating);
+  });
 });
 
 test('owner-only suggestions are read-only, separate by effort, exclude non-evidence, and degrade safely', async () => {

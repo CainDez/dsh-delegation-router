@@ -511,6 +511,7 @@ window.__ModuleLoader__.load({
   "poolDraftFailed": "未获得可核对的完整草稿。未自动重试，配置未更改。",
   "POOL_STALE": "模型池版本仍不一致。请稍后刷新，或重新加载设置页。",
   "POOL_LAYER_MISMATCH": "已保存的模型池与实际生效的配置不一致。请检查配置覆盖项。",
+  "POOL_SETTINGS_UNAVAILABLE": "路由设置入口不可用。请检查委派路由插件是否已启用并正常运行。",
   "poolSwitched": "当前模型池已切换，已退出原页面。请核对当前池后重新打开。",
   "poolRefreshFailed": "未能获取最新模型池设置。请检查连接后重新加载设置页。",
   "poolWriteStale": "模型池设置已变化，操作未自动重试。请刷新记录后再决定是否继续。",
@@ -833,6 +834,7 @@ window.__ModuleLoader__.load({
   "poolDraftFailed": "Could not verify the complete batch. No automatic retry or settings change.",
   "POOL_STALE": "The pool revision still differs. Refresh later or reload settings.",
   "POOL_LAYER_MISMATCH": "The saved and effective pools differ. Check configuration overrides.",
+  "POOL_SETTINGS_UNAVAILABLE": "The routing settings entry is unavailable. Check that the delegation router plugin is enabled and running.",
   "poolSwitched": "The active pool changed. The previous page was closed. Check the current pool before reopening it.",
   "poolRefreshFailed": "Could not get the latest pool settings. Check the connection and reload settings.",
   "poolWriteStale": "Pool settings changed. No automatic retry was made. Refresh the records before deciding whether to continue.",
@@ -1769,7 +1771,7 @@ window.__ModuleLoader__.load({
             }
             return;
           }
-          const message = ['POOL_STALE', 'POOL_LAYER_MISMATCH', 'POOL_UNAVAILABLE', 'DRAFT_AUTHORIZATION', 'DRAFT_PREPARE', 'DRAFT_BUSY', 'DRAFT_OUTPUT', 'DRAFT_METADATA', 'DRAFT_TIMEOUT', 'DRAFT_GENERATION'].includes(code)
+          const message = ['POOL_STALE', 'POOL_LAYER_MISMATCH', 'POOL_SETTINGS_UNAVAILABLE', 'POOL_UNAVAILABLE', 'DRAFT_AUTHORIZATION', 'DRAFT_PREPARE', 'DRAFT_BUSY', 'DRAFT_OUTPUT', 'DRAFT_METADATA', 'DRAFT_TIMEOUT', 'DRAFT_GENERATION'].includes(code)
             ? code : request.action === 'draft' ? 'poolDraftFailed' : write ? 'poolRecordUnconfirmed' : 'poolSummaryFailed';
           if (live()) this.update({ poolAction: { ...pending, busy: false,
             error: message } });

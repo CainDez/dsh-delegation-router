@@ -33,7 +33,7 @@ for (const key of ['exec','execSync','execFile','execFileSync','spawn','spawnSyn
 syncBuiltinESMExports();
 const source = new URL('../src/',import.meta.url).href;
 const hook = registerHooks({resolve(specifier,context,next) {
-  if (context.parentURL?.startsWith(source) && specifier.startsWith('@deepseek-ai/')) {
+  if (context.parentURL?.startsWith(source) && (specifier.startsWith('@deepseek-ai/') || specifier === 'zod')) {
     return next(pathToFileURL(hostRequire.resolve(specifier)).href,context);
   }
   return next(specifier,context);
@@ -41,13 +41,13 @@ const hook = registerHooks({resolve(specifier,context,next) {
 const hostImport = name => import(pathToFileURL(hostRequire.resolve(name)).href);
 let host, client, unmount;
 try {
-  const {Context,Service} = await hostImport('@deepseek-ai/cordis');
+  const {Context} = await hostImport('@deepseek-ai/cordis');
   const {TypertRegistry} = await hostImport('@deepseek-ai/dsh-typert-registry');
   const {TypertGatewayService} = await hostImport('@deepseek-ai/dsh-api-gateway');
   const {apply:applyClient} = await hostImport('@deepseek-ai/dsh-api-gateway/client');
-  const {catalogDescriptors,mountCatalogRemote,invokeCatalogRemote} = await import('../src/catalog-remote.js');
-  const {invokePoolRemote} = await import('../src/pool-remote.js');
-  const {SettingsReviews, invokeReviewRemote, reviewProjection} = await import('../src/settings-review.js');
+  const {catalogDescriptors,mountCatalogRemote} = await import('../src/catalog-remote.js');
+  const {SubagentRouterService} = await import('../src/router-service.js');
+  const {SettingsReviews, reviewProjection} = await import('../src/settings-review.js');
   const {SessionConfig} = await import('../src/session-config.js');
   const {z} = await hostImport('zod');
 
@@ -84,28 +84,43 @@ try {
       assert.equal(channel,'/api'); capturedRpc = {matches,handler}; resolveReady(); return () => {};
     }}});
   });
-  const gateway = new TypertGatewayService(host,{});
+  // Direct RPCs rebind this.ctx to the gateway. Give the two Cordis fibers
+  // different Loader entries; never stub the production settingsNamespace().
+  let gateway;
+  await host.plugin({name:'detachedGateway', apply(ctx) {
+    ctx.fiber.entry = {options:{id:'typert-gateway'}};
+    gateway = new TypertGatewayService(ctx,{});
+  }});
   const target = {provider:provider.id,model:'worker',effort:'low'};
   const ui = {schemaVersion:8,activeConfigId:'current',configs:[{id:'current',name:'Current',pool:{preference:'balanced',targets:[target]}}],capabilities:[]};
   const request = {action:'summary',activeConfigId:ui.activeConfigId,revision:4};
-  host.provide('settings',{describe:()=>[{ns:'detached',revision:4,applies:'live',value:{ui}}]});
+  const form = {ns:'delegation-router',revision:4,applies:'live',value:{ui},user:{ui}};
+  const forms = [{ns:'typert-gateway',revision:4,applies:'live',value:{}},form];
+  host.provide('settings',{describe:()=>forms});
   const root = { id:'detached-review' };
   host.provide('agents',{get:id=>id === root.id ? root : undefined});
   const reviews = new SettingsReviews();
-  class DetachedCatalogReceiver extends Service {
-    constructor(ctx) { super(ctx,'delegationRouter'); }
+  let receiver, storeReads = 0;
+  const records = [];
+  class DetachedCatalogReceiver extends SubagentRouterService {
     manager = {status:()=>({enabled:false})};
-    poolTools = {store:()=>undefined};
-    settingsNamespace() { return 'detached'; }
-    readConfigSource() { return {ui}; }
+    poolTools = {store(readOnly) {
+      storeReads++; assert.equal(readOnly,true);
+      return {ownerRecords(scope) { assert.deepEqual(scope.targets,[target]); return records; }};
+    }};
     settingsReviews = reviews;
     assertRoot(agent) { assert.equal(agent,root); }
-    reviewSettings(request,signal) { counts.businessCalls++; return invokeReviewRemote(this,request,signal); }
-    poolData(request,signal) { counts.businessCalls++; return invokePoolRemote(this,request,signal); }
-    modelCatalog(signal) { counts.businessCalls++; return invokeCatalogRemote(this,signal); }
+    reviewSettings(...args) { counts.businessCalls++; return super.reviewSettings(...args); }
+    poolData(...args) { counts.businessCalls++; return super.poolData(...args); }
+    modelCatalog(...args) { counts.businessCalls++; return super.modelCatalog(...args); }
   }
-  const receiver = new DetachedCatalogReceiver(host);
-  await mountCatalogRemote(receiver);
+  await host.plugin({name:'detachedRouter', async apply(ctx) {
+    ctx.fiber.entry = {options:{id:'delegation-router'}};
+    receiver = new DetachedCatalogReceiver(ctx,{ui});
+    await mountCatalogRemote(receiver);
+  }});
+  assert.notEqual(receiver.ctx.fiber,gateway.ctx.fiber);
+  assert.equal(receiver.settingsNamespace(),form.ns);
   await rpcReady;
   const signal = new AbortController().signal;
   const owner = {principal:{kind:'owner'},signal}, guest = {principal:{kind:'detached-guest'},signal};
@@ -156,6 +171,9 @@ try {
   assert.equal(ownerOnly.ok,false); assert.equal(ownerOnly.error.code,'gateway/forbidden');
   const poolOwnerOnly = await rpc('poolData',{request},guest);
   assert.equal(poolOwnerOnly.ok,false); assert.equal(poolOwnerOnly.error.code,'gateway/forbidden');
+  const draftGuest = await rpc('poolData',{request:{...request,action:'draft',targets:[target],generator:target}},guest);
+  assert.equal(draftGuest.ok,false); assert.equal(draftGuest.error.code,'gateway/forbidden');
+  assert.equal(storeReads,0);
   allowNonOwner = false;
   assert.equal(counts.metadata,metadataBeforeDenials,'denied principals never reach the adapter');
   assert.equal(counts.fakePreparations,0,'the catalog never prepares inference');
@@ -182,14 +200,67 @@ try {
   assert.equal(transportCalls[0].endpoint,'delegationRouter/modelCatalog');
   assert.equal(transportCalls[0].keys.includes('request'),false,'the catalog RPC takes no request payload');
   const poolResult = await client.remote.delegationRouter.poolData(request,signal);
+  const draft = await client.remote.delegationRouter.poolData({...request,action:'draft',targets:[target]},signal);
+  assert.deepEqual([poolResult.ok,draft.ok],[true,true],JSON.stringify({history:poolResult.error,draft:draft.error}));
   assert.equal(poolResult.ok,true,JSON.stringify(poolResult));
   assert.deepEqual(poolResult.value,{records:[],suggestions:[{kind:'missing',...target},{kind:'cost',...target}]});
   assert.deepEqual(transportCalls.at(-1),{endpoint:'delegationRouter/poolData',keys:['request']});
   const stale = await client.remote.delegationRouter.poolData({...request,revision:3,action:'clear'},signal);
   assert.equal(stale.ok,false);assert.equal(stale.error.details.code,'POOL_STALE');
-  const draft = await client.remote.delegationRouter.poolData({...request,action:'draft',targets:[target]},signal);
+  const wrongPool = await client.remote.delegationRouter.poolData({...request,activeConfigId:'other'},signal);
+  assert.equal(wrongPool.ok,false);assert.equal(wrongPool.error.details.code,'POOL_STALE');
+  forms.pop(); // The gateway settings remain available, but the router entry is missing.
+  const missingEntry = await client.remote.delegationRouter.poolData(request,signal);
+  assert.equal(missingEntry.ok,false);assert.equal(missingEntry.error.details.code,'POOL_SETTINGS_UNAVAILABLE');
+  forms.push(form);
+  assert.equal(storeReads,1);
   assert.equal(draft.ok,true,JSON.stringify(draft));assert.match(draft.value.drafts[0].generated,/65536/);
   assert.deepEqual(ui.capabilities,[]);
+
+  // Drive the native client state through the mounted client and real Host RPC.
+  // No React substitute, live profile, model connection or settings writer.
+  const snapshot = {...form, status:'ready', writable:true};
+  const editor = new browser.RouterEditor({
+    configForms:{get(ns) { assert.equal(ns,form.ns); return {getSnapshot:()=>snapshot,subscribe:()=>()=>{}}; }, describe:()=>({})},
+    get(name) { assert.equal(name,'remote:delegationRouter'); return client.remote.delegationRouter; }
+  }, key=>browser.dictionaries.en[key]);
+  const view = new browser.RouterView();
+  const pageRequest = async input => {
+    const count = transportCalls.length;
+    view.go(input.action === 'draft' ? 'pool-drafts' : 'pool-history', {poolAction:{
+      token:editor.viewToken(),draft:editor.getSnapshot().draft,activeConfigId:ui.activeConfigId
+    }});
+    await view.requestPool(editor,input);
+    assert.equal(transportCalls.length,count+1,'one RPC per action without stale retries');
+    const action = view.getSnapshot().poolAction;
+    assert.equal(action.error,undefined); assert.equal(action.completed,input.action);
+    return action.result;
+  };
+  const record = {...target,id:'local-1',time:1700000000000,outcome:'first_pass',disabled:false,tags:['offline']};
+  records.push(record);
+  const history = await pageRequest({action:'summary'});
+  assert.equal(history.records[0].id,record.id); assert.equal(history.suggestions.length,2);
+  assert.equal(history.experienceUnavailable,false); assert.equal(storeReads,2);
+  const draftInput = {action:'draft',targets:[target],language:'en'};
+  const metadata = await pageRequest(draftInput);
+  assert.match(metadata.drafts[0].generated,/65536/); assert.equal(counts.fakePreparations,0);
+  // Enable a deterministic generator for exactly one explicit, authorized request.
+  const originalPrepare = fakeLlm.prepareCall;
+  let prepared = 0, streamed = 0;
+  fakeLlm.prepareCall = async (config,abort,configure) => {
+    prepared++; assert.equal(abort.aborted,false); assert.equal(config.reasoningEffort,target.effort);
+    configure({}, {provider:provider.id,id:target.model,reasoning:{efforts}});
+    return {config, async *stream() {
+      streamed++; yield {type:'block-end',index:0,block:{type:'text',text:'[["m1","extract"]]'}};
+      yield {type:'finish',reason:{kind:'stop'}};
+    }};
+  };
+  try {
+    const assisted = await pageRequest({...draftInput,generator:target});
+    assert.match(assisted.drafts[0].generated,/AI hypothesis.*extracting structured fields/);
+    assert.equal(prepared,1); assert.equal(streamed,1);
+    assert.equal(editor.getSnapshot().dirty,false); assert.deepEqual(ui.capabilities,[]);
+  } finally { fakeLlm.prepareCall = originalPrepare; editor.dispose(); }
 
   // Detached owner Settings document, exercised over the shipped gateway in
   // both directions. No native approval answerer or live profile is connected.
@@ -259,6 +330,8 @@ try {
   console.log(JSON.stringify({
     hostVersion: JSON.parse(await readFile(resolve(process.argv[2]),'utf8')).version,
     actualHostRegistry:true,actualHostGateway:true,actualHostClientMount:true,
+    separateGatewayAndRouterFibers:true,clientHistoryWithRecords:true,clientMetadataDraft:true,
+    offlineAiDraftPreparations:prepared,offlineAiDraftStreams:streamed,missingRouterEntryRejected:true,
     actualHostCatalogRpc:true,actualHostPoolRpc:true,actualOwnerReviewRpc:true,reviewReplayDenied:true,ownerDraftWithoutInference:true,retiredDraftRpcUnregistered:true,catalogOwnerGuard:true,
     ownerRpcEnvelope:true,nonOwnerPolicyRejected:true,nonOwnerBusinessGuardRejected:true,
     sanitizedFailureEnvelope:true,clientCancellation:true,cancellationCode:cancelled.error.code,mountDisposal:true,

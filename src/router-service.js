@@ -77,6 +77,9 @@ export class SubagentRouterService extends Service {
 
   constructor(ctx, config) {
     super(ctx, 'delegationRouter');
+    // Cordis rebinds this.ctx for remote calls. Only the settings namespace
+    // belongs to the mounting fiber; authorization must use the calling peer.
+    this.settingsNamespace = () => ctx.fiber.entry?.options?.id;
     this.configSource=config;
     const dir=ctx.get('profileContext')?.dir;
     this.defaultAuditFile=typeof dir==='string'&&isAbsolute(dir)?join(dir,'delegation-router','audit.jsonl'):undefined;
@@ -136,7 +139,6 @@ export class SubagentRouterService extends Service {
   }
 
   modelCatalog(signal) { return invokeCatalogRemote(this, signal); }
-  settingsNamespace() { return this.ctx.fiber.entry?.options?.id; }
   poolData(request, signal) { return invokePoolRemote(this, request, signal); }
   reviewSettings(request, signal) { return invokeReviewRemote(this, request, signal); }
 
