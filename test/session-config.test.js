@@ -342,9 +342,12 @@ test('creating and activating the first named pool never persists a synthetic pl
     await assert.rejects(h.execute({ ...request, routing_enabled: true }), { code: 'INVALID_CONFIG' });
     const plan = await h.execute(request);
     assert.equal(plan.changes.routing.after.id, id); assert.equal(plan.requiresUserApproval, true);
+    const blank = { id, name: 'My pool', pool: { ...pool(), experience: false, retentionDays: 90 } };
+    assert.deepEqual(plan.changes.createPool, { sourceIds: [], preset: blank });
     assert.equal(h.state.raw, undefined);
+    assert.deepEqual(h.calls, []);
     await h.execute(apply(plan));
-    assert.deepEqual(h.state.raw, { schemaVersion: 8, delegationTendency: 'balanced', activeConfigId: id, capabilities: [], configs: [plan.changes.createPool.preset] });
+    assert.deepEqual(h.state.raw, { schemaVersion: 8, delegationTendency: 'balanced', activeConfigId: id, capabilities: [], configs: [blank] });
     assert.equal(h.counts('write'), 1); assert.equal(h.counts('approval'), 1);
   }
   const h = harness(singlePool({}));
@@ -363,6 +366,24 @@ test('creating an inactive pool without stored settings keeps the default pool s
     { id: 'pool-1', name: 'Default pool', pool: pool() }, plan.changes.createPool.preset,
   ] });
   assert.equal(compilePluginConfig({ ui: h.state.raw }).policy.enabled, false);
+});
+
+test('rejected source lists neither stage a change nor displace an existing valid preview', async () => {
+  const h = harness();
+  const plan = await h.execute(editNote());
+  const rejectProbe = () => assert.fail('invalid source lists must not query the catalog');
+  h.llm.listProviders = h.llm.listModels = rejectProbe;
+  for (const source_ids of [['pool-1', 'other'], ['other', 'other'], ['other', 'missing']]) {
+    await assert.rejects(h.execute({ action: 'preview', create_pool: { id: 'copy', name: 'Copy', source_ids } }),
+      { code: 'INVALID_CONFIG_REQUEST' });
+  }
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.state.raw, fixture()); assert.deepEqual(h.state.live, fixture());
+  assert.equal(h.state.revision, 7);
+  assert.equal((await h.execute(apply(plan))).state, 'saved');
+  assert.deepEqual(h.state.raw.configs[0].pool, pool({ ...before, note: 'New scope' }));
+  assert.deepEqual(h.state.raw.configs[1], fixture().configs[1]);
+  assert.deepEqual(h.calls.map(([kind]) => kind), ['approval', 'write']);
 });
 
 test('unsupported storage cannot be inspected, previewed or overwritten', async () => {

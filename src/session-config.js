@@ -49,7 +49,7 @@ const poolFields = {
 const createPoolFields = {
   id: { type: 'string', required: true, description: 'New unique pool ID.' },
   name: { type: 'string', required: true, description: 'New unique pool name.' },
-  source_ids: { type: 'array', required: true, items: { type: 'string' }, description: 'Exact pool IDs to copy or merge; [] for a blank pool.' },
+  source_ids: { type: 'array', required: true, items: { type: 'string' }, description: '[] for a blank pool; ["id"] to copy one pool.' },
 };
 
 export const sessionConfigParameters = {
@@ -107,6 +107,9 @@ function requestOf(args) {
     if (create && (replace || Object.hasOwn(args, 'preset_id') || !spec || typeof spec !== 'object' || Array.isArray(spec) ||
       Object.keys(spec).some(key => !Object.hasOwn(createPoolFields, key)) || !Array.isArray(spec.source_ids))) {
       fail('INVALID_CONFIG_REQUEST', 'Create a separate pool with just id, name and source_ids; do not select a pool to replace.');
+    }
+    if (create && spec.source_ids.length > 1) {
+      fail('INVALID_CONFIG_REQUEST', 'Use source_ids: [] for a blank pool or a single pool ID in the array to copy.');
     }
     if ((Object.hasOwn(args, 'routing_enabled') && typeof args.routing_enabled !== 'boolean') ||
         (Object.hasOwn(args, 'activate_preset_id') && (!isConfigId(args.activate_preset_id) ||

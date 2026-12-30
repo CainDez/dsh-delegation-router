@@ -189,28 +189,17 @@ export function normalizeConfigSets(raw = initialConfig()) {
   return namedConfigs(raw);
 }
 
-// Pool copies are detached. Disabled targets stay disabled regardless of merge order.
+// Keep the array wire format, but never choose between conflicting source pools.
 export function poolDraft(sets, ids) {
   safeData(ids);
-  if (!Array.isArray(ids)) invalid('Expected source pool IDs');
+  if (!Array.isArray(ids) || ids.length > 1) invalid('Expected zero or one source pool ID');
   const valid = normalizeConfigSets(sets);
-  const pools = new Map(valid.configs.map(({ id, pool }) => [id, pool]));
-  const selected = [...new Set(ids)].map(id => {
-    if (!pools.has(id)) invalid('Unknown source pool ID');
-    return pools.get(id);
-  });
-  const targets = new Map();
-  for (const pool of selected) {
-    for (const item of pool.targets) {
-      const key = targetKey(item), prev = targets.get(key);
-      const row = { ...item, ...prev, enabled: item.enabled && prev?.enabled !== false };
-      if (row.pricing) row.pricing = { ...row.pricing };
-      targets.set(key, row);
-    }
-  }
-  if (targets.size > MAX_ITEMS) invalid('Too many merged targets; select fewer pools');
-  const source = selected.length === 1 ? selected[0] : undefined;
-  return { preference: 'balanced', experience: false, retentionDays: 90, ...source, targets: [...targets.values()] };
+  if (!ids.length) return { preference: 'balanced', experience: false, retentionDays: 90, targets: [] };
+  const source = valid.configs.find(entry => entry.id === ids[0]);
+  if (!source) invalid('Unknown source pool ID');
+  // The preview edits targets and their nested prices independently of the saved pool.
+  const targets = source.pool.targets.map(item => item.pricing ? { ...item, pricing: { ...item.pricing } } : { ...item });
+  return { ...source.pool, targets };
 }
 
 // End of shared pool schema. The browser embeds this exact implementation.

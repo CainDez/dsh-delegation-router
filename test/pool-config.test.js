@@ -105,17 +105,20 @@ test('strict v8 field validation covers inactive targets, costs, nullable effort
   assert.equal(reads, 0);
 });
 
-test('poolDraft selects exact pool ids, deduplicates repeated selections and starts empty without a selection', () => {
+test('poolDraft accepts a blank selection or one exact pool ID and rejects all multi-source selections', () => {
   const ui = collection();
-  for (const ids of ['auto', ['AUTO'], ['auto', 'missing'], Array(2)]) {
+  const snapshot = structuredClone(ui);
+  for (const ids of ['auto', ['AUTO'], ['missing'], ['auto', 'backup'], ['backup', 'auto'],
+    ['backup', 'backup'], ['auto', 'missing'], ['missing', 'auto'], Array(2)]) {
     assert.throws(() => poolDraft(ui, ids), { code: 'INVALID_CONFIG' });
   }
-  assert.deepEqual(poolDraft(ui, ['backup', 'backup']), { preference: 'economy', experience: false, retentionDays: 90,
+  assert.deepEqual(poolDraft(ui, ['backup']), { preference: 'economy', experience: false, retentionDays: 90,
     targets: [other, low, plain].map(row => ({ ...row, enabled: true })) });
-  assert.deepEqual(poolDraft(collection(), []), { preference: 'balanced', experience: false, retentionDays: 90, targets: [] });
+  assert.deepEqual(poolDraft(ui, []), { preference: 'balanced', experience: false, retentionDays: 90, targets: [] });
+  assert.deepEqual(ui, snapshot);
 });
 
-test('target and capability lists accept 4096 items but reject overflow, including merged pools', () => {
+test('target and capability lists accept 4096 items but reject overflow, including in a copy source', () => {
   const ui = collection();
   const targets = Array.from({ length: 4096 }, (_, i) => target(`model-${i}`));
   ui.configs[0].pool.targets = targets;
@@ -124,28 +127,22 @@ test('target and capability lists accept 4096 items but reject overflow, includi
   assert.equal(policy.pool.targets.length, 4096);
   assert.equal(policy.capabilities.length, 4096);
   assert.equal(poolDraft(ui, ['auto']).targets.length, 4096);
-  assert.throws(() => poolDraft(ui, ['auto', 'backup']), { code: 'INVALID_CONFIG' });
   invalid({ ...ui, capabilities: [...ui.capabilities, { provider: 'q', model: 'extra', description: 'Extra' }] });
   targets.push(other); invalid(ui);
+  assert.throws(() => poolDraft(ui, ['auto']), { code: 'INVALID_CONFIG' });
 });
 
-test('poolDraft never revives explicit exclusions in either merge order and returns detached editable pricing', () => {
+test('poolDraft preserves source fields and exclusions in a detached, editable copy', () => {
   const ui = collection();
   Object.assign(ui.configs[0].pool, { preference: 'quality', instruction: 'Prefer review', experience: true, retentionDays: 42 });
-  ui.configs.push({ id: 'extra', name: 'Extra', pool: { preference: 'custom', targets: [plain, { ...low, enabled: false }] } });
   const snapshot = structuredClone(ui);
   const single = poolDraft(ui, ['auto']);
-  assert.equal(single.preference, 'quality'); assert.equal(single.retentionDays, 42);
+  assert.deepEqual(single, { ...snapshot.configs[0].pool,
+    targets: snapshot.configs[0].pool.targets.map(row => ({ enabled: true, ...row })) });
+  assert.deepEqual(configuredTargets({ pool: single }), [low, high]);
+  single.targets[1].enabled = true;
   single.targets[0].pricing.input = 21;
-  for (const ids of [['auto', 'extra', 'backup'], ['backup', 'extra', 'auto']]) {
-    const draft = poolDraft(ui, ids);
-    assert.equal(draft.preference, 'balanced'); assert.equal(draft.retentionDays, 90);
-    assert.equal(Object.hasOwn(draft, 'instruction'), false);
-    assert.equal(draft.targets.length, 4); assert.equal(draft.experience, false);
-    assert.deepEqual(new Set(configuredTargets({ pool: draft })), new Set([high, other]));
-    const item = draft.targets.find(row => row.pricing);
-    assert.equal(item.enabled, false); assert.deepEqual(item.pricing, pricing);
-    item.pricing.output = 99; draft.targets.length = 0;
-  }
+  single.targets.length = 0;
   assert.deepEqual(ui, snapshot);
+  assert.deepEqual(poolDraft(ui, ['auto']).targets[0].pricing, pricing);
 });

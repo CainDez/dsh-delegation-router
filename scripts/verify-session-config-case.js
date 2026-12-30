@@ -129,6 +129,14 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   assert.deepEqual(entry.options.config.ui,previous); assert.equal(state.writes,2);
   state.canApprove=true;
   preview=await success(launch);
+  // A rejected multi-source request must not supersede the valid single-copy preview.
+  const auditLength = state.audit.length;
+  for (const source_ids of [['config-1','config-2'], ['config-1','config-1']]) {
+    const rejected = await run({...launch, create_pool:{...launch.create_pool, source_ids}});
+    assert.equal(rejected.isError,true);
+  }
+  assert.equal(state.audit.length,auditLength); assert.equal(state.writes,2);
+  assert.deepEqual(entry.options.config.ui,previous);
   const active=await success({action:'apply',preview_id:preview.previewId});
   assert.equal(active.state,'saved'); assert.equal(active.routing.state,'active',JSON.stringify(active));
   assert.equal(active.routing.authorizedCount,2);
@@ -159,5 +167,5 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   }
   assert.equal(state.writes,6); assert.equal(instance.manager.status().enabled,false);
   assert.equal(entry.options.config.ui.activeConfigId,'config-2');
-  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,poolPreferenceRoundTrip:true,delegationTendencyRoundTrip:true,legacyFieldsRejected:true,sharedCapabilityRoundTrip:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
+  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,poolPreferenceRoundTrip:true,delegationTendencyRoundTrip:true,legacyFieldsRejected:true,sharedCapabilityRoundTrip:true,multipleSourcesRejected:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
 }

@@ -25,6 +25,7 @@ function harness(ui = fixture(), options = {}) {
       calls.push(id);
       return { provider, id, ...(id === 'code' ? { reasoning: { efforts: state.efforts.map(id => ({ id })) } } : {}) };
     },
+    prepareCall() { assert.fail('configuration must not invoke a model'); },
   };
   const settings = {
     describe() { return [{ ns: 'router', applies: 'live', revision: state.revision, schema: { dict: { ui: {} } },
@@ -77,12 +78,15 @@ test('a profile-wide tendency change needs owner consent and never replaces pool
 
 test('one consent and one CAS create, select and enable a pool without overwriting other pools or re-enabling targets', async () => {
   const ui = fixture();
-  ui.enabled = false;
+  ui.enabled = false; ui.activeConfigId = 'pool-1';
   const h = harness(ui, { readAuthorization: allow, verifyRouting(agent, actual) {
     assert.equal(agent, h.agent); assert.deepEqual(actual, h.state.raw); return {state:'active', authorizedCount:1};
   } });
   const plan = await h.preview(createActive);
   assert.equal(plan.requiresUserApproval, true); assert.deepEqual(h.writes, []);
+  const expectedCopy = { id: 'copy', name: 'Copy', pool: { ...pool(), experience: false, retentionDays: 90,
+    targets: [{ ...low, enabled: true }, { ...high, enabled: false }] } };
+  assert.deepEqual(plan.changes.createPool, { sourceIds: ['work'], preset: expectedCopy });
   assert.deepEqual(plan.grants,[{kind:'create',activate:true},{kind:'allow',count:1},
     {kind:'routing',from:ui.activeConfigId,to:'copy',before:false,after:true}]);
   const { before, after } = plan.changes.routing;
@@ -91,10 +95,10 @@ test('one consent and one CAS create, select and enable a pool without overwriti
   const saved = await h.apply(plan);
   assert.deepEqual(saved.routing, {state:'active',activePresetId:'copy',enabled:true,authorizedCount:1});
   assert.equal(h.approvals.length, 1); assert.equal(h.writes.length, 1);
-  assert.match(h.approvals[0], /当前模型池 work → copy/);
+  assert.match(h.approvals[0], /当前模型池 pool-1 → copy/);
   assert.doesNotMatch(h.approvals[0], /不切换模型池|未激活|inactive pool/);
   assert.deepEqual(JSON.parse(h.approvals[0].split('\n')[1]), plan.changes);
-  assert.deepEqual(h.state.raw, { ...ui, activeConfigId: 'copy', enabled: true, configs: [...ui.configs, plan.changes.createPool.preset] });
+  assert.deepEqual(h.state.raw, { ...ui, activeConfigId: 'copy', enabled: true, configs: [...ui.configs, expectedCopy] });
   assert.deepEqual(h.calls, ['code','code']); assert.equal(h.state.raw.configs.at(-1).pool.targets.at(-1).enabled, false);
   assert.equal((await h.preview({ activate_preset_id:'copy',routing_enabled:true })).state, 'no-change');
 });
@@ -303,29 +307,43 @@ test('resetting omitted fields to broader defaults is an explicit grant, even on
   assert.deepEqual(h.state.raw, ui); assert.deepEqual(h.writes, []);
 });
 
-test('approved copies and merges preserve originals and active policy, including disabled targets', async () => {
-  for (const ids of [['work'], ['work', 'pool-1'], ['pool-1', 'work']]) {
-    const ui = fixture();
-    // An exclusion in either input wins, regardless of the merge order.
-    ui.configs[0].pool.targets.push(high);
-    const h = harness(ui);
-    const preview = await h.preview(create(ids));
-    assert.deepEqual(h.state.raw, ui); assert.equal(preview.requiresUserApproval, true);
-    assert.deepEqual(preview.changes.createPool.sourceIds, ids);
-    const copy = preview.changes.createPool.preset;
-    const enabled = ids.length === 1 ? [low] : [low, plain];
-    assert.deepEqual(configuredTargets(copy), enabled);
-    assert.deepEqual(copy.pool.targets.filter(t => !t.enabled), [{ ...high, enabled: false }]);
-    h.state.decision = 'denied';
-    await assert.rejects(h.apply(preview), { code: 'CONFIG_NOT_APPROVED' });
-    assert.deepEqual(h.writes, []); assert.deepEqual(h.state.raw, ui);
-    h.state.decision = 'allowed-once';
-    const saved = await h.apply(await h.preview(create(ids)));
-    assert.equal(saved.state, 'saved'); assert.deepEqual(saved.target, { id: 'copy', name: 'Copy' });
-    assert.deepEqual(h.calls, Array(3).fill(enabled.map(t => t.model)).flat());
-    assert.deepEqual(h.state.raw, { ...ui, configs: [...ui.configs, copy] });
-    assert.deepEqual(compile(h.state.raw), compile(ui)); assert.equal(h.writes.length, 1);
+test('multi-source create-and-activate requests fail before catalog, authorization, approval or writes', async () => {
+  const ui = fixture();
+  const rejectProbe = () => assert.fail('invalid request attempted a catalog or authorization check');
+  const h = harness(ui, { llm: { listProviders: rejectProbe, listModels: rejectProbe, resolveModelInfo: rejectProbe, prepareCall: rejectProbe },
+    readAuthorization: rejectProbe });
+  for (const ids of [['work', 'pool-1'], ['pool-1', 'work'], ['work', 'work'], ['work', 'missing'], ['missing', 'work']]) {
+    await assert.rejects(h.preview({ ...createActive, ...create(ids) }), { code: 'INVALID_CONFIG_REQUEST' });
   }
+  assert.deepEqual(h.calls, []); assert.deepEqual(h.approvals, []); assert.deepEqual(h.writes, []);
+  assert.deepEqual(h.state.raw, ui); assert.equal(h.state.revision, 12);
+});
+
+test('approved single-source copies preserve originals, source settings and the active policy', async () => {
+  const ui = fixture();
+  ui.configs[0].pool.targets.push(high);
+  const source = ui.configs[1].pool;
+  Object.assign(source, { preference: 'custom', instruction: 'Prefer precise reviews', experience: true, retentionDays: 42 });
+  source.targets[0] = { ...low, billing: 'api', cost: 'low', note: 'Reviews',
+    pricing: { currency: 'USD', input: 0, output: 2, cacheRead: 0.01, cacheWrite: 1 } };
+  const copy = { id: 'copy', name: 'Copy', pool: { ...source, targets: source.targets.map(row => ({ enabled: true, ...row })) } };
+  const h = harness(ui), preview = await h.preview(create());
+  assert.deepEqual(h.state.raw, ui); assert.equal(preview.requiresUserApproval, true);
+  assert.deepEqual(preview.changes.createPool, { sourceIds: ['work'], preset: copy });
+  h.state.decision = 'denied';
+  await assert.rejects(h.apply(preview), { code: 'CONFIG_NOT_APPROVED' });
+  await assert.rejects(h.apply(preview), { code: 'CONFIG_PREVIEW_REQUIRED' });
+  assert.deepEqual(h.writes, []); assert.deepEqual(h.state.raw, ui);
+  h.state.decision = 'allowed-once';
+  const plan = await h.preview(create());
+  plan.changes.createPool.sourceIds[0] = 'pool-1';
+  plan.changes.createPool.preset.pool.targets[0].pricing.input = 99;
+  const saved = await h.apply(plan);
+  assert.equal(saved.state, 'saved'); assert.deepEqual(saved.target, { id: 'copy', name: 'Copy' });
+  assert.deepEqual(JSON.parse(h.approvals[1].split('\n')[1]).createPool, { sourceIds: ['work'], preset: copy });
+  assert.deepEqual(h.calls, ['code', 'code', 'code']);
+  assert.deepEqual(h.state.raw, { ...ui, configs: [...ui.configs, copy] });
+  assert.deepEqual(compile(h.state.raw), compile(ui)); assert.equal(h.writes.length, 1);
 });
 
 test('blank pool creation is inactive and still gated; strict request fields prevent forged consent', async () => {
@@ -334,6 +352,7 @@ test('blank pool creation is inactive and still gated; strict request fields pre
     { pool: pool(), roles: [] }, { roles: [] }, { default_model: null }, { pool: pool(), manual_models: [] },
     { ...create(), preset_id: 'work' }, { ...create(), pool: pool() }, { ...create(), enabled: true },
     { create_pool: { ...create().create_pool, active: true } }, { create_pool: { ...create().create_pool, source_ids: null } },
+    { create_pool: { id: 'copy', name: 'Copy' } }, { create_pool: { ...create().create_pool, source_ids: 'work' } },
     { pool: pool(), activeConfigId: 'work' }, { pool: pool(), approved: true },
   ]) await assert.rejects(h.preview(args), { code: 'INVALID_CONFIG_REQUEST' });
   for (const args of [create(['MISSING']), { create_pool: { ...create().create_pool, id: 'pool-1' } },
@@ -341,10 +360,13 @@ test('blank pool creation is inactive and still gated; strict request fields pre
   ]) await assert.rejects(h.preview(args), { code: 'INVALID_CONFIG' });
   const plan = await h.preview(create([]));
   assert.equal(plan.requiresUserApproval, true); assert.deepEqual(h.writes, []);
+  const copy = { id: 'copy', name: 'Copy', pool: { preference: 'balanced', experience: false, retentionDays: 90, targets: [] } };
+  assert.deepEqual(plan.changes.createPool, { sourceIds: [], preset: copy });
+  assert.deepEqual(h.state.raw, fixture()); assert.deepEqual(h.approvals, []);
   await h.apply(plan);
   assert.equal(h.approvals.length, 1); assert.deepEqual(h.calls, []);
-  assert.deepEqual(h.state.raw.configs.at(-1).pool.targets, []);
-  assert.equal(h.state.raw.activeConfigId, 'work');
+  const ui = fixture();
+  assert.deepEqual(h.state.raw, { ...ui, configs: [...ui.configs, copy] });
 });
 
 test('capability previews update only selected layers and list active uses without probing', async () => {

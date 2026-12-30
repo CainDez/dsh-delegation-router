@@ -197,17 +197,18 @@ test('routing off needs a confirmed service setting and never implies native del
   assert.equal(h.mutations.length, 0);
 });
 
-function mountPlugin(h, mount) {
+function mountPlugin(h, mount, instance = plugin) {
   const effects = [], registrations = [], requests = [];
   h.ctx.remote.$mount = request => { requests.push(request); return mount(request); };
   const ctx = { ...h.ctx,
     locale: { bind: () => t, register: () => () => {} },
-    slots: { inject: (_name, fn) => fn(), register: (_meta, component) => { registrations.push(component); return () => {}; } },
+    slots: { inject: (_name, fn) => fn(), register: (meta, component) => { registrations.push({ meta, component }); return () => {}; } },
     on() {}, effect(fn) { const off = fn(); effects.push(off); return off; }
   };
-  plugin.apply(ctx);
+  instance.apply(ctx);
   let cleanup;
-  return { requests, props: registrations[0]({ view: 'page' }).props,
+  return { requests, props: registrations[0].component({ view: 'page' }).props,
+    review: registrations.find(row => row.meta.id === 'delegation-router-review').component,
     dispose() { return cleanup ??= (async () => { for (const off of effects.reverse()) await off?.(); })(); }
   };
 }
@@ -227,6 +228,44 @@ test('owner review keeps inactive pool changes separate from the actual routing 
     assert.ok(selected.includes('Alpha (a)')); assert.ok(selected.includes(t('chatEnabled') + ': 1'));
     assert.ok(selected.includes('p / m · high')); assert.ok(!selected.includes(t('chatAllow')));
     assert.ok(nodes.some(n => typeof n === 'string' && n.includes(t('chatOff') + ' → Alpha (a) · ' + t('chatOn'))));
+  }
+});
+
+test('owner review distinguishes a blank pool, one copy source and unsupported legacy sources', () => {
+  const target = { id: 'new', name: 'New pool' };
+  for (const dictionary of Object.values(plugin.dictionaries)) {
+    const t = key => { assert.ok(dictionary[key], key); return dictionary[key]; };
+    for (const sourceIds of [[], ['a'], ['a', 'b'], ['a', 'a']]) {
+      const changes = { createPool: { sourceIds, preset: { ...target, pool: { targets: [], preference: 'balanced' } } } };
+      const nodes = flatten(plugin.ReviewDiff({ preview: { target, changes }, t }));
+      const sourceSummary = t('chatCopySource') + ': a';
+      assert.equal(nodes.includes(t('chatBlank')), sourceIds.length === 0);
+      assert.equal(nodes.includes(sourceSummary), sourceIds.length === 1);
+      assert.equal(nodes.includes(t('chatSourceInvalid')), sourceIds.length > 1);
+      assert.deepEqual(JSON.parse(nodes.find(node => node?.type === 'pre').props.children[0]), changes);
+    }
+  }
+});
+
+test('owner confirmation cannot send a legacy multi-source write, but can cancel that review', async context => {
+  const key = { sessionId: 'session', callId: 'call', previewId: 'preview' }, formKey = 'form';
+  const target = { id: 'new', name: 'New pool' };
+  for (const sourceIds of [[], ['a'], ['a', 'b'], ['a', 'a']]) {
+    const h = await harness(context), calls = [], active = { key };
+    h.ctx.remote.delegationRouter = { reviewSettings: async request => { calls.push(copy(request)); return { ok: true, value: { state: 'cancelled' } }; } };
+    const changes = { createPool: { sourceIds, preset: { ...target, pool: { targets: [], preference: 'balanced' } } } };
+    const ready = { active, data: { preview: { target, changes }, formKey }, deadline: Date.now() + 1000 };
+    // Seed the already fetched owner form; the real plugin callback makes the RPC decision.
+    let stateCall = 0;
+    const instance = definition.factory(() => ({ ...React, useRef: () => ({ current: active }),
+      useReducer: () => [0, () => {}], useState: value => [++stateCall === 2 ? ready : value, () => {}] }));
+    const mounted = mountPlugin(h, async () => () => {}, instance); context.after(() => mounted.dispose());
+    const nodes = flatten(mounted.review({ sessionId: key.sessionId, useProjection: () => key }));
+    const save = findButton(nodes, 'chatSave'), cancel = findButton(nodes, 'chatCancel');
+    assert.equal(save.props.disabled, sourceIds.length > 1); assert.equal(cancel.props.disabled, false);
+    await save.props.onClick(); // even a captured callback from a disabled button cannot transmit
+    if (sourceIds.length > 1) { assert.deepEqual(calls, []); await cancel.props.onClick(); }
+    assert.deepEqual(calls, [{ ...key, formKey, action: sourceIds.length > 1 ? 'cancel' : 'save' }]);
   }
 });
 

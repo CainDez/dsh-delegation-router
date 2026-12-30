@@ -202,28 +202,17 @@ window.__ModuleLoader__.load({
         return namedConfigs(raw);
       }
 
-      // Pool copies are detached. Disabled targets stay disabled regardless of merge order.
+      // Keep the array wire format, but never choose between conflicting source pools.
       function poolDraft(sets, ids) {
         safeData(ids);
-        if (!Array.isArray(ids)) invalid('Expected source pool IDs');
+        if (!Array.isArray(ids) || ids.length > 1) invalid('Expected zero or one source pool ID');
         const valid = normalizeConfigSets(sets);
-        const pools = new Map(valid.configs.map(({ id, pool }) => [id, pool]));
-        const selected = [...new Set(ids)].map(id => {
-          if (!pools.has(id)) invalid('Unknown source pool ID');
-          return pools.get(id);
-        });
-        const targets = new Map();
-        for (const pool of selected) {
-          for (const item of pool.targets) {
-            const key = targetKey(item), prev = targets.get(key);
-            const row = { ...item, ...prev, enabled: item.enabled && prev?.enabled !== false };
-            if (row.pricing) row.pricing = { ...row.pricing };
-            targets.set(key, row);
-          }
-        }
-        if (targets.size > MAX_ITEMS) invalid('Too many merged targets; select fewer pools');
-        const source = selected.length === 1 ? selected[0] : undefined;
-        return { preference: 'balanced', experience: false, retentionDays: 90, ...source, targets: [...targets.values()] };
+        if (!ids.length) return { preference: 'balanced', experience: false, retentionDays: 90, targets: [] };
+        const source = valid.configs.find(entry => entry.id === ids[0]);
+        if (!source) invalid('Unknown source pool ID');
+        // The preview edits targets and their nested prices independently of the saved pool.
+        const targets = source.pool.targets.map(item => item.pricing ? { ...item, pricing: { ...item.pricing } } : { ...item });
+        return { ...source.pool, targets };
       }
       return { normalizeConfigSets, initialConfig, poolDraft, DELEGATION_TENDENCIES, tendencyOf };
     })();
@@ -257,8 +246,9 @@ window.__ModuleLoader__.load({
       "chatRoutingPool": "路由使用的模型池",
   "chatSave": "确认保存",
   "chatActivate": "保存并激活",
-  "chatKeep": "保留原池，复制自",
-  "chatBlank": "不从其他池复制",
+  "chatCopySource": "复制来源（原池不变）",
+  "chatBlank": "从空池开始",
+  "chatSourceInvalid": "此预览的复制来源不受支持。请取消后重新预览：从空池开始或仅复制一个池。",
   "chatOn": "路由开",
   "chatOff": "路由关",
   "chatEnabled": "可选组合",
@@ -411,15 +401,15 @@ window.__ModuleLoader__.load({
   "noEffortLabel": "无档位",
   "poolName": "智能模型池",
   "poolCreate": "创建智能模型池",
-  "poolCreateHint": "可以从已有模型池复制组合，也可以从空池开始。确认前不写入配置。",
+  "poolCreateHint": "可以从空池开始，也可以复制一个已有模型池。确认前不写入配置。",
   "poolCopyHelp": "复制后切换到新池，保留偏好、模型、费用和经验设置。能力说明全局共用。",
   "poolPresetLimit": "已达到 32 个模型池的上限。请先删除不用的模型池。",
   "poolPreviewHelp": "此处仅预览。确认后新建并切换到该模型池，已保存的其他池保持不变。",
   "poolNewName": "新模型池名称",
-  "poolSources": "从模型池复制（可多选）",
-  "poolSourcesHelp": "默认仅复制当前模型池。取消全部勾选可从空池开始。下方手动添加的组合会保留在预览里。",
-  "poolMergeHelp": "相同组合会合并。只要任一池中停用该组合，合并后就默认不勾选。合并多个池时偏好为均衡，经验关闭。",
-  "poolReviewScope": "勾选项可参与自动选模。更改复制范围后，请重新核对勾选项。",
+  "poolSource": "复制来源",
+  "poolSourceBlank": "从空池开始",
+  "poolSourceHelp": "默认复制当前池。更换来源会保留手动添加的组合，并重置预览里的启停改动。",
+  "poolReviewScope": "已勾选的组合可参与自动选模，仍受 DSH 授权限制。",
   "poolPreview": "与当前自动选模范围对比",
   "poolEnabled": "已启用",
   "poolExcluded": "未启用",
@@ -431,7 +421,8 @@ window.__ModuleLoader__.load({
   "poolAfterOff": "创建路由保持关闭。新池将设为当前池，不会自动开启选模。",
   "poolConfirmCreate": "确认创建并设为当前",
   "poolNeedsModel": "开启创建路由前，模型池中至少要有一个已启用的模型与档位组合。",
-  "poolTooMany": "每个池最多 4096 个组合。请减少所选池或移除部分组合。",
+  "poolTooMany": "每个池最多 4096 个组合。",
+  "poolCopyOverflow": "加上手动添加的组合后超过 4096 个。请更换复制来源，或选「从空池开始」后移除部分手动添加的组合。",
   "poolDuplicate": "该模型和档位已在池中。",
   "poolAdd": "加入模型池",
   "poolRemove": "移除组合",
@@ -580,8 +571,9 @@ window.__ModuleLoader__.load({
       "chatRoutingPool": "Pool selected for routing",
   "chatSave": "Confirm save",
   "chatActivate": "Save and activate",
-  "chatKeep": "Keep the original pools. Copy from",
-  "chatBlank": "No pools copied",
+  "chatCopySource": "Source pool (left unchanged)",
+  "chatBlank": "Start with an empty pool",
+  "chatSourceInvalid": "This preview has an unsupported copy source. Cancel and preview again with an empty pool or a copy of one pool.",
   "chatOn": "Routing on",
   "chatOff": "Routing off",
   "chatEnabled": "Selectable combinations",
@@ -734,15 +726,15 @@ window.__ModuleLoader__.load({
   "noEffortLabel": "No effort",
   "poolName": "Smart model pool",
   "poolCreate": "Create smart model pool",
-  "poolCreateHint": "Copy combinations from existing pools or start from scratch. Nothing changes until you confirm.",
+  "poolCreateHint": "Start with an empty pool or copy one existing pool. Nothing changes until you confirm.",
   "poolCopyHelp": "Copy and switch to a new pool with the same preferences, models, costs and experience settings. Capability notes are shared.",
   "poolPresetLimit": "The 32-pool limit has been reached. Remove an unused pool first.",
   "poolPreviewHelp": "Preview only. Confirming creates and activates a new pool without changing any saved pools.",
   "poolNewName": "New pool name",
-  "poolSources": "Copy from one or more pools",
-  "poolSourcesHelp": "Only the current pool is selected by default. Deselect all to start from scratch. Combinations added below stay in the preview.",
-  "poolMergeHelp": "Duplicate combinations are merged and start unchecked if disabled in any selected pool. Combining pools resets the preference to balanced and turns off experience.",
-  "poolReviewScope": "Checked combinations can be selected automatically. Review them after changing which pools to copy.",
+  "poolSource": "Copy source",
+  "poolSourceBlank": "Start with an empty pool",
+  "poolSourceHelp": "The current pool is selected by default. Changing the source keeps manually added combinations and resets enable/disable changes in the preview.",
+  "poolReviewScope": "Checked combinations can be selected automatically, subject to DSH authorization.",
   "poolPreview": "Changes to automatic selection",
   "poolEnabled": "Enabled",
   "poolExcluded": "Disabled",
@@ -754,7 +746,8 @@ window.__ModuleLoader__.load({
   "poolAfterOff": "Creation routing will stay off. Activating the new pool does not enable routing.",
   "poolConfirmCreate": "Create and make current",
   "poolNeedsModel": "Enable at least one model and effort combination before turning on creation routing.",
-  "poolTooMany": "Each pool can hold up to 4096 combinations. Select fewer pools or remove some combinations.",
+  "poolTooMany": "Each pool can hold up to 4096 combinations.",
+  "poolCopyOverflow": "Your additions put this pool over the 4096-combination limit. Choose a different source or select “Start with an empty pool” to remove some additions.",
   "poolDuplicate": "This model and effort are already in the pool.",
   "poolAdd": "Add to pool",
   "poolRemove": "Remove combination",
@@ -1914,8 +1907,8 @@ window.__ModuleLoader__.load({
         if (full || !state.canManageConfigs || !samePage(props, anchor.token) || !editor.canManageConfigs()) return;
         let name = t('poolName'), n = 2;
         while (!editor.availableConfigName(name)) name = t('poolName') + ' ' + n++;
-        const ids = editor.checked.source?.ui ? [configSet.activeConfigId] : [];
-        ui.go('pool-create', { poolAction: { ...anchor, ids, name, target: blankTarget(), additions: [], toggled: [] } });
+        const sourceId = editor.checked.source?.ui ? configSet.activeConfigId : '';
+        ui.go('pool-create', { poolAction: { ...anchor, sourceId, name, target: blankTarget(), additions: [], toggled: [] } });
       };
       return h('section', { className: 'dr-card dr-pool-entry', 'data-pool-entry': true },
         h('div', { className: 'dr-head-top' }, h('h3', { className: 'dr-sec-title' }, t('poolName')),
@@ -1941,11 +1934,16 @@ window.__ModuleLoader__.load({
     }
     function PoolCreatePage(props) {
       const { editor, state, view, ui, t, catalog, catalogState } = props, { configSet: sets } = state;
-      const action = view.poolAction, { token, ids, name, additions, toggled } = action;
+      const action = view.poolAction, { token, sourceId, name, additions, toggled } = action;
       const writable = () => state.canManageConfigs && samePage(props, token) && editor.canManageConfigs();
       const update = patch => { if (writable()) ui.update({ poolAction: { ...action, ...patch } }); };
+      const sources = editor.checked.source?.ui ? sets.configs : [];
+      const chooseSource = event => {
+        const id = event.target.value;
+        if (id !== sourceId && (id === '' || sources.some(preset => preset.id === id))) update({ sourceId: id, toggled: [] });
+      };
       let pool;
-      try { pool = configSchema.poolDraft(sets, ids); } catch { /* Show the limit, never truncate a merge. */ }
+      try { pool = configSchema.poolDraft(sets, sourceId === '' ? [] : [sourceId]); } catch { /* Do not confirm an invalid draft. */ }
       const current = state.draft.pool;
       const previous = new Map(current.targets.filter(isEnabled).map(row => [targetKey(row), row]));
       const copied = new Set(pool?.targets.map(targetKey));
@@ -1956,7 +1954,8 @@ window.__ModuleLoader__.load({
       const targets = pool?.targets ?? [], enabled = new Set(targets.filter(isEnabled).map(targetKey));
       const omitted = [...previous].filter(([key]) => !enabled.has(key));
       const invalidName = !editor.availableConfigName(name, editor.checked.source?.ui ? undefined : sets.activeConfigId), missing = sets.enabled && !enabled.size;
-      const allowed = !!pool && !invalidName && !missing && !invalidAddition && targets.length <= MAX_CAPABILITIES && state.canManageConfigs;
+      const previewError = !pool ? 'poolInvalid' : targets.length > MAX_CAPABILITIES ? 'poolCopyOverflow' : null;
+      const allowed = !previewError && !invalidName && !missing && !invalidAddition && state.canManageConfigs;
       const create = async () => {
         if (!allowed || !writable() || extras.length && catalog?.getSnapshot() !== catalogState) return;
         if (await editor.createPool(name, pool, token) && ui.getSnapshot() === view) ui.go('main');
@@ -1969,19 +1968,19 @@ window.__ModuleLoader__.load({
             h('input', { className: 'dr-input', 'aria-label': t('poolNewName'), value: name, disabled: !state.canManageConfigs, maxLength: 120,
               'aria-invalid': invalidName, onChange: event => update({ name: event.target.value }) })),
           invalidName ? h('p', { className: 'dr-hint dr-text-error' }, t('invalidConfigName')) : null,
-          editor.checked.source?.ui ? h('div', { className: 'dr-sec' },
-            h('h3', { className: 'dr-sec-title' }, t('poolSources')),
-            h('p', { className: 'dr-hint' }, t('poolSourcesHelp')),
-            sets.configs.map(preset => h(Choice, { key: preset.id, label: preset.name, checked: ids.includes(preset.id), disabled: !state.canManageConfigs,
-              onChange: () => update({ ids: toggleItem(ids, preset.id), toggled: [] }) },
-            ' · ', preset.id === sets.activeConfigId ? t('configActiveBadge') + ' · ' : '', preset.pool.targets.length + ' ' + t('modelsUnit')))) : null),
-        !pool || targets.length > MAX_CAPABILITIES ? h('p', { className: 'dr-banner dr-text-error', role: 'alert' }, t('poolTooMany')) :
+          h('label', { className: 'dr-field' }, h('span', null, t('poolSource')),
+            h('select', { className: 'dr-input', 'aria-label': t('poolSource'), value: sourceId,
+              'aria-describedby': sources.length ? 'dr-pool-source-help' : undefined, disabled: !state.canManageConfigs || !sources.length, onChange: chooseSource },
+              h('option', { value: '' }, t('poolSourceBlank')),
+              sources.map(preset => h('option', { key: preset.id, value: preset.id }, preset.name +
+                (preset.id === sets.activeConfigId ? ' · ' + t('configActiveBadge') : '') + ' · ' + preset.pool.targets.length + ' ' + t('modelsUnit'))))),
+          sources.length ? h('p', { id: 'dr-pool-source-help', className: 'dr-hint' }, t('poolSourceHelp')) : null),
+        previewError ? h('p', { className: 'dr-banner dr-text-error', role: 'alert' }, t(previewError)) :
           h('section', { className: 'dr-card', 'data-pool-preview': true },
             h('h3', { className: 'dr-sec-title' }, t('poolPreview'), ' · ', enabled.size + '/' + targets.length + ' ' + t('poolEnabled')),
             h('p', { className: 'dr-hint' }, [t('preference_' + pool.preference), t(pool.experience ? 'poolExperienceOn' : 'poolExperienceOff'),
               t('poolDays') + ': ' + pool.retentionDays, pool.instruction].filter(Boolean).join(' · ')),
-            ids.length ? h('p', { className: 'dr-hint' }, t('poolMergeHelp')) : null,
-            ids.length && targets.length ? h('p', { className: 'dr-hint dr-review' }, t('poolReviewScope')) : null,
+            targets.length ? h('p', { className: 'dr-hint dr-review' }, t('poolReviewScope')) : null,
             targets.map(row => {
               const key = targetKey(row), extra = !copied.has(key);
               return h('div', { key, className: 'dr-pool-row', 'data-pool-preview-target': key },
@@ -2569,8 +2568,11 @@ window.__ModuleLoader__.load({
       const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
       return h('span', { role: 'timer', className: 'dr-hint' }, t('chatRemaining') + ' ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'));
     }
+    const unsupportedCopySource = createPool => createPool && (!Array.isArray(createPool.sourceIds) ||
+      createPool.sourceIds.length > 1 || createPool.sourceIds.length === 1 && !validText(createPool.sourceIds[0], 200));
     function ReviewDiff({ preview, t }) {
       const { changes, target } = preview, { routing, createPool } = changes;
+      const unsupportedSource = unsupportedCopySource(createPool);
       const label = item => reviewText(item.name) + ' (' + item.id + ')';
       const summary = item => label(item) + ' · ' + t(item.enabled ? 'chatOn' : 'chatOff');
       // An inactive pool can be created or edited together with a switch on another pool.
@@ -2601,7 +2603,8 @@ window.__ModuleLoader__.load({
         h('div', { 'data-review-target': target.id },
           (!routing || separate) && (!tendency || createPool || extra.length) ? h('strong', null, t(createPool ? 'chatNewPool' : 'chatEditedPool') + ': ' + label(target)) : null,
           grants.length ? h('p', null, grants.join(' · ')) : null,
-          createPool ? h('p', { className: 'dr-hint' }, createPool.sourceIds.length ? t('chatKeep') + ': ' + createPool.sourceIds.join(', ') : t('chatBlank')) : null,
+          unsupportedSource ? h('p', { className: 'dr-hint dr-text-error', role: 'alert' }, t('chatSourceInvalid')) :
+            createPool ? h('p', { className: 'dr-hint' }, createPool.sourceIds.length ? t('chatCopySource') + ': ' + reviewText(createPool.sourceIds[0]) : t('chatBlank')) : null,
           createPool && (!routing || separate) ? poolInfo(createPool.preset.pool) : null),
         routing ? h('div', { 'data-review-routing': routing.after.id },
           separate ? h('strong', null, t('chatRoutingPool') + ': ' + label(routing.after)) : null,
@@ -2665,6 +2668,7 @@ window.__ModuleLoader__.load({
       const submit = async action => {
         const { active, data } = view;
         if (active !== request.current || active.busy || active.key.previewId !== previewId || active.key.sessionId !== sessionId) return;
+        if (action === 'save' && unsupportedCopySource(data.preview.changes.createPool)) return;
         active.busy = true;
         setView({ ...view, busy: true });
         let message = 'chatUnknown';
@@ -2697,7 +2701,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dr-head-top' }, h('strong', { role: 'status' }, title),
               h('div', { className: 'dr-sec-actions' },
                 h(Button, { label: t('chatCancel'), disabled: view.busy, onClick: () => submit('cancel') }),
-                h(Button, { variant: 'primary', disabled: view.busy, label: t(view.busy ? 'saving' : activate ? 'chatActivate' : 'chatSave'), onClick: () => submit('save') }))),
+                h(Button, { variant: 'primary', disabled: view.busy || unsupportedCopySource(creating), label: t(view.busy ? 'saving' : activate ? 'chatActivate' : 'chatSave'), onClick: () => submit('save') }))),
             h('div', { className: 'dr-head-top' }, h('span', { className: 'dr-hint' }, t('chatScope')),
               view.busy ? h('progress', { 'aria-label': t('saving') }) : h(ReviewTimer, { deadline: view.deadline, t })),
             h(ReviewDiff, { preview, t }))));

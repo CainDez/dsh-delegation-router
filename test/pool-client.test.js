@@ -92,6 +92,9 @@ function setup(context, initial = pooled(), language = 'en') {
   };
   h.fill = (key, value) => h.field(key).props.onChange({ target: { value } });
   h.option = label => h.nodes().find(node => node?.props?.type === 'checkbox' && node.props['aria-label'] === label);
+  h.source = () => h.field('poolSource');
+  h.sourceOptions = () => flatten(h.source()).filter(node => node?.type === 'option');
+  h.previewTargets = () => h.all('data-pool-preview-target').map(node => node.props['data-pool-preview-target']);
   h.row = row => h.section('data-pool-target', identity(row));
   h.area = () => h.nodes().find(node => node?.type === 'textarea');
   h.choose = row => h.fill('chooseModel', plugin.modelKey(row));
@@ -117,7 +120,10 @@ test('a fresh profile opens an empty pool and cannot enable routing until a veri
 test('creating the first named pool reuses the unsaved placeholder and offers no phantom copy', async context => {
   const h = setup(context, null); h.click('managePresetOps');
   assert.equal(h.button('copyConfig'), undefined); h.click('poolCreate');
-  assert.equal(h.option('Default pool'), undefined); h.fill('poolNewName', 'My first pool');
+  assert.equal(h.source().props.disabled, true);
+  assert.deepEqual(h.sourceOptions().map(option => [option.props.value, ...option.props.children]), [['', h.t('poolSourceBlank')]]);
+  change(h.source(), 'pool-1'); assert.equal(h.source().props.value, '');
+  h.fill('poolNewName', 'My first pool');
   h.choose(plain); h.click('poolAdd'); assert.equal(h.all('data-pool-preview-target').length, 1);
   assert.equal(h.button('poolRemove').props['aria-label'], h.t('poolRemove') + ' · p / plain / ' + h.t('noEffortLabel'));
   assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0); await h.click('poolConfirmCreate');
@@ -141,26 +147,52 @@ test('captured pool controls cannot cross a reconnect, an ABA switch or a same-r
   assert.equal(h.state().dirty, false); assert.equal(h.timers.size, 0); assert.equal(h.writes.length, 2);
 });
 
-test('copy preview defaults to the current pool; a disabled target stays disabled when merged with an enabled one', async context => {
-  const initial = twoPools(), h = setup(context, initial); h.click('managePresetOps');
-  h.click('poolCreate'); assert.equal(h.option('First').props.checked, true); assert.equal(h.option('Second').props.checked, false);
-  assert.equal(h.all('data-pool-preview-target').length, 3); assert.ok(h.nodes().includes(h.t('poolExcluded')));
-  const stale = h.button('poolConfirmCreate'); h.option('Second').props.onChange();
-  assert.equal(h.all('data-pool-preview-target').length, 4); assert.ok(h.nodes().includes(h.t('poolNewTarget')));
-  await stale.props.onClick(); h.click('back'); assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0);
-  h.click('poolCreate'); h.option('First').props.onChange(); assert.equal(h.button('poolConfirmCreate').props.disabled, true);
+test('copy preview defaults to the current pool and copies only the chosen pool on confirmation', async context => {
+  const initial = twoPools();
+  Object.assign(initial.configs[1].pool, { experience: true, retentionDays: 42, instruction: 'Check outputs' });
+  Object.assign(initial.configs[1].pool.targets[0], { billing: 'api', cost: 'low', pricing: { currency: 'USD', input: 1, output: 2 }, note: 'Compare costs' });
+  const h = setup(context, initial); h.create();
+  const oldSource = h.source(), stale = h.button('poolConfirmCreate');
+  assert.equal(oldSource.type, 'select'); assert.ok(!oldSource.props.multiple); assert.equal(oldSource.props.value, 'pool-1');
+  assert.deepEqual(h.sourceOptions().map(node => node.props.value), ['', 'pool-1', 'pool-2']);
+  assert.deepEqual(h.previewTargets(), [low, high, plain].map(identity)); assert.ok(h.nodes().includes(h.t('poolExcluded')));
+  for (const invalid of [['pool-1', 'pool-2'], 'pool-1,pool-2', 'missing']) change(oldSource, invalid);
+  assert.equal(h.source().props.value, 'pool-1');
+  change(oldSource, 'pool-2'); assert.equal(h.source().props.value, 'pool-2');
+  change(oldSource, ''); await stale.props.onClick(); // old source and confirm controls refer to the previous preview
+  assert.equal(h.source().props.value, 'pool-2'); assert.deepEqual(h.previewTargets(), [other, low, plain].map(identity));
+  assert.ok(h.nodes().includes(h.t('poolNewTarget'))); assert.ok(!h.nodes().includes(h.t('poolExcluded')));
+  h.click('back'); assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0);
+  h.click('poolCreate'); h.fill('poolSource', '');
+  assert.deepEqual(h.previewTargets(), []); assert.equal(h.button('poolConfirmCreate').props.disabled, true);
+  assert.ok(h.nodes().includes(h.t('poolNeedsModel')));
   assert.ok(h.nodes().some(row => typeof row === 'string' && row.includes(h.t('poolOmitted'))));
-  h.option('First').props.onChange(); h.option('Second').props.onChange();
+  h.fill('poolSource', 'pool-2');
   h.fill('poolNewName', 'SECOND'); assert.equal(h.button('poolConfirmCreate').props.disabled, true);
   h.fill('poolNewName', 'My pool'); await h.click('poolConfirmCreate');
   assert.equal(h.saved().schemaVersion, 8); assert.equal(h.saved().enabled, true); assert.equal(h.writes.length, 1);
   assert.deepEqual(h.saved().configs.slice(0, 2), initial.configs); assert.deepEqual(h.saved().capabilities, initial.capabilities);
   const added = h.saved().configs[2]; assert.equal(h.saved().activeConfigId, added.id);
   assert.deepEqual(Object.keys(added).sort(), ['id', 'name', 'pool']);
-  assert.deepEqual(added.pool.targets, [low, high, plain, other].map(row => ({ ...row, enabled: row !== plain })));
+  const source = initial.configs[1].pool;
+  assert.deepEqual(added.pool, { ...source, targets: source.targets.map(row => ({ ...row, enabled: true })) });
   assert.equal(await h.editor.switchConfig('pool-1'), true); assert.equal(h.all('data-pool-home').length, 1);
   assert.equal(h.all('data-pool-target').length, 3); assert.equal(await h.editor.switchConfig(added.id), true);
   assert.deepEqual(h.saved().configs.slice(0, 2), initial.configs);
+});
+
+test('an existing profile can create a blank active pool while routing is off', async context => {
+  const initial = twoPools(); initial.enabled = false;
+  const h = setup(context, initial, 'zh'); h.create();
+  assert.equal(h.source().props.value, 'pool-1');
+  assert.ok(h.sourceOptions()[0].props.children.includes(h.t('poolSourceBlank')));
+  h.fill('poolSource', ''); assert.deepEqual(h.previewTargets(), []);
+  assert.ok(h.nodes().includes(h.t('poolEmpty'))); assert.ok(h.nodes().includes(h.t('poolAfterOff')));
+  assert.equal(h.writes.length, 0); assert.equal(h.timers.size, 0); await h.click('poolConfirmCreate');
+  assert.equal(h.writes.length, 1); assert.equal(h.saved().enabled, false);
+  assert.deepEqual(h.saved().configs.slice(0, 2), initial.configs);
+  const added = h.saved().configs[2]; assert.equal(h.saved().activeConfigId, added.id);
+  assert.deepEqual(added.pool, { targets: [], preference: 'balanced', experience: false, retentionDays: 90 });
 });
 
 test('pool creation keeps shared notes and activates only after a matching host receipt', async context => {
@@ -176,15 +208,62 @@ test('pool creation keeps shared notes and activates only after a matching host 
   assert.equal(h.saved().activeConfigId, h.saved().configs[2].id); assert.equal(h.saved().configs[2].pool.targets[2].enabled, false);
 });
 
-test('the owner can narrow a merge by exact effort before activation, and changing sources resets those choices', async context => {
+test('create preview controls cannot cross a write lock or a switch back to the same pool', async context => {
+  const h = setup(context, twoPools()); h.create();
+  const source = h.source(), confirm = h.button('poolConfirmCreate'), before = h.ui.getSnapshot();
+  h.change({ writable: false }, false);
+  change(source, 'pool-2'); await confirm.props.onClick();
+  assert.equal(h.ui.getSnapshot(), before); assert.equal(h.writes.length, 0);
+  h.change({ writable: true }); change(source, 'pool-2'); assert.equal(h.source().props.value, 'pool-2');
+  const lockedSource = h.source(), lockedConfirm = h.button('poolConfirmCreate'), pending = h.ui.getSnapshot();
+  assert.equal(await h.editor.switchConfig('pool-2'), true); assert.equal(await h.editor.switchConfig('pool-1'), true);
+  change(lockedSource, ''); await lockedConfirm.props.onClick();
+  assert.equal(h.ui.getSnapshot(), pending); assert.equal(h.writes.length, 2); assert.equal(h.timers.size, 0);
+  assert.equal(h.saved().configs.length, 2); assert.equal(h.all('data-pool-preview').length, 0);
+});
+
+test('removing the selected copy source externally invalidates the preview without retargeting it', async context => {
+  const h = setup(context, twoPools()); h.create(); h.fill('poolSource', 'pool-2');
+  const source = h.source(), confirm = h.button('poolConfirmCreate'), pending = h.ui.getSnapshot();
+  const latest = twoPools(); latest.configs.pop();
+  const document = { ui: latest, auditFile: 'D:/keep.jsonl' };
+  h.change({ user: document, value: copy(document) }, false); // no notification or revision change yet
+  change(source, 'pool-1'); await confirm.props.onClick();
+  assert.equal(h.ui.getSnapshot(), pending); assert.deepEqual(h.writes, []);
+  h.change({});
+  assert.equal(h.all('data-pool-home').length, 1); assert.equal(h.source(), undefined);
+  assert.ok(!h.nodes().includes(h.t('poolInvalid')));
+  await confirm.props.onClick(); assert.deepEqual(h.writes, []); assert.deepEqual(h.saved(), latest);
+});
+
+test('changing the copy source resets target toggles but preserves manually added combinations', async context => {
   const initial = twoPools(), h = setup(context, initial); h.create();
   const option = row => h.section('data-pool-preview-target', identity(row)).find(node => node?.props?.type === 'checkbox');
-  assert.equal(option(plain).props.checked, false); option(plain).props.onChange(); assert.equal(option(plain).props.checked, true);
-  h.option('Second').props.onChange(); assert.equal(option(plain).props.checked, false);
+  h.choose(other); h.fill('effort', plugin.effortKey('exact')); h.click('poolAdd');
+  option(low).props.onChange(); assert.equal(option(low).props.checked, false);
+  h.fill('poolSource', 'pool-2'); assert.equal(option(low).props.checked, true);
+  assert.deepEqual(h.previewTargets(), [other, low, plain].map(identity));
+  h.fill('poolSource', ''); assert.deepEqual(h.previewTargets(), [identity(other)]);
+  assert.ok(h.button('poolRemove')); assert.equal(option(other).props.checked, true);
+  h.fill('poolSource', 'pool-1'); assert.equal(option(plain).props.checked, false);
   option(high).props.onChange(); assert.equal(option(low).props.checked, true); assert.equal(option(high).props.checked, false);
   assert.equal(h.timers.size, 0); assert.equal(h.writes.length, 0); await h.click('poolConfirmCreate');
-  assert.deepEqual(h.saved().configs[2].pool.targets.filter(row => row.enabled).map(identity), [identity(low), identity(other)]);
+  assert.deepEqual(h.saved().configs[2].pool.targets, [{ ...low, enabled: true }, { ...high, enabled: false }, { ...plain, enabled: false }, other]);
   assert.deepEqual(h.saved().configs.slice(0, 2), initial.configs);
+});
+
+test('switching to a full source warns about retained additions without saving or dropping them', async context => {
+  const initial = twoPools();
+  initial.configs[1].pool.targets = Array.from({ length: 4096 }, (_, i) => target('model-' + i));
+  const h = setup(context, initial); h.create();
+  h.choose(other); h.fill('effort', plugin.effortKey('exact')); h.click('poolAdd');
+  h.fill('poolSource', 'pool-2');
+  const nodes = h.nodes(), confirm = h.button('poolConfirmCreate', nodes);
+  assert.ok(nodes.some(node => node?.props?.role === 'alert' && node.props.children.includes(h.t('poolCopyOverflow'))));
+  assert.equal(confirm.props.disabled, true); await confirm.props.onClick();
+  h.fill('poolSource', ''); assert.deepEqual(h.previewTargets(), [identity(other)]);
+  h.click('poolRemove'); assert.deepEqual(h.previewTargets(), []);
+  assert.deepEqual(h.writes, []); assert.equal(h.timers.size, 0);
 });
 
 test('pool costs, IME, prices, preferences and retention use the shared 600 ms autosave with no legacy fields', async context => {
