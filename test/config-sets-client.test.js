@@ -4,6 +4,8 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { compilePluginConfig, normalizeConfigSets } from '../src/config.js';
 import { singlePool, target } from './pool-fixture.js';
+import { LiveRouter } from '../src/live-router.js';
+import { MemoryJournal } from './memory-journal.js';
 
 let definition;
 const React = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), useState: value => [value, () => {}], useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useRef: value => ({ current: value }), useEffect() {} };
@@ -471,13 +473,28 @@ test('pool retains offline targets; online explicit additions preserve other poo
   add.props.onClick(); assert.equal(h.editor.getSnapshot().dirty, false);
 });
 
-test('single pool preference changes are saved in place', async context => {
+test('the preference picker autosaves through the live guard during preparation without changing other settings', async context => {
   const ui = policy(), h = harness(context, singlePool(ui));
+  const router = new LiveRouter({readConfig: () => compilePluginConfig(h.snapshot().value), createJournal: () => new MemoryJournal()});
+  context.after(() => router.close());
+  const runtime = router.ensure(), original = runtime.revision, save = h.mutate;
+  router.inFlight++;
+  h.mutate = async (ns, ops, revision) => {
+    router.validateUpdate(compilePluginConfig({...h.snapshot().value, ui: copy(ops[0].value)}));
+    const result = await save(ns, ops, revision);
+    router.ensure();
+    return result;
+  };
   const nodes = mount(h, new plugin.RouterView());
   const picker = fieldOf(nodes, 'select', t('poolPreference'));
   assert.equal(picker.props.disabled, false);
   picker.props.onChange({ target: { value: 'economy' } });
-  assert.equal(await h.editor.save(), true);
+  assert.equal(h.timers.size, 1);
+  for (const fn of [...h.timers.values()]) fn();
+  await settle(h.editor);
+  assert.equal(h.mutations.length, 1); assert.equal(h.editor.getSnapshot().saved, true);
+  assert.equal(router.runtime, runtime); assert.notEqual(runtime.revision, original);
+  assert.equal(runtime.config.pool.preference, 'economy');
   assert.deepEqual(h.snapshot().user.ui, singlePool({ ...ui, pool: { ...ui.pool, preference: 'economy' } }));
 });
 

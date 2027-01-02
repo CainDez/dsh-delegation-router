@@ -33,6 +33,11 @@ export class SubagentRouter {
     this.ledger = new ReservationLedger(this.config.limits);
     this.recovered = this.ledger.recover(journal.load());
   }
+  updatePreference(preference) {
+    if (preference === this.config.pool.preference) return;
+    this.config = normalizePolicy({...this.config, pool:{...this.config.pool, preference}});
+    this.revision = digest(this.config);
+  }
   get pending() { return !!(this.#starting.size || this.#byChild.size || this.recovered.size); }
   assertParent(parent, signal) {
     parentId(parent); assertActive(signal);
@@ -40,11 +45,14 @@ export class SubagentRouter {
     if (parent.session.header?.origin === 'subagent' || parent.session.header?.parentSession !== undefined) fail('ROOT_ONLY','Explicit routed_subagent is root-only');
   }
   async plan(parent, input, signal) {
+    // Pin admission before yielding. LiveRouter registers the call before any host hook runs.
+    const {config, revision} = this;
+    await Promise.resolve();
     this.assertParent(parent,signal);
     const request = normalizeRequest(input);
     // Pool decisions depend on the listed terms, even if the same triple still exists.
-    if (request.policy_revision !== this.revision) fail('STALE_POLICY','Read delegation_routes again');
-    const route = selectRoute(this.config, request.target);
+    if (request.policy_revision !== revision) fail('STALE_POLICY','Read delegation_routes again');
+    const route = selectRoute(config, request.target);
     if (!authorized(route, this.authorization(parent))) fail('NO_ROUTE', 'Selected model is not authorized');
     const info = await this.prepareBounded(async combined => {
       try { return await this.resolveModel(route.provider, route.model, combined); }
@@ -53,7 +61,7 @@ export class SubagentRouter {
     this.assertParent(parent,signal);
     validateModel(route, info, this.estimateContext(request,parent));
     const options = Object.freeze({ provider:route.provider, model:route.model, ...(route.effort === null ? {} : {reasoningEffort:route.effort}) });
-    const plan = Object.freeze({ request, route, options });
+    const plan = Object.freeze({ request, route, options, revision });
     this.validateSelected(parent,plan);
     await this.prepareBounded(s => this.preflight(options,s),signal);
     this.assertParent(parent,signal);
@@ -68,7 +76,7 @@ export class SubagentRouter {
       ...(options.reasoningEffort === undefined ? {} : {reasoning_effort:options.reasoningEffort}) };
     const pid = parentId(parent), decisionId = randomUUID();
     const modelId = JSON.stringify([route.provider,route.model]);
-    const base = { decisionId,parentId:pid,policyRevision:this.revision,modelId,candidateId:route.candidateId,provider:route.provider,model:route.model,effort:route.effort,kind:'subagent' };
+    const base = { decisionId,parentId:pid,policyRevision:plan.revision,modelId,candidateId:route.candidateId,provider:route.provider,model:route.model,effort:route.effort,kind:'subagent' };
     const record = (status,extra={}) => this.journal.append({...base,status,time:this.now(),...extra});
     const assertCurrent = () => { this.assertParent(parent,exec.signal); this.validateSelected(parent,plan); };
     let reservation, phase = 'intent', childId;

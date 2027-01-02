@@ -32,6 +32,7 @@ const requests=[],lifecycle=[];
 // Attribute streams by session, even when a fork uses the parent's model.
 const streams=new Map();
 let handle;
+let holdChild;
 try {
   const {ToolStep}=await host('tools/pipeline');
   const {LlmAdapter}=await host('llm');
@@ -42,6 +43,7 @@ try {
       requests.push(route);
       if(!streams.has(sessionId))streams.set(sessionId,[]);
       streams.get(sessionId).push(route);
+      if (model==='child' && reasoningEffort==='low' && holdChild) await holdChild.promise;
       const text=model==='draft-generator'?'[["m1","constraints"]]':'OFFLINE_OK';
       yield {type:'block-start',index:0,blockType:'text'};
       yield {type:'text-delta',index:0,text};
@@ -206,6 +208,7 @@ try {
       assert.equal((await done.promise).id,childId);assert.deepEqual(streams.get(childId),[target]);
       const card=(await invoke('router_status',{child_id:childId})).value.decisions.find(d=>d.childId===childId);
       assert.equal(card.candidateId,candidateId);assert.deepEqual(card.selected,target);assert.deepEqual(card.observed,target);
+      assert.equal(card.policyRevision,policy_revision);
       assert.ok(card.firstRequestMatches && card.settled && !card.unknown);
       const trail=(await readFile(auditFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line)).slice(-3);
       assert.deepEqual(trail.map(row=>row.status),['intent','accepted','settled']);
@@ -240,31 +243,58 @@ try {
     assert.equal((await call('routed_subagent',invalid)).isError,true);
   }
   const handoffs=[];
+  let poolRevision=choices.policy_revision;
+  // Keep the first offline child live across the preference commit, even on fast hosts.
+  holdChild=Promise.withResolvers();
   for(const target of [routine,selected,routine]) {
     const done=Promise.withResolvers();
-    const off=ctx.on('subagent/end',info=>done.resolve(info));
+    let waitingFor;
+    const off=ctx.on('subagent/end',info=>{if (!waitingFor || info.id===waitingFor) done.resolve(info);});
     const timer=setTimeout(()=>done.reject(Error('No native pool end')),10000);
     try {
-      const result=await call('routed_subagent',{...task,target,policy_revision:choices.policy_revision});
+      const admittedRevision=poolRevision;
+      const result=await call('routed_subagent',{...task,target,policy_revision:admittedRevision});
       assert.ok(!result.isError,JSON.stringify(result));
       const {childId,decisionId}=result.value;
+      if (holdChild) {
+        const runtime=router.runtime, ui=structuredClone(poolConfig.ui.get());
+        assert.ok(runtime.pending);
+        ui.configs[0].pool.preference='quality';
+        const changed={auditFile,ui:createVolatile(ui)};
+        router.manager.validateUpdate(router.configuration(changed));
+        router.configSource=changed;
+        ctx.emit('app-boot/config-reload');
+        const updated=(await call('delegation_routes')).value;
+        assert.equal(updated.pool.preference,'quality');
+        assert.notEqual(updated.policy_revision,admittedRevision);
+        poolRevision=updated.policy_revision;
+        assert.equal(router.runtime,runtime);assert.equal(runtime.revision,poolRevision);
+        assert.equal((await call('routed_subagent',{...task,target,policy_revision:admittedRevision})).isError,true);
+        // A fresh selection must start and settle while the original child is still live.
+        waitingFor=childId;
+        await verifySelection(selected,call,poolRevision);
+        assert.ok(runtime.pending);
+        assert.ok(!lifecycle.some(([edge,id])=>edge==='end' && id===childId));
+        holdChild.resolve();holdChild=undefined;
+      }
       assert.equal((await done.promise).id,childId);
       assert.deepEqual(streams.get(childId),[target]);
       assert.deepEqual(agent.model.current(),parent);
       assert.ok(childTools && !childTools.some(name=>/^(router_|routed_|delegation_)/.test(name)));
       const card=(await call('router_status',{child_id:childId})).value.decisions.find(row=>row.decisionId===decisionId);
       assert.ok(card?.settled && card.firstRequestMatches && !card.unknown);
+      assert.equal(card.policyRevision,admittedRevision);
       const feedback=await call('delegation_feedback',{decision_id:decisionId,outcome:'first_pass',tags:['fixture']});
       assert.ok(!feedback.isError,JSON.stringify(feedback));
       assert.equal(feedback.value.record.effort,target.effort);
       handoffs.push({childId,observed:card.observed});
-    } finally {clearTimeout(timer);off();}
+    } finally {holdChild?.resolve();clearTimeout(timer);off();}
   }
   assert.equal(new Set(handoffs.map(row=>row.childId)).size,3);
   assert.deepEqual(handoffs.map(row=>row.observed),[routine,selected,routine]);
   const insights=(await call('delegation_insights',{target:routine,tags:['fixture']})).value;
   assert.equal(insights.cases.length,2);assert.ok(!('suggestions' in insights));
-  assert.equal(lifecycle.length,16);
+  assert.equal(lifecycle.length,18);
   // Exercise the actual host's one-shot prepared stream without contacting a provider.
   const {buildAbilityDrafts}=await import('../src/ability-draft.js');
   const generator={...routine,model:'draft-generator'};
@@ -301,9 +331,9 @@ try {
   assert.equal(ctx.tools.get('routed_subagent',agent),undefined);
   assert.equal(ctx.tools.get('subagent',agent),undefined);
   step=ptcStep;
-  const ptcArgs={...task,target:selected,policy_revision:choices.policy_revision};
+  const ptcArgs={...task,target:selected,policy_revision:poolRevision};
   assert.equal((await call('routed_subagent',ptcArgs)).isError,true);
-  assert.equal(lifecycle.length,16);
+  assert.equal(lifecycle.length,18);
   let ptcRoute=null;
   if(typeof ctx.tools.selectBaseRoot==='function' && typeof ctx.tools.getRegistration==='function' && typeof ptc.declaredBy==='function' && typeof ptc.bindings==='function'){
     const pinned=ptc.bindings(agent,step);
@@ -320,14 +350,14 @@ try {
     deny();
     assert.equal(admitted(ctx.tools,'subagent',agent,restricted),undefined);
     step=ToolStep.capture(ctx.tools,agent);
-    ptcRoute=await verifySelection(selected,viaProgram,choices.policy_revision);
-    assert.equal(lifecycle.length,18);
+    ptcRoute=await verifySelection(selected,viaProgram,poolRevision);
+    assert.equal(lifecycle.length,20);
   }else{
     assert.equal(admitted(ctx.tools,'subagent',agent,step),undefined);
   }
   removePtc();
   assert.deepEqual(counts,{networkAttempts:0,processAttempts:0});
-  console.log(JSON.stringify({hostVersion,liveCordisMount:true,realManagerActivation:true,selected,accepted:card.accepted,firstAdapterRequest:requests[0],observed:card.observed,firstRequestMatches:card.firstRequestMatches,nativeFirstRequests,settled:card.settled,records,secondEffortRoute,alternateRoute,poolHandoffs:handoffs.map(row=>row.observed.effort),projectCases:insights.cases.length,offlineDraftRequests:draftRequests.length,parentUnchanged:true,ptcDirectRefused:true,ptcRoute,childToolsIsolated:true,profileChanged:false,...counts,paidCalls:0}));
+  console.log(JSON.stringify({hostVersion,liveCordisMount:true,realManagerActivation:true,selected,accepted:card.accepted,firstAdapterRequest:requests[0],observed:card.observed,firstRequestMatches:card.firstRequestMatches,nativeFirstRequests,settled:card.settled,records,secondEffortRoute,alternateRoute,poolHandoffs:handoffs.map(row=>row.observed.effort),projectCases:insights.cases.length,offlineDraftRequests:draftRequests.length,preferenceChangedWhileActive:true,overlappingRevisions:true,parentUnchanged:true,ptcDirectRefused:true,ptcRoute,childToolsIsolated:true,profileChanged:false,...counts,paidCalls:0}));
 } finally {
   await handle?.dispose();await ctx.fiber.dispose();hook.deregister();
   assert.ok(tmp.startsWith(join(tmpdir(),'router-activation-')));

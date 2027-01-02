@@ -94,6 +94,77 @@ test('saved disabled or malformed configuration never causes an old host call to
   f.router.close();
 });
 
+test('preference changes keep one ledger and preserve each child’s revision, capacity and replay identity', async t => {
+  const limits = {maxActivePerModel: 2};
+  const f = fixture({policy: {limits}}), {router, parent} = f;
+  t.after(() => router.close());
+  const old = f.request(), first = router.run(parent, old, execution('first'));
+  const a = await first, runtime = router.runtime, ledger = runtime.ledger;
+  const next = {limits, pool: {...f.current.policy.pool, preference: 'quality'}};
+  router.validateUpdate(f.candidate(next));
+  assert.equal(router.status().activeRevision, old.policy_revision); // Validation is not activation.
+  f.replace(next);
+  const fresh = f.request();
+  assert.notEqual(fresh.policy_revision, old.policy_revision);
+  assert.equal(router.status().configurationPending, true);
+  assert.equal(router.run(parent, old, execution('first')), first);
+  await fails(() => router.run(parent, old, execution('stale')), 'STALE_POLICY');
+  const b = await router.run(parent, fresh, execution('second'));
+  assert.equal(router.runtime, runtime); assert.equal(runtime.ledger, ledger);
+  assert.equal(runtime.config.pool.preference, 'quality');
+  assert.equal(router.status().activeRevision, fresh.policy_revision);
+  assert.equal(router.status().configurationPending, false);
+  await fails(() => router.run(parent, fresh, execution('over-limit')), 'MODEL_CAPACITY');
+  assert.equal(f.starts.length, 2); assert.equal(f.owners.length, 1);
+  router.settle(parent.id, b.childId);
+  assert.equal(router.pending(), true);
+  assert.throws(() => router.validateUpdate(f.candidate(switchToB)), {code: 'CONFIG_BUSY'});
+  router.settle(parent.id, a.childId);
+  assert.equal(router.pending(), false);
+  for (const [child, input] of [[a, old], [b, fresh]]) {
+    const rows = runtime.journal.load().filter(row => row.decisionId === child.decisionId);
+    assert.deepEqual(rows.map(row => row.status), ['intent','accepted','settled']);
+    assert.ok(rows.every(row => row.policyRevision === input.policy_revision));
+  }
+});
+
+test('preference switches before the first microtask and during preparation keep the admitted revision', async t => {
+  const entered = deferred(), release = deferred();
+  const f = fixture({resolveModel: async () => { entered.resolve(); await release.promise; return metadata; }});
+  const {router, parent} = f;
+  t.after(() => router.close());
+  const old = f.request(), first = router.run(parent, old, execution('before'));
+  const change = preference => {
+    f.replace({pool: {...f.current.policy.pool, preference}});
+    router.ensure();
+  };
+  const [child] = await Promise.all([first, (async () => {
+    try {
+      change('economy');
+      await entered.promise;
+      change('quality');
+    } finally { release.resolve(); }
+  })()]);
+  router.settle(parent.id, child.childId);
+  assert.ok(f.owners[0].load().every(row => row.policyRevision === old.policy_revision));
+  assert.equal(router.status().activeRevision, f.request().policy_revision);
+  assert.equal(f.starts.length, 1);
+});
+
+test('a preference refresh does not clear recovered pauses or give the old child a new revision', async t => {
+  const journal = recordedAcceptedJournal(), f = fixture({createJournal: () => journal});
+  t.after(() => f.router.close());
+  const runtime = f.router.ensure(), before = journal.load();
+  const next = {pool: {...f.current.policy.pool, preference:'custom'}};
+  f.router.validateUpdate(f.candidate(next)); f.replace(next);
+  assert.equal(f.router.ensure(), runtime);
+  await fails(() => f.router.run(f.parent, f.request(), execution('paused')), 'RECOVERY_REQUIRED');
+  assert.deepEqual(journal.load(), before);
+  f.router.reconcile('parent', 'old-child', terminalEvidence());
+  assert.equal(journal.load().at(-1).policyRevision, before[0].policyRevision);
+  assert.equal(f.router.pending(), false);
+});
+
 test('prepare inFlight guard rejects policy updates before any intent or native creation', async () => {
   const entered = deferred(), release = deferred();
   const f = fixture({ resolveModel: async () => { entered.resolve(); await release.promise; return metadata; } });

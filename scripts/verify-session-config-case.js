@@ -19,15 +19,18 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
     runtime:{Config:RouterConfig},ctx:{fiber:{}},effectiveConfig:RouterConfig({ui})
   }};
   const state = {writes:0, canApprove:false, audit:[], source:{ui:createVolatile(ui)}};
+  const handlers = new Map();
   const configEditor = {
     entries:()=>[entry],
     configuration:()=>[{entry,inherited:{},override:entry.options.config}],
     async edit(row,change) {
       assert.equal(row, entry);
       const next = change(structuredClone(entry.options.config), {});
+      handlers.get('internal/config')(ctx.fiber, () => next);
       compilePluginConfig(next); state.writes++;
       entry.options.config = next; entry.fiber.effectiveConfig = RouterConfig(next);
       state.source.ui = createVolatile(next.ui);
+      handlers.get('app-boot/config-reload')();
     },
   };
   const settings = Object.assign(Object.create(SettingsForms.prototype),{
@@ -46,7 +49,7 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
     tools:{include(source){this.source=source;},get(name,agent){return this.source.get(name,agent);},getAll(agent){return this.source.getAll(agent);},guard(){},checkGuards:()=>undefined},
     sessionQuery:{observeSession(){assert.fail('Unexpected Session lookup');}},
     sessionProjections:{getProjections(){}},
-    on(){},effect:fn=>cleanup.push(fn()),logger:{error(){}},
+    on(name, fn){handlers.set(name, fn);},effect:fn=>cleanup.push(fn()),logger:{error(){}},
     events:{dispatch:()=>[]}, async waterfall(_target,event,...args){
       if(event==='approval/request'){
         assert.equal(args[0].agent,parent);
@@ -160,12 +163,23 @@ export async function verifySessionConfig({hostRequire, Router, RouterConfig, co
   assert.equal(advised.routing.state,'active'); assert.notEqual(advised.routing.activeRevision,active.routing.activeRevision);
   assert.equal(instance.manager.status().configuredDelegationTendency,'balanced');
   assert.deepEqual(entry.options.config.ui,{...savedUi,delegationTendency:'balanced'});
+  // Exercise an approved preference-only write through Settings while a start is being prepared.
+  const runtime = instance.runtime;
+  instance.manager.inFlight++;
+  try {
+    preview=await success({action:'preview',pool:{...savedUi.configs.at(-1).pool,preference:'economy'}});
+    const changed=await success({action:'apply',preview_id:preview.previewId});
+    assert.equal(changed.state,'saved');assert.equal(changed.routing.state,'active');
+    assert.notEqual(changed.routing.activeRevision,advised.routing.activeRevision);
+    assert.equal(changed.routing.activeRevision,changed.routing.configuredRevision);
+    assert.equal(instance.runtime,runtime);assert.equal(runtime.config.pool.preference,'economy');
+  } finally { instance.manager.inFlight--; }
   for (const [args,expected] of [[{activate_preset_id:'config-2'},'active'],[{routing_enabled:false},'disabled']]) {
     preview=await success({action:'preview',...args});
     assert.equal((await success({action:'apply',preview_id:preview.previewId})).routing.state,expected);
     assert.equal((await success({action:'inspect'})).delegationTendency,'balanced');
   }
-  assert.equal(state.writes,6); assert.equal(instance.manager.status().enabled,false);
+  assert.equal(state.writes,7); assert.equal(instance.manager.status().enabled,false);
   assert.equal(entry.options.config.ui.activeConfigId,'config-2');
-  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,poolPreferenceRoundTrip:true,delegationTendencyRoundTrip:true,legacyFieldsRejected:true,sharedCapabilityRoundTrip:true,multipleSourcesRejected:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
+  return {actualSettingsCas:true,actualApprovalService:true,actualToolPipeline:true,poolPreferenceRoundTrip:true,preferenceSavedDuringPreparation:true,delegationTendencyRoundTrip:true,legacyFieldsRejected:true,sharedCapabilityRoundTrip:true,multipleSourcesRejected:true,atomicPoolActivation:true,verifiedSwitchAndDisable:true,detachedProfile:true,deniedWrites:0,approvedWrites:state.writes};
 }

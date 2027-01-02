@@ -56,7 +56,8 @@ test('v8 pool compiles both exact efforts without introducing an implicit select
   assert.deepEqual(result.policy, normalizePolicy({ enabled: true, pool: raw.configs[0].pool, capabilities: [], limits: raw.limits }));
   assert.deepEqual(configuredTargets(result.policy), [target('m', 'low'), target('m', 'high')]);
   assert.deepEqual(Object.keys(result.policy).sort(), ['capabilities', 'enabled', 'limits', 'pool']);
-  assert.deepEqual(Object.keys(result), ['policy']);
+  assert.deepEqual(Object.keys(result), ['policy', 'activeConfigId']);
+  assert.equal(result.activeConfigId, raw.activeConfigId);
 });
 
 test('unknown entry and configuration fields reject', () => {
@@ -145,7 +146,8 @@ test('only active pool targets and terms compile; audit, limits and capabilities
   for (const active of ['first', 'second']) {
     const raw = freeze({ ui: multi(active), auditFile: 'C:/global/audit.jsonl' }), before = structuredClone(raw);
     const result = compilePluginConfig(raw);
-    assert.deepEqual(Object.keys(result), ['policy', 'auditFile']);
+    assert.deepEqual(Object.keys(result), ['policy', 'activeConfigId', 'auditFile']);
+    assert.equal(result.activeConfigId, active);
     assert.equal(result.auditFile, 'C:/global/audit.jsonl'); assert.equal(result.policy.enabled, true);
     assert.equal(result.policy.limits.maxActivePerModel, 1);
     const selected = raw.ui.configs.find(row => row.id === active).pool;
@@ -221,14 +223,25 @@ test('pool compilation preserves LiveRouter CONFIG_BUSY, disable and global audi
       assert.equal(router.status().configurationPending, false);
       const switched = structuredClone(raw); switched.ui.activeConfigId = 'second';
       assert.throws(() => router.validateUpdate(compilePluginConfig(switched)), { code: 'CONFIG_BUSY' });
+      // The same authorized targets do not turn a pool switch into a preference edit.
+      switched.ui.configs[1].pool.targets = structuredClone(raw.ui.configs[0].pool.targets);
+      assert.throws(() => router.validateUpdate(compilePluginConfig(switched)), { code: 'CONFIG_BUSY' });
+      const preference = structuredClone(raw); preference.ui.configs[0].pool.preference = 'economy';
+      assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(preference)));
+      assert.equal(router.status().activeRevision, initial.activeRevision);
       for (const change of [
         value => { value.ui.limits.maxActivePerModel = 2; },
         value => { value.ui.delegationTendency = 'independent_review'; },
-        value => { value.ui.configs[0].pool.preference = 'economy'; },
+        value => { value.ui.configs[0].pool.instruction = 'Different instructions'; },
+        value => { value.ui.configs[0].pool.experience = true; },
+        value => { value.ui.configs[0].pool.targets[0].cost = 'high'; },
         value => { value.ui.capabilities[0].description = 'Updated active note'; },
         value => { value.ui.configs[0].pool.targets[0].model = 'different-global-model'; },
         value => { value.ui.configs[0].pool.targets[0].effort = 'max'; },
-      ]) { const changed = structuredClone(raw); change(changed); assert.throws(() => router.validateUpdate(compilePluginConfig(changed)), { code: 'CONFIG_BUSY' }); }
+      ]) for (const base of [raw, preference]) {
+        const changed = structuredClone(base); change(changed);
+        assert.throws(() => router.validateUpdate(compilePluginConfig(changed)), { code: 'CONFIG_BUSY' });
+      }
       const disabled = structuredClone(switched); disabled.ui.enabled = false;
       assert.doesNotThrow(() => router.validateUpdate(compilePluginConfig(disabled)));
       const changedAudit = { ...raw, auditFile: 'C:/other/audit.jsonl' };

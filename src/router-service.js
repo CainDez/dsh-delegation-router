@@ -296,9 +296,12 @@ export class SubagentRouterService extends Service {
     this.ctx.on('app-boot/config-reload', () => {
       if (this.manager.closed) return;
       const state = this.manager.status();
-      if (!state.enabled || state.switchingBlocked || (state.activeRevision && !state.configurationPending)) return;
+      if (!state.enabled || (state.activeRevision && !state.configurationPending)) return;
+      // ensure() can refresh a committed preference even while structural edits are blocked.
       try { this.manager.ensure(); }
-      catch { hostDiagnostic(this.ctx, 'RUNTIME_NOT_READY', 'Could not activate the saved policy. Check journal ownership and pending work.'); }
+      catch (error) {
+        if (error?.code !== 'CONFIG_BUSY') hostDiagnostic(this.ctx, 'RUNTIME_NOT_READY', 'Could not activate the saved policy. Check journal ownership and pending work.');
+      }
     });
     const lifecycle=createLifecycleHandlers({
       ...sessionReaders, readChildOwner, settle:(pid,childId,evidence)=>this.manager.settle(pid,childId,evidence),

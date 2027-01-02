@@ -10,7 +10,7 @@ import { readUsage } from './usage.js';
 const sameModel = (a, b) => a.provider === b.provider && a.model === b.model;
 const tags = { type: 'array', items: {type:'string'}, description: 'Up to 8 short non-sensitive topic tags, 1–32 characters each, no spaces, paths or identifiers.' };
 const unavailable = () => fail('EXPERIENCE_UNAVAILABLE', 'Local experience is unavailable; routing and the creation audit are unchanged.');
-const unverified = () => fail('FEEDBACK_UNVERIFIED', 'Requires your own settled pool decision and a single verified child turn on the same project, policy and exact authorized route.');
+const unverified = () => fail('FEEDBACK_UNVERIFIED', 'Requires your own settled pool decision and a single verified child turn on the same project, pool and exact authorized route with unchanged execution terms.');
 
 function parameters(args, fields) {
   assertConfigData(args);
@@ -75,13 +75,13 @@ export class PoolTools {
     if (this.#starts.has(start)) return;
     this.#starts.add(start);
     try {
-      const { config, revision } = this.service.manager.snapshot();
+      const { config, revision, executionKey } = this.service.manager.snapshot();
       if (!config.policy.enabled || !config.policy.pool.experience) return;
       const project = this.project(agent);
       if (!project) return;
       start.then(({decisionId, childId, selected}) => {
         if (!this.#lifetime.signal.aborted && this.project(agent) === project) {
-          this.#receipts.set(decisionId, {parentId:agent.id, project, revision, childId, key:targetKey(selected)});
+          this.#receipts.set(decisionId, {parentId:agent.id, project, revision, executionKey, childId, key:targetKey(selected)});
         }
       }).catch(() => {});
     } catch { /* Missing optional evidence never changes a creation result. */ }
@@ -97,11 +97,11 @@ export class PoolTools {
     if (!tool || tool !== this.registry.get(name, exec.agent) || this.#lifetime.signal.aborted) {
       fail('POOL_UNAVAILABLE', 'This pool tool is not admitted in the current step.');
     }
-    const {config:{policy}, revision} = service.manager.snapshot();
+    const {config:{policy}, revision, executionKey} = service.manager.snapshot();
     if (!policy.enabled || (name === 'delegation_feedback' && !policy.pool.experience)) {
       fail('POOL_UNAVAILABLE', 'The selected pool feature is not enabled.');
     }
-    return { ...authorizedChoices(policy, this.readAuthorization(exec.agent)), revision };
+    return { ...authorizedChoices(policy, this.readAuthorization(exec.agent)), revision, executionKey };
   }
 
   async insights(args, exec) {
@@ -137,7 +137,7 @@ export class PoolTools {
   withAssessments(decisions, exec) {
     if (!this.#store || !decisions.some(row => this.#receipts.get(row.decisionId)?.recordId)) return decisions;
     try {
-      const {pool, revision} = this.#view(exec, 'delegation_insights');
+      const {pool, executionKey} = this.#view(exec, 'delegation_insights');
       const project = this.project(exec.agent);
       if (!pool.experience || !project) return decisions;
       const rows = this.#store.list({targets:pool.targets.map(modelTarget), retentionDays:pool.retentionDays});
@@ -145,7 +145,7 @@ export class PoolTools {
       return decisions.map(card => {
         const receipt = this.#receipts.get(card.decisionId);
         if (!card.settled || card.unknown || !receipt || receipt.parentId !== exec.agent.id || receipt.project !== project ||
-            receipt.revision !== revision || receipt.childId !== card.childId) return card;
+            receipt.executionKey !== executionKey || receipt.revision !== card.policyRevision || receipt.childId !== card.childId) return card;
         const row = visible.get(receipt.recordId);
         if (!row || targetKey(row) !== receipt.key) return card;
         const assessment = {source:row.correctedByOwner ? 'owner' : 'parent', outcome:row.outcome};
@@ -157,19 +157,23 @@ export class PoolTools {
   }
 
   #decision(exec, decisionId) {
-    const {pool, revision} = this.#view(exec, 'delegation_feedback');
+    const {pool, executionKey} = this.#view(exec, 'delegation_feedback');
     const receipt = this.#receipts.get(decisionId);
     const runtime = this.service.runtime;
+    // The committed preference can advance before the reload event. Require all
+    // execution terms to agree across the receipt, current settings and live executor.
     if (!receipt || receipt.parentId !== exec.agent.id || receipt.project !== this.project(exec.agent) ||
-        receipt.revision !== revision || runtime?.revision !== revision || runtime.recovered.has(decisionId)) unverified();
+        receipt.executionKey !== executionKey || this.service.manager.executionKey !== executionKey ||
+        !runtime || runtime.recovered.has(decisionId)) unverified();
     const target = pool.targets.find(item => targetKey(item) === receipt.key);
     if (!target) unverified();
     let rows;
     try { rows = runtime.journal.load().filter(row => row.decisionId === decisionId || row.childId === receipt.childId); }
     catch { unverified(); }
+    // The live preference can change. The audit must still match the exact dispatch revision.
     if (rows.length !== 3 || rows.some((row, i) => row.status !== ['intent','accepted','settled'][i] ||
         row.kind !== 'subagent' || row.parentId !== receipt.parentId || row.decisionId !== decisionId ||
-        row.childId !== (i ? receipt.childId : undefined) || row.policyRevision !== revision || targetKey(row) !== receipt.key)) unverified();
+        row.childId !== (i ? receipt.childId : undefined) || row.policyRevision !== receipt.revision || targetKey(row) !== receipt.key)) unverified();
     const {enabled, ...terms} = target;
     return {decisionId, parentId:receipt.parentId, childId:receipt.childId, target:terms, project:receipt.project, retentionDays:pool.retentionDays};
   }

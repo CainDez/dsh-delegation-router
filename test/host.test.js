@@ -1034,6 +1034,65 @@ async function poolHost(experience = true) {
   return {...h, service, state, pool, dir, tool, start, end, owner};
 }
 
+test('committed preference reload during native preparation updates discovery but keeps original audit and feedback', async () => {
+  const h = await poolHost(), {service, tool, ctx, handlers} = h;
+  const original = await tool('delegation_routes'), runtime = service.runtime;
+  const change = preference => {
+    const next = structuredClone(h.config);
+    next.ui.configs[0].pool.preference = preference;
+    const before = runtime.revision;
+    handlers.get('internal/config')(ctx.fiber, () => next);
+    assert.equal(runtime.revision, before);
+    h.config.ui = next.ui;
+    handlers.get('app-boot/config-reload')();
+    assert.equal(service.runtime, runtime);
+    assert.notEqual(runtime.revision, before);
+  };
+  ctx.beforePrepared = () => change('quality');
+  const receipt = await h.start();
+  assert.deepEqual(receipt.selected, poolLow);
+  assert.deepEqual(ctx.stages, ['prepare','dispatch','complete']);
+  change('custom');
+  const latest = await tool('delegation_routes'), status = await tool('router_status');
+  assert.equal(latest.pool.preference, 'custom');
+  assert.equal((await tool('delegation_insights')).preference, 'custom');
+  assert.notEqual(latest.policy_revision, original.policy_revision);
+  assert.equal(status.activeRevision, latest.policy_revision);
+  assert.equal(status.configurationPending, false);
+  assert.deepEqual(status.health.blocked, []);
+  assert.equal(service.verifyRouting(h.parent,h.config.ui,() => h.state.auth).state, 'restricted'); // An unauthorized target remains excluded.
+  await h.end();
+  const rows = runtime.journal.load();
+  assert.deepEqual(rows.map(row => row.status), ['intent','accepted','settled']);
+  assert.ok(rows.every(row => row.policyRevision === original.policy_revision));
+  const args = {decision_id:receipt.decisionId, outcome:'first_pass', tags:['review']};
+  // The stored preference may change again during usage verification, before reload.
+  h.state.duringRead = () => { h.config.ui.configs[0].pool.preference = 'balanced'; };
+  const feedback = await tool('delegation_feedback', args);
+  h.state.duringRead = undefined;
+  handlers.get('app-boot/config-reload')();
+  assert.equal(feedback.record.effort, 'low');
+  const [card] = (await tool('router_status')).decisions;
+  assert.equal(card.policyRevision, original.policy_revision);
+  assert.equal(card.assessment.outcome, 'first_pass');
+  h.config.ui.configs[0].pool.targets[0].pricing.input++;
+  handlers.get('app-boot/config-reload')();
+  await assert.rejects(tool('delegation_feedback', args), {code:'FEEDBACK_UNVERIFIED'});
+  assert.equal((await tool('router_status')).decisions[0].assessment, undefined);
+});
+
+test('preference updates never bypass revocation at native dispatch', async () => {
+  const h = await poolHost();
+  h.ctx.beforePrepared = () => {
+    h.pool.preference = 'quality';
+    h.handlers.get('app-boot/config-reload')();
+    h.state.auth = [poolHigh];
+  };
+  await assert.rejects(h.start(), {code:'STALE_AUTHORIZATION', definitelyNotStarted:true});
+  assert.deepEqual(h.ctx.stages, ['prepare','complete']);
+  assert.deepEqual(h.service.runtime.journal.load().map(r => r.status), ['intent','rejected']);
+});
+
 test('pool admission changes live, never requests creation approval, and never exposes owner suggestions to the Agent', async () => {
   const h=await poolHost(false), {ctx,tool,parent,service}=h;
   const admitted = () => ctx.tools.getAll(parent).map(row=>row.name).filter(name=>['delegation_insights','delegation_feedback'].includes(name));

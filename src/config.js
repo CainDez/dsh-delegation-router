@@ -246,5 +246,6 @@ export function compilePluginConfig(raw = {}) {
   const { enabled, limits, activeConfigId, configs, capabilities, delegationTendency } = namedConfigs(ui);
   const { pool } = configs.find(entry => entry.id === activeConfigId);
   const policy = runtimePolicy(enabled, pool, capabilities, limits, delegationTendency);
-  return Object.freeze({ policy, ...(auditFile?.trim() ? { auditFile } : {}) });
+  // Keep the pool identity outside the public policy digest so a switch is not a preference edit.
+  return Object.freeze({ policy, activeConfigId, ...(auditFile?.trim() ? { auditFile } : {}) });
 }
